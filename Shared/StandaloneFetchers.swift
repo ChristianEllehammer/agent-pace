@@ -10,6 +10,8 @@ public enum ProviderDataSource: String, Codable, Sendable {
     case antigravityCLI = "agy usage"
     case claudeOAuthAPI = "Claude OAuth API"
     case claudeLocalCache = "Claude local cache"
+    case copilotAPI = "GitHub Copilot API"
+    case localDropIn = "Local JSON hook"
     case codexBarFallback = "CodexBar snapshot"
     case unavailable = "Unavailable"
 
@@ -222,8 +224,8 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
 // MARK: - Standalone Provider Fetchers
 
 public enum StandaloneQuotaFetcher {
-    /// Fetches all 3 providers concurrently using official first-party CLIs and secure opt-in OAuth,
-    /// with optional passive CodexBar snapshot fallback only for providers whose direct source is unavailable.
+    /// Fetches all supported providers concurrently using official first-party CLIs, local JSON drop-in hooks
+    /// (`~/.config/agentpace/providers/<id>.json`), and secure opt-in OAuth, with optional passive CodexBar fallback.
     public static func fetchAll(
         preferences: FetchPreferences = .loadFromDefaults(),
         now: Date = Date()
@@ -231,23 +233,44 @@ public enum StandaloneQuotaFetcher {
         async let codexTask = fetchCodex(now: now)
         async let claudeTask = fetchClaude(allowKeychainOAuth: preferences.allowClaudeKeychainOAuth, now: now)
         async let agyTask = fetchAntigravity(now: now)
+        async let copilotTask = fetchCopilot(now: now)
+        async let dropInsTask = fetchDropInProviders(now: now)
 
-        var results = await [codexTask, claudeTask, agyTask]
+        var results = await [codexTask, claudeTask, agyTask, copilotTask]
+        let dropIns = await dropInsTask
+        for extra in dropIns {
+            if let idx = results.firstIndex(where: { $0.provider == extra.provider }) {
+                if results[idx].quota == nil && extra.quota != nil {
+                    results[idx] = extra
+                }
+            } else if extra.quota != nil {
+                results.append(extra)
+            }
+        }
 
-        // Optional CodexBar passive fallback for any provider missing a direct source
-        let needsFallback = results.contains(where: { $0.quota == nil })
-        if needsFallback && preferences.allowCodexBarFallback,
+        // Optional CodexBar passive fallback for any provider missing a direct source (supports all 8 providers)
+        if preferences.allowCodexBarFallback,
            let fallbackSnap = SnapshotStore.loadCodexBarFallbackSnapshot(now: now) {
-            for idx in results.indices where results[idx].quota == nil {
-                let prov = results[idx].provider
-                if let q = fallbackSnap.providers[prov] {
-                    results[idx] = ProviderFetchResult(
+            for prov in TrackedProvider.allCases {
+                guard let q = fallbackSnap.providers[prov] else { continue }
+                if let idx = results.firstIndex(where: { $0.provider == prov }) {
+                    if results[idx].quota == nil {
+                        results[idx] = ProviderFetchResult(
+                            provider: prov,
+                            quota: q,
+                            source: .codexBarFallback,
+                            elapsedMs: results[idx].elapsedMs,
+                            note: "Using CodexBar snapshot"
+                        )
+                    }
+                } else {
+                    results.append(ProviderFetchResult(
                         provider: prov,
                         quota: q,
                         source: .codexBarFallback,
-                        elapsedMs: results[idx].elapsedMs,
+                        elapsedMs: 1,
                         note: "Using CodexBar snapshot"
-                    )
+                    ))
                 }
             }
         }
@@ -262,9 +285,144 @@ public enum StandaloneQuotaFetcher {
         let snapshot = PaceSnapshot(
             generatedAt: now,
             providers: map,
-            isLiveData: !map.isEmpty
+            isLiveData: !map.isEmpty,
+            settings: WidgetDisplaySettings.loadFromDefaults()
         )
         return (snapshot, results)
+    }
+
+    // MARK: 4. GitHub Copilot (Direct TLS 1.3 via official `gh auth token` if authenticated)
+
+    private struct CopilotInternalUser: Decodable {
+        let quota_reset_date_utc: String?
+        let quota_snapshots: Snapshots?
+        struct Snapshots: Decodable {
+            let chat: QuotaSnap?
+            let premium_interactions: QuotaSnap?
+        }
+        struct QuotaSnap: Decodable {
+            let percent_remaining: Double?
+            let unlimited: Bool?
+        }
+    }
+
+    public static func fetchCopilot(now: Date = Date()) async -> ProviderFetchResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        // Check drop-in first
+        if let drop = loadDropInQuota(for: .copilot, now: now) {
+            return ProviderFetchResult(provider: .copilot, quota: drop, source: .localDropIn, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+        }
+        guard let gh = SecureSubprocess.resolveTrustedBinary("gh"),
+              let tokenData = SecureSubprocess.run(binary: gh, arguments: ["auth", "token"], timeoutSeconds: 3.0),
+              let token = String(data: tokenData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+        }
+
+        guard let url = URL(string: "https://api.github.com/copilot_internal/user") else {
+            return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 3.0
+        config.tlsMinimumSupportedProtocolVersion = .TLSv13
+        let delegate = NoRedirectSessionDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("AgentPace/1.0", forHTTPHeaderField: "User-Agent")
+
+        if let (data, resp) = try? await session.data(for: req),
+           let http = resp as? HTTPURLResponse, http.statusCode == 200,
+           data.count <= 65_536,
+           let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: data),
+           let snaps = decoded.quota_snapshots {
+            let resetsAt = decoded.quota_reset_date_utc.flatMap(parseISO8601Date)
+            let monthMins = 43200
+            let timeLeftPct: Double = {
+                guard let resetsAt else { return 50 }
+                return max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / Double(monthMins * 60)) * 100.0))
+            }()
+            let chatLeft = (snaps.chat?.unlimited == true) ? 100.0 : (snaps.chat?.percent_remaining ?? 100.0)
+            let premLeft = (snaps.premium_interactions?.unlimited == true) ? 100.0 : (snaps.premium_interactions?.percent_remaining ?? 100.0)
+            let q = ProviderQuota(
+                provider: .copilot,
+                session: QuotaWindowMetrics(label: "Chat", shortWindow: "30d", leftPercent: chatLeft, timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins),
+                weekly: QuotaWindowMetrics(label: "Premium", shortWindow: "30d", leftPercent: premLeft, timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins),
+                updatedAt: now
+            )
+            return ProviderFetchResult(provider: .copilot, quota: q, source: .copilotAPI, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+        }
+        return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+    }
+
+    // MARK: 5. Universal Local Drop-In JSON Hooks (`~/.config/agentpace/providers/<provider>.json`)
+
+    private struct DropInProviderJSON: Decodable {
+        let sessionLeft: Double?
+        let sessionResetsAt: String?
+        let sessionWindowMinutes: Int?
+        let sessionLabel: String?
+        let weeklyLeft: Double?
+        let weeklyResetsAt: String?
+        let weeklyWindowMinutes: Int?
+        let weeklyLabel: String?
+    }
+
+    private static func fetchDropInProviders(now: Date) async -> [ProviderFetchResult] {
+        var out: [ProviderFetchResult] = []
+        for prov in TrackedProvider.allCases {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            if let q = loadDropInQuota(for: prov, now: now) {
+                out.append(ProviderFetchResult(
+                    provider: prov,
+                    quota: q,
+                    source: .localDropIn,
+                    elapsedMs: (CFAbsoluteTimeGetCurrent() - t0) * 1000,
+                    note: nil
+                ))
+            }
+        }
+        return out
+    }
+
+    private static func loadDropInQuota(for provider: TrackedProvider, now: Date) -> ProviderQuota? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/agentpace/providers/\(provider.rawValue).json")
+        var st = stat()
+        guard lstat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0, st.st_size <= 65_536,
+              let data = try? Data(contentsOf: url),
+              let d = try? JSONDecoder().decode(DropInProviderJSON.self, from: data),
+              d.sessionLeft != nil || d.weeklyLeft != nil else {
+            return nil
+        }
+
+        func build(label: String, defaultMins: Int, left: Double?, resetsStr: String?, mins: Int?) -> QuotaWindowMetrics {
+            let l = max(0, min(100, left ?? 100))
+            let m = mins ?? defaultMins
+            let r = resetsStr.flatMap(parseISO8601Date)
+            let tl: Double = {
+                guard let r else { return l }
+                return max(0, min(100, (max(0, r.timeIntervalSince(now)) / Double(max(1, m) * 60)) * 100.0))
+            }()
+            let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
+            return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: l, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
+        }
+
+        return ProviderQuota(
+            provider: provider,
+            session: build(label: d.sessionLabel ?? "Session", defaultMins: 300, left: d.sessionLeft, resetsStr: d.sessionResetsAt, mins: d.sessionWindowMinutes),
+            weekly: build(label: d.weeklyLabel ?? "Weekly", defaultMins: 10080, left: d.weeklyLeft, resetsStr: d.weeklyResetsAt, mins: d.weeklyWindowMinutes),
+            updatedAt: Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+        )
     }
 
     // MARK: 1. Codex (Official `codex app-server` JSON-RPC -> Local Rollout Log Fallback)

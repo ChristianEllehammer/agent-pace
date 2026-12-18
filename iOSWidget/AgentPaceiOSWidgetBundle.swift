@@ -8,6 +8,11 @@ enum IOSProviderChoice: String, AppEnum {
     case codex
     case claude
     case antigravity
+    case gemini
+    case copilot
+    case cursor
+    case windsurf
+    case openrouter
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation {
         TypeDisplayRepresentation(name: "Provider")
@@ -18,15 +23,16 @@ enum IOSProviderChoice: String, AppEnum {
             .codex: DisplayRepresentation(title: "Codex"),
             .claude: DisplayRepresentation(title: "Claude"),
             .antigravity: DisplayRepresentation(title: "Antigravity"),
+            .gemini: DisplayRepresentation(title: "Gemini"),
+            .copilot: DisplayRepresentation(title: "GitHub Copilot"),
+            .cursor: DisplayRepresentation(title: "Cursor"),
+            .windsurf: DisplayRepresentation(title: "Windsurf"),
+            .openrouter: DisplayRepresentation(title: "OpenRouter"),
         ]
     }
 
     var tracked: TrackedProvider {
-        switch self {
-        case .codex: return .codex
-        case .claude: return .claude
-        case .antigravity: return .antigravity
-        }
+        TrackedProvider(rawValue: rawValue) ?? .codex
     }
 }
 
@@ -41,6 +47,7 @@ struct SelectIOSProviderIntent: WidgetConfigurationIntent {
 struct IOSSingleEntry: TimelineEntry {
     let date: Date
     let quota: ProviderQuota
+    let settings: WidgetDisplaySettings
 }
 
 struct IOSAllEntry: TimelineEntry {
@@ -51,21 +58,22 @@ struct IOSAllEntry: TimelineEntry {
 struct IOSSingleTimelineProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> IOSSingleEntry {
         let now = Date()
-        return IOSSingleEntry(date: now, quota: PaceSnapshot.placeholderQuota(for: .codex, now: now))
+        return IOSSingleEntry(date: now, quota: PaceSnapshot.placeholderQuota(for: .codex, now: now), settings: WidgetDisplaySettings())
     }
 
     func snapshot(for configuration: SelectIOSProviderIntent, in context: Context) async -> IOSSingleEntry {
         let now = Date()
         let snap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
-        return IOSSingleEntry(date: now, quota: snap.quota(for: configuration.provider.tracked))
+        return IOSSingleEntry(date: now, quota: snap.quota(for: configuration.provider.tracked), settings: snap.settings)
     }
 
     func timeline(for configuration: SelectIOSProviderIntent, in context: Context) async -> Timeline<IOSSingleEntry> {
         let now = Date()
-        let baseQuota = (SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)).quota(for: configuration.provider.tracked)
+        let baseSnap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
+        let baseQuota = baseSnap.quota(for: configuration.provider.tracked)
         let entries = (0..<15).map { step -> IOSSingleEntry in
             let d = now.addingTimeInterval(Double(step) * 120)
-            return IOSSingleEntry(date: d, quota: step == 0 ? baseQuota : baseQuota.projected(at: d))
+            return IOSSingleEntry(date: d, quota: step == 0 ? baseQuota : baseQuota.projected(at: d), settings: baseSnap.settings)
         }
         return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
     }
@@ -99,7 +107,7 @@ struct IOSPaceTickBarsWidget: Widget {
     let kind = "AgentPace.iOS.PaceTickBars"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectIOSProviderIntent.self, provider: IOSSingleTimelineProvider()) { entry in
-            PaceTickBarsWidgetView(quota: entry.quota, now: entry.date)
+            PaceTickBarsWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("01 · Pace-Tick Bars")
@@ -113,7 +121,7 @@ struct IOSDualSplitTilesWidget: Widget {
     let kind = "AgentPace.iOS.DualSplitTiles"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectIOSProviderIntent.self, provider: IOSSingleTimelineProvider()) { entry in
-            DualSplitTilesWidgetView(quota: entry.quota, now: entry.date)
+            DualSplitTilesWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("02 · Dual Split Tiles")
@@ -127,7 +135,7 @@ struct IOSNativeTwinRingsWidget: Widget {
     let kind = "AgentPace.iOS.NativeTwinRings"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectIOSProviderIntent.self, provider: IOSSingleTimelineProvider()) { entry in
-            NativeTwinRingsWidgetView(quota: entry.quota, now: entry.date)
+            NativeTwinRingsWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("03 · Native Twin Rings")
@@ -141,7 +149,7 @@ struct IOSCountdownTimelineWidget: Widget {
     let kind = "AgentPace.iOS.CountdownTimeline"
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectIOSProviderIntent.self, provider: IOSSingleTimelineProvider()) { entry in
-            CountdownTimelineWidgetView(quota: entry.quota, now: entry.date)
+            CountdownTimelineWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("08 · Countdown Timeline")
@@ -199,9 +207,9 @@ private struct LockScreenEntryView: View {
     var body: some View {
         switch family {
         case .accessoryCircular:
-            LockScreenCircularWidgetView(quota: entry.quota)
+            LockScreenCircularWidgetView(quota: entry.quota, settings: entry.settings)
         default:
-            LockScreenRectangularWidgetView(quota: entry.quota, now: entry.date)
+            LockScreenRectangularWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
         }
     }
 }

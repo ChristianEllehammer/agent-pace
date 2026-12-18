@@ -16,6 +16,11 @@
 		AA0100060000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0100070000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
 		AA0100080000000000000001 /* icon-antigravity.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100120000000000000001 /* icon-antigravity.png */; };
+		AA0100110000000000000001 /* icon-gemini.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100200000000000000001 /* icon-gemini.png */; };
+		AA0100120000000000000001 /* icon-copilot.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100210000000000000001 /* icon-copilot.png */; };
+		AA0100130000000000000001 /* icon-cursor.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100220000000000000001 /* icon-cursor.png */; };
+		AA0100140000000000000001 /* icon-windsurf.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100230000000000000001 /* icon-windsurf.png */; };
+		AA0100150000000000000001 /* icon-openrouter.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100240000000000000001 /* icon-openrouter.png */; };
 		AA0100100000000000000001 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = BB0100140000000000000001 /* AppIcon.icns */; };
 
 		AA0200010000000000000001 /* AgentPaceWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100050000000000000001 /* AgentPaceWidgetBundle.swift */; };
@@ -25,6 +30,11 @@
 		AA0200050000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0200060000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
 		AA0200070000000000000001 /* icon-antigravity.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100120000000000000001 /* icon-antigravity.png */; };
+		AA0200080000000000000001 /* icon-gemini.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100200000000000000001 /* icon-gemini.png */; };
+		AA0200090000000000000001 /* icon-copilot.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100210000000000000001 /* icon-copilot.png */; };
+		AA0200100000000000000001 /* icon-cursor.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100220000000000000001 /* icon-cursor.png */; };
+		AA0200110000000000000001 /* icon-windsurf.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100230000000000000001 /* icon-windsurf.png */; };
+		AA0200120000000000000001 /* icon-openrouter.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100240000000000000001 /* icon-openrouter.png */; };
 
 		AA0300010000000000000001 /* AgentPaceiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100150000000000000001 /* AgentPaceiOSApp.swift */; };
 		AA0300020000000000000001 /* SnapshotModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100020000000000000001 /* SnapshotModel.swift */; };
@@ -34,6 +44,11 @@
 		AA0300060000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0300070000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
 		AA0300080000000000000001 /* icon-antigravity.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100120000000000000001 /* icon-antigravity.png */; };
+		AA0300100000000000000001 /* icon-gemini.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100200000000000000001 /* icon-gemini.png */; };
+		AA0300110000000000000001 /* icon-copilot.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100210000000000000001 /* icon-copilot.png */; };
+		AA0300120000000000000001 /* icon-cursor.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100220000000000000001 /* icon-cursor.png */; };
+		AA0300130000000000000001 /* icon-windsurf.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100230000000000000001 /* icon-windsurf.png */; };
+		AA0300140000000000000001 /* icon-openrouter.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100240000000000000001 /* icon-openrouter.png */; };
 		AA0300090000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0100170000000000000001 /* Assets.xcassets */; };
 
 		AA0400010000000000000001 /* AgentPaceiOSWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100160000000000000001 /* AgentPaceiOSWidgetBundle.swift */; };
@@ -43,6 +58,11 @@
 		AA0400050000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0400060000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
 		AA0400070000000000000001 /* icon-antigravity.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100120000000000000001 /* icon-antigravity.png */; };
+		AA0400080000000000000001 /* icon-gemini.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100200000000000000001 /* icon-gemini.png */; };
+		AA0400090000000000000001 /* icon-copilot.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100210000000000000001 /* icon-copilot.png */; };
+		AA0400100000000000000001 /* icon-cursor.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100220000000000000001 /* icon-cursor.png */; };
+		AA0400110000000000000001 /* icon-windsurf.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100230000000000000001 /* icon-windsurf.png */; };
+		AA0400120000000000000001 /* icon-openrouter.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100240000000000000001 /* icon-openrouter.png */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -100,6 +120,11 @@
 		BB0100100000000000000001 /* icon-codex.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-codex.png; sourceTree = "<group>"; };
 		BB0100110000000000000001 /* icon-claude.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-claude.png; sourceTree = "<group>"; };
 		BB0100120000000000000001 /* icon-antigravity.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-antigravity.png; sourceTree = "<group>"; };
+		BB0100200000000000000001 /* icon-gemini.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-gemini.png; sourceTree = "<group>"; };
+		BB0100210000000000000001 /* icon-copilot.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-copilot.png; sourceTree = "<group>"; };
+		BB0100220000000000000001 /* icon-cursor.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-cursor.png; sourceTree = "<group>"; };
+		BB0100230000000000000001 /* icon-windsurf.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-windsurf.png; sourceTree = "<group>"; };
+		BB0100240000000000000001 /* icon-openrouter.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/icon-openrouter.png; sourceTree = "<group>"; };
 		BB0100130000000000000001 /* StandaloneFetchers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/StandaloneFetchers.swift; sourceTree = "<group>"; };
 		BB0100140000000000000001 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Resources/AppIcon.icns; sourceTree = "<group>"; };
 		BB0100150000000000000001 /* AgentPaceiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSApp/AgentPaceiOSApp.swift; sourceTree = "<group>"; };
@@ -142,6 +167,11 @@
 				BB0100100000000000000001 /* icon-codex.png */,
 				BB0100110000000000000001 /* icon-claude.png */,
 				BB0100120000000000000001 /* icon-antigravity.png */,
+				BB0100200000000000000001 /* icon-gemini.png */,
+				BB0100210000000000000001 /* icon-copilot.png */,
+				BB0100220000000000000001 /* icon-cursor.png */,
+				BB0100230000000000000001 /* icon-windsurf.png */,
+				BB0100240000000000000001 /* icon-openrouter.png */,
 				BB0100140000000000000001 /* AppIcon.icns */,
 				GG0000020000000000000001 /* Products */,
 			);
@@ -266,7 +296,12 @@
 				AA0100060000000000000001 /* icon-codex.png in Resources */,
 				AA0100070000000000000001 /* icon-claude.png in Resources */,
 				AA0100080000000000000001 /* icon-antigravity.png in Resources */,
-				AA0100100000000000000001 /* AppIcon.icns in Resources */,
+				AA0100110000000000000001 /* icon-gemini.png in Resources */,
+				AA0100120000000000000001 /* icon-copilot.png in Resources */,
+				AA0100130000000000000001 /* icon-cursor.png in Resources */,
+				AA0100140000000000000001 /* icon-windsurf.png in Resources */,
+				AA0100150000000000000001 /* icon-openrouter.png in Resources */,
+				AA01001000000000000001 /* AppIcon.icns in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -277,6 +312,11 @@
 				AA0200050000000000000001 /* icon-codex.png in Resources */,
 				AA0200060000000000000001 /* icon-claude.png in Resources */,
 				AA0200070000000000000001 /* icon-antigravity.png in Resources */,
+				AA0200080000000000000001 /* icon-gemini.png in Resources */,
+				AA0200090000000000000001 /* icon-copilot.png in Resources */,
+				AA0200100000000000000001 /* icon-cursor.png in Resources */,
+				AA0200110000000000000001 /* icon-windsurf.png in Resources */,
+				AA0200120000000000000001 /* icon-openrouter.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -287,6 +327,11 @@
 				AA0300060000000000000001 /* icon-codex.png in Resources */,
 				AA0300070000000000000001 /* icon-claude.png in Resources */,
 				AA0300080000000000000001 /* icon-antigravity.png in Resources */,
+				AA0300100000000000000001 /* icon-gemini.png in Resources */,
+				AA0300110000000000000001 /* icon-copilot.png in Resources */,
+				AA0300120000000000000001 /* icon-cursor.png in Resources */,
+				AA0300130000000000000001 /* icon-windsurf.png in Resources */,
+				AA0300140000000000000001 /* icon-openrouter.png in Resources */,
 				AA0300090000000000000001 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -298,6 +343,11 @@
 				AA0400050000000000000001 /* icon-codex.png in Resources */,
 				AA0400060000000000000001 /* icon-claude.png in Resources */,
 				AA0400070000000000000001 /* icon-antigravity.png in Resources */,
+				AA0400080000000000000001 /* icon-gemini.png in Resources */,
+				AA0400090000000000000001 /* icon-copilot.png in Resources */,
+				AA0400100000000000000001 /* icon-cursor.png in Resources */,
+				AA0400110000000000000001 /* icon-windsurf.png in Resources */,
+				AA0400120000000000000001 /* icon-openrouter.png in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

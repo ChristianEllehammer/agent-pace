@@ -5,22 +5,40 @@ public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiab
     case codex
     case claude
     case antigravity
+    case gemini
+    case copilot
+    case cursor
+    case windsurf
+    case openrouter
 
     public var id: String { rawValue }
+
+    /// Core 3 providers featured by default in multi-provider widgets and demos.
+    public static let primaryThree: [TrackedProvider] = [.codex, .claude, .antigravity]
 
     public var displayName: String {
         switch self {
         case .codex: return "Codex"
         case .claude: return "Claude"
         case .antigravity: return "Antigravity"
+        case .gemini: return "Gemini"
+        case .copilot: return "Copilot"
+        case .cursor: return "Cursor"
+        case .windsurf: return "Windsurf"
+        case .openrouter: return "OpenRouter"
         }
     }
 
     public var accentColor: Color {
         switch self {
-        case .codex: return Color(red: 0.310, green: 0.369, blue: 0.969)       // Codex blue-violet
-        case .claude: return Color(red: 0.851, green: 0.467, blue: 0.341)      // Claude terracotta #D97757
-        case .antigravity: return Color(red: 0.255, green: 0.522, blue: 0.957) // Antigravity blue
+        case .codex: return Color(red: 0.310, green: 0.369, blue: 0.969)
+        case .claude: return Color(red: 0.851, green: 0.467, blue: 0.341)
+        case .antigravity: return Color(red: 0.255, green: 0.522, blue: 0.957)
+        case .gemini: return Color(red: 0.259, green: 0.522, blue: 0.957)
+        case .copilot: return Color(red: 0.545, green: 0.361, blue: 0.965)
+        case .cursor: return Color(red: 0.078, green: 0.722, blue: 0.651)
+        case .windsurf: return Color(red: 0.024, green: 0.714, blue: 0.831)
+        case .openrouter: return Color(red: 0.388, green: 0.400, blue: 0.945)
         }
     }
 }
@@ -31,6 +49,66 @@ public enum PaceStatus: String, Sendable {
     case hot  // over pace (burning faster than time elapsing)
 }
 
+public enum ResetTimeStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case both = "Countdown + Clock"
+    case countdownOnly = "Countdown Only"
+    case clockOnly = "Clock Only"
+
+    public var id: String { rawValue }
+}
+
+public enum PaceColorTheme: String, CaseIterable, Codable, Sendable, Identifiable {
+    case semantic = "Traffic Light"
+    case brand = "Provider Brand"
+    case monochrome = "Monochrome"
+
+    public var id: String { rawValue }
+}
+
+public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
+    public var showPaceLabels: Bool
+    public var showPaceTick: Bool
+    public var showUsedPercent: Bool
+    public var resetTimeStyle: ResetTimeStyle
+    public var use24HourClock: Bool
+    public var colorTheme: PaceColorTheme
+    public var showProviderIcons: Bool
+
+    public init(
+        showPaceLabels: Bool = false,
+        showPaceTick: Bool = true,
+        showUsedPercent: Bool = false,
+        resetTimeStyle: ResetTimeStyle = .both,
+        use24HourClock: Bool = true,
+        colorTheme: PaceColorTheme = .semantic,
+        showProviderIcons: Bool = true
+    ) {
+        self.showPaceLabels = showPaceLabels
+        self.showPaceTick = showPaceTick
+        self.showUsedPercent = showUsedPercent
+        self.resetTimeStyle = resetTimeStyle
+        self.use24HourClock = use24HourClock
+        self.colorTheme = colorTheme
+        self.showProviderIcons = showProviderIcons
+    }
+
+    public static let defaultsKey = "agentpace.displaySettings.v1"
+
+    public static func loadFromDefaults() -> WidgetDisplaySettings {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(WidgetDisplaySettings.self, from: data) else {
+            return WidgetDisplaySettings()
+        }
+        return decoded
+    }
+
+    public func saveToDefaults() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
 // MARK: - Cached Thread-Safe Date Formatters (Zero Per-Render Allocation)
 
 private final class CachedFormatters: @unchecked Sendable {
@@ -39,8 +117,10 @@ private final class CachedFormatters: @unchecked Sendable {
     private let lock = NSLock()
     private let isoFractional: ISO8601DateFormatter
     private let isoStandard: ISO8601DateFormatter
-    private let timeOnly: DateFormatter
-    private let dayAndTime: DateFormatter
+    private let timeOnly24: DateFormatter
+    private let dayAndTime24: DateFormatter
+    private let timeOnly12: DateFormatter
+    private let dayAndTime12: DateFormatter
     private let dayOnly: DateFormatter
     private let clockWithSeconds: DateFormatter
 
@@ -53,60 +133,50 @@ private final class CachedFormatters: @unchecked Sendable {
         f2.formatOptions = [.withInternetDateTime]
         isoStandard = f2
 
-        let locale = Locale(identifier: "en_GB")
+        let locale24 = Locale(identifier: "en_GB")
+        let locale12 = Locale(identifier: "en_US_POSIX")
 
-        let t = DateFormatter()
-        t.locale = locale
-        t.timeZone = .current
-        t.dateFormat = "HH:mm"
-        timeOnly = t
+        let t24 = DateFormatter(); t24.locale = locale24; t24.timeZone = .current; t24.dateFormat = "HH:mm"
+        timeOnly24 = t24
 
-        let dt = DateFormatter()
-        dt.locale = locale
-        dt.timeZone = .current
-        dt.dateFormat = "EEE HH:mm"
-        dayAndTime = dt
+        let dt24 = DateFormatter(); dt24.locale = locale24; dt24.timeZone = .current; dt24.dateFormat = "EEE HH:mm"
+        dayAndTime24 = dt24
 
-        let d = DateFormatter()
-        d.locale = locale
-        d.timeZone = .current
-        d.dateFormat = "EEE"
+        let t12 = DateFormatter(); t12.locale = locale12; t12.timeZone = .current; t12.dateFormat = "h:mma"
+        timeOnly12 = t12
+
+        let dt12 = DateFormatter(); dt12.locale = locale12; dt12.timeZone = .current; dt12.dateFormat = "EEE h:mma"
+        dayAndTime12 = dt12
+
+        let d = DateFormatter(); d.locale = locale24; d.timeZone = .current; d.dateFormat = "EEE"
         dayOnly = d
 
-        let s = DateFormatter()
-        s.locale = locale
-        s.timeZone = .current
-        s.dateFormat = "HH:mm:ss"
+        let s = DateFormatter(); s.locale = locale24; s.timeZone = .current; s.dateFormat = "HH:mm:ss"
         clockWithSeconds = s
     }
 
     func parseISO(_ str: String) -> Date? {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         return isoFractional.date(from: str) ?? isoStandard.date(from: str)
     }
 
-    func formatTimeOnly(_ date: Date) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return timeOnly.string(from: date)
+    func formatTimeOnly(_ date: Date, use24Hour: Bool) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return use24Hour ? timeOnly24.string(from: date) : timeOnly12.string(from: date).lowercased()
     }
 
-    func formatDayAndTime(_ date: Date) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return dayAndTime.string(from: date)
+    func formatDayAndTime(_ date: Date, use24Hour: Bool) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return use24Hour ? dayAndTime24.string(from: date) : dayAndTime12.string(from: date).lowercased()
     }
 
     func formatDayOnly(_ date: Date) -> String {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         return dayOnly.string(from: date)
     }
 
     func formatClockWithSeconds(_ date: Date) -> String {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         return clockWithSeconds.string(from: date)
     }
 }
@@ -161,6 +231,18 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         Int(leftPercent.rounded())
     }
 
+    public func displayedPercent(showUsed: Bool) -> Double {
+        showUsed ? max(0, min(100, 100.0 - leftPercent)) : leftPercent
+    }
+
+    public func displayedTargetPercent(showUsed: Bool) -> Double {
+        showUsed ? max(0, min(100, 100.0 - timeLeftPercent)) : timeLeftPercent
+    }
+
+    public func displayedRoundedPercent(showUsed: Bool) -> Int {
+        Int(displayedPercent(showUsed: showUsed).rounded())
+    }
+
     public var paceDelta: Int {
         Int((leftPercent - timeLeftPercent).rounded())
     }
@@ -203,21 +285,32 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         }
     }
 
-    public func resetClockString(from now: Date) -> String {
+    public func resetClockString(from now: Date, use24Hour: Bool = true) -> String {
         guard let resetsAt else { return "—" }
         if Calendar.current.isDate(resetsAt, inSameDayAs: now) || resetsAt.timeIntervalSince(now) < 20 * 3600 {
-            return CachedFormatters.shared.formatTimeOnly(resetsAt)
+            return CachedFormatters.shared.formatTimeOnly(resetsAt, use24Hour: use24Hour)
         } else {
-            return CachedFormatters.shared.formatDayAndTime(resetsAt)
+            return CachedFormatters.shared.formatDayAndTime(resetsAt, use24Hour: use24Hour)
         }
     }
 
-    public func resetShortDayOrTime(from now: Date) -> String {
+    public func resetShortDayOrTime(from now: Date, use24Hour: Bool = true) -> String {
         guard let resetsAt else { return "—" }
         if Calendar.current.isDate(resetsAt, inSameDayAs: now) || resetsAt.timeIntervalSince(now) < 20 * 3600 {
-            return CachedFormatters.shared.formatTimeOnly(resetsAt)
+            return CachedFormatters.shared.formatTimeOnly(resetsAt, use24Hour: use24Hour)
         } else {
             return CachedFormatters.shared.formatDayOnly(resetsAt)
+        }
+    }
+
+    public func formattedReset(from now: Date, settings: WidgetDisplaySettings) -> String {
+        switch settings.resetTimeStyle {
+        case .both:
+            return "\(countdownString(from: now)) · \(resetClockString(from: now, use24Hour: settings.use24HourClock))"
+        case .countdownOnly:
+            return countdownString(from: now)
+        case .clockOnly:
+            return resetClockString(from: now, use24Hour: settings.use24HourClock)
         }
     }
 }
@@ -250,11 +343,22 @@ public struct PaceSnapshot: Sendable, Equatable {
     public let generatedAt: Date?
     public let providers: [TrackedProvider: ProviderQuota]
     public let isLiveData: Bool
+    public let settings: WidgetDisplaySettings
 
-    public init(generatedAt: Date?, providers: [TrackedProvider: ProviderQuota], isLiveData: Bool = true) {
+    public init(
+        generatedAt: Date?,
+        providers: [TrackedProvider: ProviderQuota],
+        isLiveData: Bool = true,
+        settings: WidgetDisplaySettings = WidgetDisplaySettings()
+    ) {
         self.generatedAt = generatedAt
         self.providers = providers
         self.isLiveData = isLiveData
+        self.settings = settings
+    }
+
+    public func withSettings(_ newSettings: WidgetDisplaySettings) -> PaceSnapshot {
+        PaceSnapshot(generatedAt: generatedAt, providers: providers, isLiveData: isLiveData, settings: newSettings)
     }
 
     public func projected(at date: Date) -> PaceSnapshot {
@@ -263,17 +367,17 @@ public struct PaceSnapshot: Sendable, Equatable {
         for (key, value) in providers {
             projectedProviders[key] = value.projected(at: date)
         }
-        return PaceSnapshot(generatedAt: generatedAt, providers: projectedProviders, isLiveData: isLiveData)
+        return PaceSnapshot(generatedAt: generatedAt, providers: projectedProviders, isLiveData: isLiveData, settings: settings)
     }
 
     public func quota(for provider: TrackedProvider) -> ProviderQuota {
         providers[provider] ?? PaceSnapshot.placeholderQuota(for: provider)
     }
 
-    /// Shows actual enabled providers present in CodexBar's snapshot, preserving canonical order.
+    /// Shows actual enabled providers present in the snapshot, preserving canonical order.
     public var orderedProviders: [ProviderQuota] {
         let present = TrackedProvider.allCases.compactMap { providers[$0] }
-        return present.isEmpty ? TrackedProvider.allCases.map { Self.placeholderQuota(for: $0) } : present
+        return present.isEmpty ? TrackedProvider.primaryThree.map { Self.placeholderQuota(for: $0) } : present
     }
 
     public func isStale(at now: Date, threshold: TimeInterval = 45 * 60) -> Bool {
@@ -381,6 +485,41 @@ public struct PaceSnapshot: Sendable, Equatable {
                 provider: .antigravity,
                 session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 92, timeLeftPercent: 90, resetsAt: now.addingTimeInterval(4 * 3600 + 29 * 60), windowMinutes: 300),
                 weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 86, timeLeftPercent: 83, resetsAt: now.addingTimeInterval(5 * 86400 + 20 * 3600), windowMinutes: 10080),
+                updatedAt: now
+            )
+        case .gemini:
+            return ProviderQuota(
+                provider: .gemini,
+                session: QuotaWindowMetrics(label: "Daily", shortWindow: "24h", leftPercent: 88, timeLeftPercent: 72, resetsAt: now.addingTimeInterval(17 * 3600 + 15 * 60), windowMinutes: 1440),
+                weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 79, timeLeftPercent: 74, resetsAt: now.addingTimeInterval(5 * 86400 + 4 * 3600), windowMinutes: 10080),
+                updatedAt: now
+            )
+        case .copilot:
+            return ProviderQuota(
+                provider: .copilot,
+                session: QuotaWindowMetrics(label: "Chat", shortWindow: "30d", leftPercent: 84, timeLeftPercent: 60, resetsAt: now.addingTimeInterval(18 * 86400), windowMinutes: 43200),
+                weekly: QuotaWindowMetrics(label: "Premium", shortWindow: "30d", leftPercent: 62, timeLeftPercent: 60, resetsAt: now.addingTimeInterval(18 * 86400), windowMinutes: 43200),
+                updatedAt: now
+            )
+        case .cursor:
+            return ProviderQuota(
+                provider: .cursor,
+                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 91, timeLeftPercent: 82, resetsAt: now.addingTimeInterval(4 * 3600 + 6 * 60), windowMinutes: 300),
+                weekly: QuotaWindowMetrics(label: "Monthly", shortWindow: "30d", leftPercent: 54, timeLeftPercent: 64, resetsAt: now.addingTimeInterval(19 * 86400), windowMinutes: 43200),
+                updatedAt: now
+            )
+        case .windsurf:
+            return ProviderQuota(
+                provider: .windsurf,
+                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 95, timeLeftPercent: 88, resetsAt: now.addingTimeInterval(4 * 3600 + 24 * 60), windowMinutes: 300),
+                weekly: QuotaWindowMetrics(label: "Monthly", shortWindow: "30d", leftPercent: 71, timeLeftPercent: 65, resetsAt: now.addingTimeInterval(19 * 86400), windowMinutes: 43200),
+                updatedAt: now
+            )
+        case .openrouter:
+            return ProviderQuota(
+                provider: .openrouter,
+                session: QuotaWindowMetrics(label: "Daily", shortWindow: "24h", leftPercent: 100, timeLeftPercent: 70, resetsAt: now.addingTimeInterval(16 * 3600 + 45 * 60), windowMinutes: 1440),
+                weekly: QuotaWindowMetrics(label: "Credits", shortWindow: "30d", leftPercent: 68, timeLeftPercent: 60, resetsAt: now.addingTimeInterval(18 * 86400), windowMinutes: 43200),
                 updatedAt: now
             )
         }

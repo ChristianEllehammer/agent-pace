@@ -64,6 +64,7 @@ public enum SnapshotPaths {
 public struct NormalizedSnapshotDTO: Codable, Sendable {
     public let schemaVersion: Int
     public let generatedAtEpoch: Double
+    public let settings: WidgetDisplaySettings?
     public let providers: [ProviderDTO]
 
     public struct ProviderDTO: Codable, Sendable {
@@ -85,6 +86,7 @@ public enum SnapshotStore {
         let dto = NormalizedSnapshotDTO(
             schemaVersion: 1,
             generatedAtEpoch: (snapshot.generatedAt ?? Date()).timeIntervalSince1970,
+            settings: snapshot.settings,
             providers: TrackedProvider.allCases.compactMap { prov in
                 guard let q = snapshot.providers[prov] else { return nil }
                 return NormalizedSnapshotDTO.ProviderDTO(
@@ -125,7 +127,12 @@ public enum SnapshotStore {
             map[prov] = ProviderQuota(provider: prov, session: session, weekly: weekly, updatedAt: updatedAt)
         }
         guard !map.isEmpty else { return nil }
-        return PaceSnapshot(generatedAt: generatedAt, providers: map, isLiveData: true)
+        return PaceSnapshot(
+            generatedAt: generatedAt,
+            providers: map,
+            isLiveData: true,
+            settings: dto.settings ?? WidgetDisplaySettings()
+        )
     }
 
     /// Reads the sanitized zero-PII snapshot (bounded size, symlink-checked).

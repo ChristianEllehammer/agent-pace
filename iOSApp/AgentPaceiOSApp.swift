@@ -19,12 +19,24 @@ final class MobileStudioViewModel: ObservableObject {
     @Published var selectedProvider: TrackedProvider = .codex
     @Published var demoMode: Bool = !(SnapshotStore.loadSnapshot()?.isLiveData ?? false)
     @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
+    @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
     @Published var syncURLString: String = UserDefaults.standard.string(forKey: "agentpace.syncURL") ?? ""
     @Published var statusMessage: String?
     @Published var isSyncing: Bool = false
 
     var activeSnapshot: PaceSnapshot {
-        demoMode ? PaceSnapshot.demo(demoScenario) : snapshot.projected(at: Date())
+        let base = demoMode ? PaceSnapshot.demo(demoScenario) : snapshot.projected(at: Date())
+        return base.withSettings(displaySettings)
+    }
+
+    func applyDisplaySettings() {
+        displaySettings.saveToDefaults()
+        let updated = snapshot.withSettings(displaySettings)
+        snapshot = updated
+        if updated.isLiveData {
+            _ = try? SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
 
     func syncFromURL() async {
@@ -95,31 +107,33 @@ struct MobileWidgetsGalleryView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    // Provider selector with brand icons
-                    HStack(spacing: 8) {
-                        ForEach(TrackedProvider.allCases) { prov in
-                            let active = model.selectedProvider == prov
-                            Button {
-                                withAnimation(.easeOut(duration: 0.15)) {
-                                    model.selectedProvider = prov
+                    // Scrollable provider selector for all 8 supported providers
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(TrackedProvider.allCases) { prov in
+                                let active = model.selectedProvider == prov
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.15)) {
+                                        model.selectedProvider = prov
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        ProviderIconView(provider: prov, size: 15)
+                                        Text(prov.displayName)
+                                            .font(.subheadline.weight(active ? .semibold : .medium))
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(active ? Color(.secondarySystemBackground) : Color.clear)
+                                    )
                                 }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    ProviderIconView(provider: prov, size: 15)
-                                    Text(prov.displayName)
-                                        .font(.subheadline.weight(active ? .semibold : .medium))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(active ? Color(.secondarySystemBackground) : Color.clear)
-                                )
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(4)
                     }
-                    .padding(4)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.tertiarySystemFill)))
 
                     // Lock Screen Preview Strip
@@ -128,7 +142,7 @@ struct MobileWidgetsGalleryView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         HStack(spacing: 14) {
-                            LockScreenRectangularWidgetView(quota: quota, now: now)
+                            LockScreenRectangularWidgetView(quota: quota, now: now, settings: snap.settings)
                                 .foregroundStyle(.white)
                                 .frame(width: 168, height: 64)
                                 .padding(.horizontal, 12)
@@ -138,7 +152,7 @@ struct MobileWidgetsGalleryView: View {
                                         .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.18, blue: 0.24), Color(red: 0.14, green: 0.12, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing))
                                 )
 
-                            LockScreenCircularWidgetView(quota: quota)
+                            LockScreenCircularWidgetView(quota: quota, settings: snap.settings)
                                 .foregroundStyle(.white)
                                 .frame(width: 64, height: 64)
                                 .padding(8)
@@ -152,16 +166,16 @@ struct MobileWidgetsGalleryView: View {
 
                     // All 6 Home Screen Widgets
                     widgetPreview("01 · Pace-Tick Bars", height: 158) {
-                        PaceTickBarsWidgetView(quota: quota, now: now)
+                        PaceTickBarsWidgetView(quota: quota, now: now, settings: snap.settings)
                     }
                     widgetPreview("02 · Dual Split Tiles", height: 158) {
-                        DualSplitTilesWidgetView(quota: quota, now: now)
+                        DualSplitTilesWidgetView(quota: quota, now: now, settings: snap.settings)
                     }
                     widgetPreview("03 · Native Twin Rings", height: 158) {
-                        NativeTwinRingsWidgetView(quota: quota, now: now)
+                        NativeTwinRingsWidgetView(quota: quota, now: now, settings: snap.settings)
                     }
                     widgetPreview("08 · Countdown Timeline", height: 158) {
-                        CountdownTimelineWidgetView(quota: quota, now: now)
+                        CountdownTimelineWidgetView(quota: quota, now: now, settings: snap.settings)
                     }
                     widgetPreview("09 · 3-in-1 Compact Stack", height: 158) {
                         CompactAllWidgetView(snapshot: snap, now: now)
@@ -222,6 +236,27 @@ struct MobileSyncView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Customize Widgets") {
+                    Toggle("Show \"over / on / under pace\" labels", isOn: $model.displaySettings.showPaceLabels)
+                    Toggle("Show even-pace target tick", isOn: $model.displaySettings.showPaceTick)
+                    Toggle("Show used % instead of left %", isOn: $model.displaySettings.showUsedPercent)
+                    Toggle("24-hour clock", isOn: $model.displaySettings.use24HourClock)
+                    Toggle("Show provider icons", isOn: $model.displaySettings.showProviderIcons)
+                    Picker("Reset Format", selection: $model.displaySettings.resetTimeStyle) {
+                        ForEach(ResetTimeStyle.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
+                    }
+                    Picker("Color Palette", selection: $model.displaySettings.colorTheme) {
+                        ForEach(PaceColorTheme.allCases) { theme in
+                            Text(theme.rawValue).tag(theme)
+                        }
+                    }
+                }
+                .onChange(of: model.displaySettings) { _, _ in
+                    model.applyDisplaySettings()
+                }
+
                 Section("Mode") {
                     Toggle("Preview with Demo Data", isOn: $model.demoMode)
                     if model.demoMode {
@@ -286,6 +321,14 @@ struct MobileSecurityView: View {
                     Label("Zero browser cookie access or API keys stored on iPhone", systemImage: "key.slash.fill")
                     Label("Strict TLS 1.3 ephemeral networking for snapshot sync", systemImage: "network.badge.shield.half.filled")
                     Label("Snapshot JSON strips all PII, emails, and account IDs", systemImage: "checkmark.seal.fill")
+                }
+                Section("Credits") {
+                    Link(destination: URL(string: "https://github.com/steipete/CodexBar")!) {
+                        Label("Inspired by CodexBar by Peter Steinberger (@steipete)", systemImage: "sparkles")
+                    }
+                    Link(destination: URL(string: "https://github.com/ChristianEllehammer/agent-pace")!) {
+                        Label("AgentPace on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
                 }
             }
             .navigationTitle("Security")

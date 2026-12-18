@@ -38,10 +38,16 @@ private final class ProviderIconCache: @unchecked Sendable {
     }
 }
 
-// MARK: - Semantic Palette (Light & Dark Native)
+// MARK: - Semantic Palette (Light, Dark, Brand & Monochrome Themes)
 
 public struct PacePalette {
     public let colorScheme: ColorScheme
+    public let theme: PaceColorTheme
+
+    public init(colorScheme: ColorScheme, theme: PaceColorTheme = .semantic) {
+        self.colorScheme = colorScheme
+        self.theme = theme
+    }
 
     public var isDark: Bool { colorScheme == .dark }
 
@@ -73,19 +79,37 @@ public struct PacePalette {
         isDark ? Color(red: 0.13, green: 0.14, blue: 0.17) : Color.white
     }
 
-    public func foreground(for status: PaceStatus) -> Color {
+    public func foreground(for status: PaceStatus, provider: TrackedProvider? = nil) -> Color {
+        switch theme {
+        case .monochrome:
+            return ink.opacity(status == .hot ? 0.95 : 0.78)
+        case .brand:
+            if let provider {
+                return status == .hot ? hotColor : provider.accentColor
+            }
+            return semanticColor(for: status)
+        case .semantic:
+            return semanticColor(for: status)
+        }
+    }
+
+    public var hotColor: Color {
+        isDark ? Color(red: 0.949, green: 0.424, blue: 0.365) : Color(red: 0.769, green: 0.231, blue: 0.169)
+    }
+
+    private func semanticColor(for status: PaceStatus) -> Color {
         switch status {
         case .good:
             return isDark ? Color(red: 0.263, green: 0.773, blue: 0.475) : Color(red: 0.122, green: 0.541, blue: 0.298)
         case .pace:
             return isDark ? Color(red: 0.416, green: 0.631, blue: 1.000) : Color(red: 0.184, green: 0.424, blue: 0.878)
         case .hot:
-            return isDark ? Color(red: 0.949, green: 0.424, blue: 0.365) : Color(red: 0.769, green: 0.231, blue: 0.169)
+            return hotColor
         }
     }
 
-    public func pillBackground(for status: PaceStatus) -> Color {
-        foreground(for: status).opacity(isDark ? 0.18 : 0.12)
+    public func pillBackground(for status: PaceStatus, provider: TrackedProvider? = nil) -> Color {
+        foreground(for: status, provider: provider).opacity(isDark ? 0.18 : 0.12)
     }
 }
 
@@ -126,19 +150,21 @@ public struct ProviderIconView: View {
 public struct ProviderHeaderView: View {
     let title: String
     let provider: TrackedProvider?
+    let showIcon: Bool
     let subtitle: String
     let palette: PacePalette
 
-    public init(title: String, provider: TrackedProvider? = nil, subtitle: String, palette: PacePalette) {
+    public init(title: String, provider: TrackedProvider? = nil, showIcon: Bool = true, subtitle: String, palette: PacePalette) {
         self.title = title
         self.provider = provider
+        self.showIcon = showIcon
         self.subtitle = subtitle
         self.palette = palette
     }
 
     public var body: some View {
         HStack(spacing: 6) {
-            if let provider {
+            if showIcon, let provider {
                 ProviderIconView(provider: provider, size: 15)
             }
             Text(title)
@@ -157,21 +183,28 @@ public struct ProviderHeaderView: View {
 public struct PacePillView: View {
     let text: String
     let status: PaceStatus
+    let provider: TrackedProvider?
     let palette: PacePalette
+
+    public init(text: String, status: PaceStatus, provider: TrackedProvider? = nil, palette: PacePalette) {
+        self.text = text
+        self.status = status
+        self.provider = provider
+        self.palette = palette
+    }
 
     public var body: some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(palette.foreground(for: status))
+            .foregroundStyle(palette.foreground(for: status, provider: provider))
             .padding(.horizontal, 6.5)
             .padding(.vertical, 2.5)
-            .background(Capsule().fill(palette.pillBackground(for: status)))
+            .background(Capsule().fill(palette.pillBackground(for: status, provider: provider)))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: true)
     }
 }
 
-/// Crisp diagonal hatched deficit strip rendered via GPU-backed SwiftUI Canvas.
 private struct HatchedDeficitStrip: View {
     let color: Color
     let width: CGFloat
@@ -196,30 +229,31 @@ private struct HatchedDeficitStrip: View {
 }
 
 public struct PaceTickBarView: View {
-    let leftPercent: Double
-    let timeLeftPercent: Double
-    let status: PaceStatus
+    let metrics: QuotaWindowMetrics
+    let provider: TrackedProvider
+    let settings: WidgetDisplaySettings
     let palette: PacePalette
     var height: CGFloat = 7
 
     public var body: some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
-            let clampedLeft = max(0, min(100, leftPercent)) / 100.0
-            let clampedTime = max(0, min(100, timeLeftPercent)) / 100.0
-            let fillW = max(clampedLeft > 0 ? 3 : 0, w * clampedLeft)
-            let tickX = min(max(2, w * clampedTime), w - 2)
+            let valFrac = metrics.displayedPercent(showUsed: settings.showUsedPercent) / 100.0
+            let targetFrac = metrics.displayedTargetPercent(showUsed: settings.showUsedPercent) / 100.0
+            let fillW = max(valFrac > 0 ? 3 : 0, w * valFrac)
+            let tickX = min(max(2, w * targetFrac), w - 2)
+            let isOverBurning = settings.showUsedPercent ? (valFrac > targetFrac) : (valFrac < targetFrac)
 
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(palette.trackBackground)
                     .frame(height: height)
 
-                if clampedLeft < clampedTime {
+                if settings.showPaceTick && isOverBurning && !settings.showUsedPercent {
                     let defW = max(0, tickX - fillW)
                     if defW > 2 {
                         HatchedDeficitStrip(
-                            color: palette.foreground(for: .hot),
+                            color: palette.hotColor,
                             width: defW,
                             height: max(3, height - 1.5)
                         )
@@ -228,17 +262,19 @@ public struct PaceTickBarView: View {
                 }
 
                 Capsule()
-                    .fill(palette.foreground(for: status))
+                    .fill(palette.foreground(for: metrics.status, provider: provider))
                     .frame(width: fillW, height: height)
 
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(palette.tickColor)
-                    .frame(width: 2.2, height: height + 6)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .stroke(palette.tickHalo, lineWidth: 0.8)
-                    )
-                    .offset(x: tickX - 1.1)
+                if settings.showPaceTick {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(palette.tickColor)
+                        .frame(width: 2.2, height: height + 6)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .stroke(palette.tickHalo, lineWidth: 0.8)
+                        )
+                        .offset(x: tickX - 1.1)
+                }
             }
             .frame(height: height + 6, alignment: .center)
         }
@@ -248,15 +284,17 @@ public struct PaceTickBarView: View {
 
 public struct PaceRingView: View {
     let metrics: QuotaWindowMetrics
+    let provider: TrackedProvider
+    let settings: WidgetDisplaySettings
     let palette: PacePalette
     var size: CGFloat = 64
     var lineWidth: CGFloat = 6.5
 
     public var body: some View {
-        let fraction = max(0, min(1, metrics.leftPercent / 100.0))
-        let timeFraction = max(0, min(1, metrics.timeLeftPercent / 100.0))
+        let fraction = max(0, min(1, metrics.displayedPercent(showUsed: settings.showUsedPercent) / 100.0))
+        let targetFraction = max(0, min(1, metrics.displayedTargetPercent(showUsed: settings.showUsedPercent) / 100.0))
         let radius = (size - lineWidth) / 2
-        let angle = (-90.0 + timeFraction * 360.0) * .pi / 180.0
+        let angle = (-90.0 + targetFraction * 360.0) * .pi / 180.0
         let dotX = cos(angle) * radius
         let dotY = sin(angle) * radius
 
@@ -267,22 +305,24 @@ public struct PaceRingView: View {
             Circle()
                 .trim(from: 0, to: max(fraction, 0.015))
                 .stroke(
-                    palette.foreground(for: metrics.status),
+                    palette.foreground(for: metrics.status, provider: provider),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
 
-            Circle()
-                .fill(palette.tickColor)
-                .frame(width: 7, height: 7)
-                .overlay(Circle().stroke(palette.tickHalo, lineWidth: 1.5))
-                .offset(x: dotX, y: dotY)
+            if settings.showPaceTick {
+                Circle()
+                    .fill(palette.tickColor)
+                    .frame(width: 7, height: 7)
+                    .overlay(Circle().stroke(palette.tickHalo, lineWidth: 1.5))
+                    .offset(x: dotX, y: dotY)
+            }
 
             VStack(spacing: 1) {
-                Text("\(metrics.roundedLeft)%")
+                Text("\(metrics.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
                     .font(.system(size: 14.5, weight: .bold).monospacedDigit())
                     .foregroundStyle(palette.ink)
-                Text("LEFT")
+                Text(settings.showUsedPercent ? "USED" : "LEFT")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(palette.muted)
                     .tracking(0.4)
@@ -297,20 +337,24 @@ public struct PaceRingView: View {
 public struct PaceTickBarsWidgetView: View {
     let quota: ProviderQuota
     let now: Date
+    let settings: WidgetDisplaySettings
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(quota: ProviderQuota, now: Date) {
+    public init(quota: ProviderQuota, now: Date, settings: WidgetDisplaySettings = WidgetDisplaySettings()) {
         self.quota = quota
         self.now = now
+        self.settings = settings
     }
 
     public var body: some View {
-        let p = PacePalette(colorScheme: colorScheme)
+        let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme)
+        let sub = settings.showUsedPercent ? "Used" : "Remaining"
         VStack(alignment: .leading, spacing: 0) {
             ProviderHeaderView(
                 title: quota.provider.displayName,
                 provider: quota.provider,
-                subtitle: "Remaining · Pace tick",
+                showIcon: settings.showProviderIcons,
+                subtitle: settings.showPaceTick ? "\(sub) · Pace tick" : sub,
                 palette: p
             )
 
@@ -330,29 +374,23 @@ public struct PaceTickBarsWidgetView: View {
                 Text(w.label)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(p.muted)
-                Text("\(w.roundedLeft)%")
+                Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
                     .font(.system(size: 15.5, weight: .bold).monospacedDigit())
-                    .foregroundStyle(p.foreground(for: w.status))
+                    .foregroundStyle(p.foreground(for: w.status, provider: quota.provider))
                 Spacer(minLength: 4)
-                PacePillView(text: w.paceBadgeLong, status: w.status, palette: p)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeLong, status: w.status, provider: quota.provider, palette: p)
+                }
             }
 
-            PaceTickBarView(
-                leftPercent: w.leftPercent,
-                timeLeftPercent: w.timeLeftPercent,
-                status: w.status,
-                palette: p,
-                height: 7
-            )
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, height: 7)
 
             HStack(spacing: 3) {
-                Text("Resets in")
+                Text(settings.resetTimeStyle == .clockOnly ? "Resets" : "Resets in")
                     .foregroundStyle(p.muted)
-                Text(w.countdownString(from: now))
-                    .fontWeight(.semibold)
-                    .foregroundStyle(p.ink.opacity(0.85))
-                Text("· \(w.resetClockString(from: now))")
-                    .foregroundStyle(p.muted)
+                Text(w.formattedReset(from: now, settings: settings))
+                    .fontWeight(.medium)
+                    .foregroundStyle(p.ink.opacity(0.82))
             }
             .font(.system(size: 10).monospacedDigit())
             .lineLimit(1)
@@ -365,20 +403,23 @@ public struct PaceTickBarsWidgetView: View {
 public struct DualSplitTilesWidgetView: View {
     let quota: ProviderQuota
     let now: Date
+    let settings: WidgetDisplaySettings
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(quota: ProviderQuota, now: Date) {
+    public init(quota: ProviderQuota, now: Date, settings: WidgetDisplaySettings = WidgetDisplaySettings()) {
         self.quota = quota
         self.now = now
+        self.settings = settings
     }
 
     public var body: some View {
-        let p = PacePalette(colorScheme: colorScheme)
+        let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme)
         VStack(alignment: .leading, spacing: 8) {
             ProviderHeaderView(
                 title: quota.provider.displayName,
                 provider: quota.provider,
-                subtitle: "5h & 7d Quotas",
+                showIcon: settings.showProviderIcons,
+                subtitle: settings.showUsedPercent ? "5h & 7d Used" : "5h & 7d Left",
                 palette: p
             )
 
@@ -391,41 +432,49 @@ public struct DualSplitTilesWidgetView: View {
     }
 
     private func tile(_ w: QuotaWindowMetrics, palette p: PacePalette) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let col = p.foreground(for: w.status, provider: quota.provider)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
                 Text(w.label)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(p.muted)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                PacePillView(text: w.paceBadgeShort, status: w.status, palette: p)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeShort, status: w.status, provider: quota.provider, palette: p)
+                } else {
+                    Text(w.shortWindow)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(p.faint)
+                }
             }
 
             Spacer(minLength: 2)
 
             HStack(alignment: .firstTextBaseline, spacing: 1) {
-                Text("\(w.roundedLeft)")
+                Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))")
                     .font(.system(size: 27, weight: .bold).monospacedDigit())
-                    .foregroundStyle(p.foreground(for: w.status))
+                    .foregroundStyle(col)
                 Text("%")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.foreground(for: w.status).opacity(0.65))
+                    .foregroundStyle(col.opacity(0.65))
             }
 
             Spacer(minLength: 3)
 
-            PaceTickBarView(
-                leftPercent: w.leftPercent,
-                timeLeftPercent: w.timeLeftPercent,
-                status: w.status,
-                palette: p,
-                height: 6
-            )
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, height: 6)
 
             HStack {
-                Text(w.countdownString(from: now))
-                Spacer(minLength: 2)
-                Text(w.resetClockString(from: now))
+                switch settings.resetTimeStyle {
+                case .both:
+                    Text(w.countdownString(from: now))
+                    Spacer(minLength: 2)
+                    Text(w.resetClockString(from: now, use24Hour: settings.use24HourClock))
+                case .countdownOnly:
+                    Text("Resets in \(w.countdownString(from: now))")
+                case .clockOnly:
+                    Text("Resets \(w.resetClockString(from: now, use24Hour: settings.use24HourClock))")
+                }
             }
             .font(.system(size: 9.8, weight: .medium).monospacedDigit())
             .foregroundStyle(p.muted)
@@ -444,20 +493,23 @@ public struct DualSplitTilesWidgetView: View {
 public struct NativeTwinRingsWidgetView: View {
     let quota: ProviderQuota
     let now: Date
+    let settings: WidgetDisplaySettings
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(quota: ProviderQuota, now: Date) {
+    public init(quota: ProviderQuota, now: Date, settings: WidgetDisplaySettings = WidgetDisplaySettings()) {
         self.quota = quota
         self.now = now
+        self.settings = settings
     }
 
     public var body: some View {
-        let p = PacePalette(colorScheme: colorScheme)
+        let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme)
         VStack(alignment: .leading, spacing: 0) {
             ProviderHeaderView(
                 title: quota.provider.displayName,
                 provider: quota.provider,
-                subtitle: "Dot = even pace",
+                showIcon: settings.showProviderIcons,
+                subtitle: settings.showPaceTick ? "Dot = even pace" : "5h & 7d Quotas",
                 palette: p
             )
 
@@ -474,16 +526,22 @@ public struct NativeTwinRingsWidgetView: View {
 
     private func ringBlock(_ w: QuotaWindowMetrics, palette p: PacePalette) -> some View {
         HStack(spacing: 9) {
-            PaceRingView(metrics: w, palette: p, size: 64, lineWidth: 6.5)
+            PaceRingView(metrics: w, provider: quota.provider, settings: settings, palette: p, size: 64, lineWidth: 6.5)
 
             VStack(alignment: .leading, spacing: 3.5) {
                 Text(w.label)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(p.ink)
-                PacePillView(text: w.paceBadgeShort, status: w.status, palette: p)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeShort, status: w.status, provider: quota.provider, palette: p)
+                }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(w.countdownString(from: now))
-                    Text(w.resetClockString(from: now))
+                    if settings.resetTimeStyle != .clockOnly {
+                        Text(w.countdownString(from: now))
+                    }
+                    if settings.resetTimeStyle != .countdownOnly {
+                        Text(w.resetClockString(from: now, use24Hour: settings.use24HourClock))
+                    }
                 }
                 .font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(p.muted)
@@ -500,19 +558,22 @@ public struct NativeTwinRingsWidgetView: View {
 public struct CountdownTimelineWidgetView: View {
     let quota: ProviderQuota
     let now: Date
+    let settings: WidgetDisplaySettings
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(quota: ProviderQuota, now: Date) {
+    public init(quota: ProviderQuota, now: Date, settings: WidgetDisplaySettings = WidgetDisplaySettings()) {
         self.quota = quota
         self.now = now
+        self.settings = settings
     }
 
     public var body: some View {
-        let p = PacePalette(colorScheme: colorScheme)
+        let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme)
         VStack(alignment: .leading, spacing: 0) {
             ProviderHeaderView(
                 title: quota.provider.displayName,
                 provider: quota.provider,
+                showIcon: settings.showProviderIcons,
                 subtitle: "Reset Schedule",
                 palette: p
             )
@@ -531,30 +592,34 @@ public struct CountdownTimelineWidgetView: View {
     private func timelineRow(_ w: QuotaWindowMetrics, palette p: PacePalette) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
-                Text("\(w.label): \(w.countdownString(from: now))")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(p.ink)
-                Text("→ \(w.resetClockString(from: now))")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(p.muted)
+                if settings.resetTimeStyle == .clockOnly {
+                    Text("\(w.label) → \(w.resetClockString(from: now, use24Hour: settings.use24HourClock))")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(p.ink)
+                } else {
+                    Text("\(w.label): \(w.countdownString(from: now))")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(p.ink)
+                    if settings.resetTimeStyle == .both {
+                        Text("→ \(w.resetClockString(from: now, use24Hour: settings.use24HourClock))")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(p.muted)
+                    }
+                }
                 Spacer(minLength: 4)
-                PacePillView(text: w.paceBadgeShort, status: w.status, palette: p)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeShort, status: w.status, provider: quota.provider, palette: p)
+                }
             }
             .lineLimit(1)
 
             HStack(spacing: 7) {
-                Text("\(w.roundedLeft)%")
+                Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
                     .font(.system(size: 12.5, weight: .bold).monospacedDigit())
-                    .foregroundStyle(p.foreground(for: w.status))
+                    .foregroundStyle(p.foreground(for: w.status, provider: quota.provider))
                     .frame(width: 34, alignment: .leading)
 
-                PaceTickBarView(
-                    leftPercent: w.leftPercent,
-                    timeLeftPercent: w.timeLeftPercent,
-                    status: w.status,
-                    palette: p,
-                    height: 7
-                )
+                PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, height: 7)
 
                 Text("Reset")
                     .font(.system(size: 9.5, weight: .semibold))
@@ -577,14 +642,16 @@ public struct CompactAllWidgetView: View {
     }
 
     public var body: some View {
-        let p = PacePalette(colorScheme: colorScheme)
-        let list = snapshot.orderedProviders
-        let subtitle = snapshot.isStale(at: now) ? "Stale · open app" : "\(list.count) providers · 1 widget"
+        let s = snapshot.settings
+        let p = PacePalette(colorScheme: colorScheme, theme: s.colorTheme)
+        let list = Array(snapshot.orderedProviders.prefix(3))
+        let subtitle = snapshot.isStale(at: now) ? "Stale · open app" : "\(list.count) providers · \(s.showUsedPercent ? "used" : "left")"
 
         VStack(alignment: .leading, spacing: 0) {
             ProviderHeaderView(
                 title: "AgentPace",
                 provider: nil,
+                showIcon: false,
                 subtitle: subtitle,
                 palette: p
             )
@@ -608,7 +675,9 @@ public struct CompactAllWidgetView: View {
                 ForEach(list) { item in
                     HStack(spacing: 10) {
                         HStack(spacing: 6) {
-                            ProviderIconView(provider: item.provider, size: 13.5)
+                            if s.showProviderIcons {
+                                ProviderIconView(provider: item.provider, size: 13.5)
+                            }
                             Text(item.provider.displayName)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.ink)
@@ -616,8 +685,8 @@ public struct CompactAllWidgetView: View {
                         }
                         .frame(width: 88, alignment: .leading)
 
-                        compactCell(item.session, palette: p)
-                        compactCell(item.weekly, palette: p)
+                        compactCell(item.session, provider: item.provider, settings: s, palette: p)
+                        compactCell(item.weekly, provider: item.provider, settings: s, palette: p)
                     }
                 }
             }
@@ -626,26 +695,20 @@ public struct CompactAllWidgetView: View {
         .padding(14)
     }
 
-    private func compactCell(_ w: QuotaWindowMetrics, palette p: PacePalette) -> some View {
+    private func compactCell(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
         VStack(spacing: 1.5) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(w.roundedLeft)%")
+                Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
                     .font(.system(size: 11, weight: .bold).monospacedDigit())
-                    .foregroundStyle(p.foreground(for: w.status))
+                    .foregroundStyle(p.foreground(for: w.status, provider: provider))
                 Spacer(minLength: 2)
-                Text(w.resetShortDayOrTime(from: now))
+                Text(s.resetTimeStyle == .countdownOnly ? w.countdownString(from: now) : w.resetShortDayOrTime(from: now, use24Hour: s.use24HourClock))
                     .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(p.muted)
             }
             .lineLimit(1)
 
-            PaceTickBarView(
-                leftPercent: w.leftPercent,
-                timeLeftPercent: w.timeLeftPercent,
-                status: w.status,
-                palette: p,
-                height: 5
-            )
+            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, height: 5)
         }
         .frame(maxWidth: .infinity)
     }
@@ -664,14 +727,16 @@ public struct LargeAllWidgetView: View {
     }
 
     public var body: some View {
-        let p = PacePalette(colorScheme: colorScheme)
-        let list = snapshot.orderedProviders
-        let subtitle = snapshot.isStale(at: now) ? "Stale · open app" : "Session · Weekly · Pace"
+        let s = snapshot.settings
+        let p = PacePalette(colorScheme: colorScheme, theme: s.colorTheme)
+        let list = Array(snapshot.orderedProviders.prefix(3))
+        let subtitle = snapshot.isStale(at: now) ? "Stale · open app" : "Session · Weekly · \(s.showUsedPercent ? "Used" : "Left")"
 
         VStack(alignment: .leading, spacing: 9) {
             ProviderHeaderView(
                 title: "AgentPace",
                 provider: nil,
+                showIcon: false,
                 subtitle: subtitle,
                 palette: p
             )
@@ -681,18 +746,22 @@ public struct LargeAllWidgetView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             HStack(spacing: 6) {
-                                ProviderIconView(provider: item.provider, size: 14.5)
+                                if s.showProviderIcons {
+                                    ProviderIconView(provider: item.provider, size: 14.5)
+                                }
                                 Text(item.provider.displayName)
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(p.ink)
                             }
                             Spacer()
-                            PacePillView(text: "Wk \(item.weekly.paceBadgeShort)", status: item.weekly.status, palette: p)
+                            if s.showPaceLabels {
+                                PacePillView(text: "Wk \(item.weekly.paceBadgeShort)", status: item.weekly.status, provider: item.provider, palette: p)
+                            }
                         }
 
                         HStack(spacing: 12) {
-                            largeCol(item.session, palette: p)
-                            largeCol(item.weekly, palette: p)
+                            largeCol(item.session, provider: item.provider, settings: s, palette: p)
+                            largeCol(item.weekly, provider: item.provider, settings: s, palette: p)
                         }
                     }
                     .padding(.horizontal, 11)
@@ -705,30 +774,31 @@ public struct LargeAllWidgetView: View {
         .padding(14)
     }
 
-    private func largeCol(_ w: QuotaWindowMetrics, palette p: PacePalette) -> some View {
+    private func largeCol(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
         VStack(spacing: 2.5) {
             HStack(alignment: .firstTextBaseline) {
                 Text(w.label)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(p.muted)
                 Spacer(minLength: 2)
-                Text("\(w.roundedLeft)%")
+                Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
                     .font(.system(size: 13.5, weight: .bold).monospacedDigit())
-                    .foregroundStyle(p.foreground(for: w.status))
+                    .foregroundStyle(p.foreground(for: w.status, provider: provider))
             }
 
-            PaceTickBarView(
-                leftPercent: w.leftPercent,
-                timeLeftPercent: w.timeLeftPercent,
-                status: w.status,
-                palette: p,
-                height: 5.5
-            )
+            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, height: 5.5)
 
             HStack {
-                Text(w.countdownString(from: now))
-                Spacer(minLength: 2)
-                Text(w.resetClockString(from: now))
+                switch s.resetTimeStyle {
+                case .both:
+                    Text(w.countdownString(from: now))
+                    Spacer(minLength: 2)
+                    Text(w.resetClockString(from: now, use24Hour: s.use24HourClock))
+                case .countdownOnly:
+                    Text(w.countdownString(from: now))
+                case .clockOnly:
+                    Text(w.resetClockString(from: now, use24Hour: s.use24HourClock))
+                }
             }
             .font(.system(size: 9.5, weight: .medium).monospacedDigit())
             .foregroundStyle(p.muted)
@@ -743,10 +813,12 @@ public struct LargeAllWidgetView: View {
 public struct LockScreenRectangularWidgetView: View {
     let quota: ProviderQuota
     let now: Date
+    let settings: WidgetDisplaySettings
 
-    public init(quota: ProviderQuota, now: Date) {
+    public init(quota: ProviderQuota, now: Date, settings: WidgetDisplaySettings = WidgetDisplaySettings()) {
         self.quota = quota
         self.now = now
+        self.settings = settings
     }
 
     public var body: some View {
@@ -755,9 +827,11 @@ public struct LockScreenRectangularWidgetView: View {
                 Text(quota.provider.displayName)
                     .font(.system(size: 11.5, weight: .bold))
                 Spacer(minLength: 2)
-                Text(quota.weekly.paceBadgeShort)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .opacity(0.85)
+                if settings.showPaceLabels {
+                    Text(quota.weekly.paceBadgeShort)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .opacity(0.85)
+                }
             }
             .lineLimit(1)
 
@@ -767,27 +841,31 @@ public struct LockScreenRectangularWidgetView: View {
     }
 
     private func lockRow(_ w: QuotaWindowMetrics) -> some View {
-        HStack(spacing: 5) {
+        let pct = w.displayedPercent(showUsed: settings.showUsedPercent)
+        let tgt = w.displayedTargetPercent(showUsed: settings.showUsedPercent)
+        return HStack(spacing: 5) {
             Text(w.shortWindow.uppercased())
                 .font(.system(size: 9, weight: .semibold))
                 .opacity(0.75)
                 .frame(width: 18, alignment: .leading)
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
-                let fill = max(2, width * (w.leftPercent / 100.0))
-                let tick = min(max(1.5, width * (w.timeLeftPercent / 100.0)), width - 1.5)
+                let fill = max(2, width * (pct / 100.0))
+                let tick = min(max(1.5, width * (tgt / 100.0)), width - 1.5)
                 ZStack(alignment: .leading) {
                     Capsule().fill(.primary.opacity(0.22)).frame(height: 4.5)
                     Capsule().fill(.primary).frame(width: fill, height: 4.5)
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(.primary)
-                        .frame(width: 1.8, height: 8.5)
-                        .offset(x: tick - 0.9)
+                    if settings.showPaceTick {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(.primary)
+                            .frame(width: 1.8, height: 8.5)
+                            .offset(x: tick - 0.9)
+                    }
                 }
                 .frame(height: 9, alignment: .center)
             }
             .frame(height: 9)
-            Text("\(w.roundedLeft)%")
+            Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
                 .font(.system(size: 10, weight: .bold).monospacedDigit())
                 .frame(width: 28, alignment: .trailing)
         }
@@ -796,17 +874,19 @@ public struct LockScreenRectangularWidgetView: View {
 
 public struct LockScreenCircularWidgetView: View {
     let quota: ProviderQuota
+    let settings: WidgetDisplaySettings
 
-    public init(quota: ProviderQuota) {
+    public init(quota: ProviderQuota, settings: WidgetDisplaySettings = WidgetDisplaySettings()) {
         self.quota = quota
+        self.settings = settings
     }
 
     public var body: some View {
         let w = quota.weekly
-        let fraction = max(0, min(1, w.leftPercent / 100.0))
-        let timeFraction = max(0, min(1, w.timeLeftPercent / 100.0))
+        let fraction = max(0, min(1, w.displayedPercent(showUsed: settings.showUsedPercent) / 100.0))
+        let targetFraction = max(0, min(1, w.displayedTargetPercent(showUsed: settings.showUsedPercent) / 100.0))
         let radius: CGFloat = 22
-        let angle = (-90.0 + timeFraction * 360.0) * .pi / 180.0
+        let angle = (-90.0 + targetFraction * 360.0) * .pi / 180.0
 
         ZStack {
             Circle()
@@ -815,12 +895,14 @@ public struct LockScreenCircularWidgetView: View {
                 .trim(from: 0, to: max(fraction, 0.02))
                 .stroke(.primary, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Circle()
-                .fill(.primary)
-                .frame(width: 5.5, height: 5.5)
-                .offset(x: cos(angle) * radius, y: sin(angle) * radius)
+            if settings.showPaceTick {
+                Circle()
+                    .fill(.primary)
+                    .frame(width: 5.5, height: 5.5)
+                    .offset(x: cos(angle) * radius, y: sin(angle) * radius)
+            }
             VStack(spacing: 0) {
-                Text("\(w.roundedLeft)%")
+                Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
                     .font(.system(size: 13, weight: .bold).monospacedDigit())
                 Text(String(quota.provider.displayName.prefix(3)).uppercased())
                     .font(.system(size: 7.5, weight: .semibold))

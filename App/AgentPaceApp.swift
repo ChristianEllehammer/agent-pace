@@ -82,7 +82,7 @@ struct AgentPaceApp: App {
     var body: some Scene {
         WindowGroup("AgentPace") {
             StudioRootView(model: model)
-                .frame(minWidth: 840, idealWidth: 920, minHeight: 740, idealHeight: 840)
+                .frame(minWidth: 860, idealWidth: 920, minHeight: 740, idealHeight: 860)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
@@ -213,8 +213,10 @@ final class StudioViewModel: ObservableObject {
     @Published var launchAgentInstalled: Bool = false
     @Published var allowClaudeKeychainOAuth: Bool = FetchPreferences.loadFromDefaults().allowClaudeKeychainOAuth
     @Published var allowCodexBarFallback: Bool = FetchPreferences.loadFromDefaults().allowCodexBarFallback
+    @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
     @Published var inspectedWidget: ShowcaseWidgetKind?
     @Published var showSourcesSheet: Bool = false
+    @Published var showCustomizeSheet: Bool = false
     @Published var toastMessage: String?
     @Published var clockNow: Date = Date()
 
@@ -228,11 +230,23 @@ final class StudioViewModel: ObservableObject {
     }
 
     var activeSnapshot: PaceSnapshot {
+        let base: PaceSnapshot
         switch dataMode {
-        case .live: return liveSnapshot.projected(at: clockNow)
-        case .balanced: return PaceSnapshot.demo(.realistic, now: clockNow)
-        case .burningHot: return PaceSnapshot.demo(.burningHot, now: clockNow)
-        case .freshReset: return PaceSnapshot.demo(.freshReset, now: clockNow)
+        case .live: base = liveSnapshot.projected(at: clockNow)
+        case .balanced: base = PaceSnapshot.demo(.realistic, now: clockNow)
+        case .burningHot: base = PaceSnapshot.demo(.burningHot, now: clockNow)
+        case .freshReset: base = PaceSnapshot.demo(.freshReset, now: clockNow)
+        }
+        return base.withSettings(displaySettings)
+    }
+
+    func applyDisplaySettings() {
+        displaySettings.saveToDefaults()
+        let updated = liveSnapshot.withSettings(displaySettings)
+        liveSnapshot = updated
+        if updated.isLiveData {
+            _ = try? SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
+            WidgetCenter.shared.reloadAllTimelines()
         }
     }
 
@@ -269,7 +283,7 @@ final class StudioViewModel: ObservableObject {
             }
             let standaloneCount = results.filter { $0.source.isStandalone }.count
             let activeCount = results.filter { $0.quota != nil }.count
-            lastSyncSummary = "\(activeCount)/3 live (\(standaloneCount) direct) · \(formatClockSeconds(clockNow))"
+            lastSyncSummary = "\(activeCount) live (\(standaloneCount) direct) · \(formatClockSeconds(clockNow))"
         } else {
             lastSyncSummary = "No live provider detected — showing demo"
         }
@@ -389,6 +403,9 @@ struct StudioRootView: View {
         .sheet(isPresented: $model.showSourcesSheet) {
             SourcesAndSecuritySheet(model: model)
         }
+        .sheet(isPresented: $model.showCustomizeSheet) {
+            CustomizeWidgetsSheet(model: model)
+        }
     }
 
     private var headerBar: some View {
@@ -432,6 +449,13 @@ struct StudioRootView: View {
 
             HStack(spacing: 8) {
                 Button {
+                    model.showCustomizeSheet = true
+                } label: {
+                    Label("Customize", systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
                     model.showSourcesSheet = true
                 } label: {
                     Label("Sources & Security", systemImage: "lock.shield")
@@ -467,40 +491,46 @@ struct StudioRootView: View {
     }
 
     private var telemetryRibbon: some View {
-        HStack(spacing: 12) {
-            ForEach(TrackedProvider.allCases) { prov in
-                let result = model.fetchResults.first(where: { $0.provider == prov })
-                HStack(spacing: 6) {
-                    ProviderIconView(provider: prov, size: 14)
-                    Text(prov.displayName)
-                        .font(.caption.weight(.semibold))
-                    if let result {
-                        Text(result.source.rawValue)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(result.source.isStandalone ? Color.green : Color.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                Capsule().fill(
-                                    result.source.isStandalone
-                                        ? Color.green.opacity(0.12)
-                                        : Color.secondary.opacity(0.12)
-                                )
-                            )
-                        if result.quota != nil {
-                            Text("\(Int(result.elapsedMs))ms")
-                                .font(.system(size: 10).monospacedDigit())
-                                .foregroundStyle(.tertiary)
+        let displayed = TrackedProvider.allCases.filter { prov in
+            if TrackedProvider.primaryThree.contains(prov) { return true }
+            return model.fetchResults.first(where: { $0.provider == prov })?.quota != nil
+        }
+        return HStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(displayed) { prov in
+                        let result = model.fetchResults.first(where: { $0.provider == prov })
+                        HStack(spacing: 6) {
+                            ProviderIconView(provider: prov, size: 14)
+                            Text(prov.displayName)
+                                .font(.caption.weight(.semibold))
+                            if let result {
+                                Text(result.source.rawValue)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(result.source.isStandalone ? Color.green : Color.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        Capsule().fill(
+                                            result.source.isStandalone
+                                                ? Color.green.opacity(0.12)
+                                                : Color.secondary.opacity(0.12)
+                                        )
+                                    )
+                                if result.quota != nil {
+                                    Text("\(Int(result.elapsedMs))ms")
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(.tertiary)
+                                }
+                            } else {
+                                Text("Checking…")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
-                    } else {
-                        Text("Checking…")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
                     }
                 }
             }
-
-            Spacer()
 
             HStack(spacing: 5) {
                 Image(systemName: model.launchAgentInstalled ? "checkmark.circle.fill" : "circle.dashed")
@@ -509,6 +539,7 @@ struct StudioRootView: View {
                 Text(model.launchAgentInstalled ? "Auto-sync ON" : "Auto-sync OFF")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
             .onTapGesture { model.showSourcesSheet = true }
             .help("Click to configure background sync and security")
@@ -519,10 +550,13 @@ struct StudioRootView: View {
     }
 
     private var controlDock: some View {
-        HStack(spacing: 14) {
-            // Provider pills with real brand icons
-            HStack(spacing: 4) {
-                ForEach(TrackedProvider.allCases) { prov in
+        let extraProviders = TrackedProvider.allCases.filter { !TrackedProvider.primaryThree.contains($0) }
+        let isExtraSelected = extraProviders.contains(model.selectedProvider)
+
+        return HStack(spacing: 12) {
+            // Core 3 quick pills + "More" menu for Gemini, Copilot, Cursor, Windsurf, OpenRouter
+            HStack(spacing: 3) {
+                ForEach(TrackedProvider.primaryThree) { prov in
                     let active = model.selectedProvider == prov
                     Button {
                         withAnimation(.easeOut(duration: 0.14)) {
@@ -530,12 +564,14 @@ struct StudioRootView: View {
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            ProviderIconView(provider: prov, size: 13)
+                            ProviderIconView(provider: prov, size: 13.5)
                             Text(prov.displayName)
                                 .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
@@ -544,37 +580,90 @@ struct StudioRootView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                Menu {
+                    ForEach(extraProviders) { prov in
+                        Button {
+                            model.selectedProvider = prov
+                        } label: {
+                            HStack {
+                                Text(prov.displayName)
+                                if model.selectedProvider == prov {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if isExtraSelected {
+                            ProviderIconView(provider: model.selectedProvider, size: 13.5)
+                            Text(model.selectedProvider.displayName)
+                        } else {
+                            Text("More")
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 12, weight: isExtraSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isExtraSelected ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                            .shadow(color: isExtraSelected ? .black.opacity(0.08) : .clear, radius: 2, y: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
             .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .fixedSize(horizontal: true, vertical: false)
 
-            Spacer()
+            Spacer(minLength: 10)
 
-            Picker("Data", selection: $model.dataMode) {
-                ForEach(DataPreviewMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    Text("Data")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Data", selection: $model.dataMode) {
+                        ForEach(DataPreviewMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 108)
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 245)
 
-            Picker("Backdrop", selection: $model.backdrop) {
-                ForEach(StageBackdrop.allCases) { b in
-                    Text(b.rawValue).tag(b)
+                HStack(spacing: 4) {
+                    Text("Stage")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker("Backdrop", selection: $model.backdrop) {
+                        ForEach(StageBackdrop.allCases) { b in
+                            Text(b.rawValue).tag(b)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 98)
                 }
-            }
-            .labelsHidden()
-            .frame(width: 96)
 
-            Picker("Theme", selection: $model.appearance) {
-                ForEach(WidgetAppearanceMode.allCases) { a in
-                    Text(a.rawValue).tag(a)
+                Picker("Theme", selection: $model.appearance) {
+                    ForEach(WidgetAppearanceMode.allCases) { a in
+                        Text(a.rawValue).tag(a)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 162)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 155)
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -730,17 +819,100 @@ struct WidgetKindRouter: View {
     var body: some View {
         switch kind {
         case .paceTickBars:
-            PaceTickBarsWidgetView(quota: quota, now: now)
+            PaceTickBarsWidgetView(quota: quota, now: now, settings: snapshot.settings)
         case .dualSplitTiles:
-            DualSplitTilesWidgetView(quota: quota, now: now)
+            DualSplitTilesWidgetView(quota: quota, now: now, settings: snapshot.settings)
         case .nativeTwinRings:
-            NativeTwinRingsWidgetView(quota: quota, now: now)
+            NativeTwinRingsWidgetView(quota: quota, now: now, settings: snapshot.settings)
         case .countdownTimeline:
-            CountdownTimelineWidgetView(quota: quota, now: now)
+            CountdownTimelineWidgetView(quota: quota, now: now, settings: snapshot.settings)
         case .compactAll:
             CompactAllWidgetView(snapshot: snapshot, now: now)
         case .largeAll:
             LargeAllWidgetView(snapshot: snapshot, now: now)
+        }
+    }
+}
+
+// MARK: - Customize Widgets Sheet (Live Applied to All macOS Widgets)
+
+struct CustomizeWidgetsSheet: View {
+    @ObservedObject var model: StudioViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label("Customize Widgets", systemImage: "slider.horizontal.3")
+                    .font(.title3.bold())
+                Spacer()
+                Button("Reset Defaults") {
+                    model.displaySettings = WidgetDisplaySettings()
+                    model.applyDisplaySettings()
+                }
+                .buttonStyle(.link)
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            // Live mini preview of #01 reflecting every toggle immediately
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(model.backdrop.gradient)
+                PaceTickBarsWidgetView(
+                    quota: model.activeSnapshot.quota(for: model.selectedProvider),
+                    now: model.clockNow,
+                    settings: model.displaySettings
+                )
+                .frame(width: 338, height: 158)
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                .padding(12)
+            }
+
+            GroupBox("Pace & Visuals") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Show \"over / on / under pace\" labels", isOn: $model.displaySettings.showPaceLabels)
+                    Toggle("Show even-pace target tick & deficit hatch", isOn: $model.displaySettings.showPaceTick)
+                    Toggle("Show provider brand icons", isOn: $model.displaySettings.showProviderIcons)
+
+                    Divider()
+
+                    Picker("Color Palette", selection: $model.displaySettings.colorTheme) {
+                        ForEach(PaceColorTheme.allCases) { theme in
+                            Text(theme.rawValue).tag(theme)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(6)
+            }
+
+            GroupBox("Numbers & Reset Clocks") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Percentage Mode", selection: $model.displaySettings.showUsedPercent) {
+                        Text("Remaining % (left)").tag(false)
+                        Text("Used % (consumed)").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("Reset Format", selection: $model.displaySettings.resetTimeStyle) {
+                        ForEach(ResetTimeStyle.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Toggle("Use 24-hour clock (18:42 vs 6:42pm)", isOn: $model.displaySettings.use24HourClock)
+                }
+                .padding(6)
+            }
+        }
+        .padding(22)
+        .frame(width: 470)
+        .onChange(of: model.displaySettings) { _, _ in
+            model.applyDisplaySettings()
         }
     }
 }
@@ -787,7 +959,7 @@ struct WidgetInspectorSheet: View {
     private var simulatedSnapshot: PaceSnapshot {
         var map = baseSnapshot.providers
         map[provider] = simulatedQuota
-        return PaceSnapshot(generatedAt: now, providers: map, isLiveData: baseSnapshot.isLiveData)
+        return PaceSnapshot(generatedAt: now, providers: map, isLiveData: baseSnapshot.isLiveData, settings: baseSnapshot.settings)
     }
 
     var body: some View {
@@ -906,11 +1078,13 @@ struct SourcesAndSecuritySheet: View {
 
             GroupBox("Standalone Provider Sources (No CodexBar Required)") {
                 VStack(alignment: .leading, spacing: 10) {
-                    sourceRow(provider: .codex, desc: "Official `codex app-server` JSON-RPC (`account/rateLimits/read`), with read-only `~/.codex/sessions` fallback. Never reads auth tokens.")
+                    sourceRow(provider: .codex, desc: "Official `codex app-server` JSON-RPC (`account/rateLimits/read`), with read-only `~/.codex/sessions` fallback.")
                     Divider()
                     sourceRow(provider: .antigravity, desc: "Official `agy usage --json` CLI over stdio pipes. Zero credential access.")
                     Divider()
-                    sourceRow(provider: .claude, desc: "Optional local statusLine JSON cache (`~/.config/agentpace/claude-usage.json`) or opt-in Anthropic OAuth Usage API over TLS 1.3.")
+                    sourceRow(provider: .claude, desc: "Local drop-in hook (`~/.config/agentpace/providers/claude.json`) or opt-in Anthropic OAuth Usage API (TLS 1.3).")
+                    Divider()
+                    sourceRow(provider: .copilot, desc: "Direct GitHub Copilot API via `gh auth token` (TLS 1.3), or drop-in JSON for Gemini, Cursor, Windsurf & OpenRouter.")
                 }
                 .padding(6)
             }
@@ -962,6 +1136,16 @@ struct SourcesAndSecuritySheet: View {
                 }
                 .padding(6)
             }
+
+            HStack(spacing: 4) {
+                Text("Inspired by")
+                Link("CodexBar", destination: URL(string: "https://github.com/steipete/CodexBar")!)
+                Text("by")
+                Link("Peter Steinberger (@steipete)", destination: URL(string: "https://github.com/steipete")!)
+                Text("· MIT Open Source")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         .padding(22)
         .frame(width: 580)
@@ -1042,19 +1226,19 @@ enum ShowcaseExporter {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(spacing: 18) {
                         exportCard("01 · Pace-Tick Bars", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            PaceTickBarsWidgetView(quota: quota, now: now)
+                            PaceTickBarsWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
                         exportCard("02 · Dual Split Tiles", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            DualSplitTilesWidgetView(quota: quota, now: now)
+                            DualSplitTilesWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
                         exportCard("03 · Native Twin Rings", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            NativeTwinRingsWidgetView(quota: quota, now: now)
+                            NativeTwinRingsWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
                     }
 
                     VStack(spacing: 18) {
                         exportCard("08 · Countdown Timeline", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            CountdownTimelineWidgetView(quota: quota, now: now)
+                            CountdownTimelineWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
                         exportCard("09 · 3-in-1 Compact Stack", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
                             CompactAllWidgetView(snapshot: snapshot, now: now)

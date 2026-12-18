@@ -57,6 +57,8 @@ AgentPace fetches all three providers **in parallel** using official first-party
 | **Codex** | Official `codex app-server` JSON-RPC (`account/rateLimits/read`) | Latest local `~/.codex/sessions` rollout log |
 | **Antigravity** | Official `agy usage --json` CLI | Optional CodexBar snapshot (if installed) |
 | **Claude** | Zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`) or opt-in Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) | Optional CodexBar snapshot (if installed) |
+| **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects) | Drop-in JSON or CodexBar |
+| **Gemini, Cursor, Windsurf, OpenRouter** | Universal drop-in JSON hook (`~/.config/agentpace/providers/<provider>.json`) | Optional CodexBar snapshot (if installed) |
 
 ---
 
@@ -64,6 +66,12 @@ AgentPace fetches all three providers **in parallel** using official first-party
 
 Launch `/Applications/AgentPace.app` to open **AgentPace Studio**:
 - Live per-provider data source & fetch latency telemetry (`ms`)
+- **Customize Widgets** panel (applied live to all macOS & iPhone widgets):
+  - Toggle `"over / on / under pace"` text pills (off by default for maximum minimalism)
+  - Toggle even-pace vertical tick & hatched deficit strip
+  - Switch **Remaining %** vs. **Used %**
+  - Choose reset format (**Countdown + Clock**, **Countdown only**, or **Clock only**) & **24h / 12h** clock
+  - Switch color palette (**Traffic Light**, **Provider Brand**, or **Monochrome**) & provider icons
 - Preview all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes
 - Click any widget to open the **Interactive Pacing Lab** (Light vs. Dark side-by-side + live What-If sliders)
 - Toggle data sources, inspect security guarantees, install/disable background auto-sync, or export `@2x` Retina PNGs
@@ -112,6 +120,10 @@ Then open **Notification Center → Edit Widgets → search "AgentPace"**.
 /Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-light.png --demo
 /Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-dark.png --demo --dark
 ```
+
+## Credits & Inspiration
+
+AgentPace was inspired by **[CodexBar](https://github.com/steipete/CodexBar)** by **[Peter Steinberger (@steipete)](https://github.com/steipete)**. Huge thanks to Peter for pioneering macOS AI quota tracking and inspiring this minimal, standalone Notification Center & iPhone take.
 
 ## License
 

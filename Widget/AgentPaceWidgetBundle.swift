@@ -8,6 +8,11 @@ enum ProviderChoice: String, AppEnum {
     case codex
     case claude
     case antigravity
+    case gemini
+    case copilot
+    case cursor
+    case windsurf
+    case openrouter
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation {
         TypeDisplayRepresentation(name: "Provider")
@@ -18,15 +23,16 @@ enum ProviderChoice: String, AppEnum {
             .codex: DisplayRepresentation(title: "Codex"),
             .claude: DisplayRepresentation(title: "Claude"),
             .antigravity: DisplayRepresentation(title: "Antigravity"),
+            .gemini: DisplayRepresentation(title: "Gemini"),
+            .copilot: DisplayRepresentation(title: "GitHub Copilot"),
+            .cursor: DisplayRepresentation(title: "Cursor"),
+            .windsurf: DisplayRepresentation(title: "Windsurf"),
+            .openrouter: DisplayRepresentation(title: "OpenRouter"),
         ]
     }
 
     var tracked: TrackedProvider {
-        switch self {
-        case .codex: return .codex
-        case .claude: return .claude
-        case .antigravity: return .antigravity
-        }
+        TrackedProvider(rawValue: rawValue) ?? .codex
     }
 }
 
@@ -44,6 +50,7 @@ struct SingleProviderEntry: TimelineEntry {
     let date: Date
     let provider: TrackedProvider
     let quota: ProviderQuota
+    let settings: WidgetDisplaySettings
 }
 
 struct AllProvidersEntry: TimelineEntry {
@@ -57,7 +64,8 @@ struct SingleProviderTimelineProvider: AppIntentTimelineProvider {
         return SingleProviderEntry(
             date: now,
             provider: .codex,
-            quota: PaceSnapshot.placeholderQuota(for: .codex, now: now)
+            quota: PaceSnapshot.placeholderQuota(for: .codex, now: now),
+            settings: WidgetDisplaySettings()
         )
     }
 
@@ -65,21 +73,21 @@ struct SingleProviderTimelineProvider: AppIntentTimelineProvider {
         let now = Date()
         let tracked = configuration.provider.tracked
         let snap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
-        return SingleProviderEntry(date: now, provider: tracked, quota: snap.quota(for: tracked))
+        return SingleProviderEntry(date: now, provider: tracked, quota: snap.quota(for: tracked), settings: snap.settings)
     }
 
     func timeline(for configuration: SelectProviderIntent, in context: Context) async -> Timeline<SingleProviderEntry> {
         let now = Date()
         let tracked = configuration.provider.tracked
-        // Single bounded disk read; project 15 entries (every 2 min = 30 min) purely in memory
-        let baseQuota = (SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)).quota(for: tracked)
+        let baseSnap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
+        let baseQuota = baseSnap.quota(for: tracked)
 
         var entries: [SingleProviderEntry] = []
         entries.reserveCapacity(15)
         for step in 0..<15 {
             let entryDate = now.addingTimeInterval(Double(step) * 120)
             let projected = (step == 0) ? baseQuota : baseQuota.projected(at: entryDate)
-            entries.append(SingleProviderEntry(date: entryDate, provider: tracked, quota: projected))
+            entries.append(SingleProviderEntry(date: entryDate, provider: tracked, quota: projected, settings: baseSnap.settings))
         }
 
         return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
@@ -121,7 +129,7 @@ struct PaceTickBarsWidget: Widget {
 
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectProviderIntent.self, provider: SingleProviderTimelineProvider()) { entry in
-            PaceTickBarsWidgetView(quota: entry.quota, now: entry.date)
+            PaceTickBarsWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("01 · Pace-Tick Bars")
@@ -136,7 +144,7 @@ struct DualSplitTilesWidget: Widget {
 
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectProviderIntent.self, provider: SingleProviderTimelineProvider()) { entry in
-            DualSplitTilesWidgetView(quota: entry.quota, now: entry.date)
+            DualSplitTilesWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("02 · Dual Split Tiles")
@@ -151,7 +159,7 @@ struct NativeTwinRingsWidget: Widget {
 
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectProviderIntent.self, provider: SingleProviderTimelineProvider()) { entry in
-            NativeTwinRingsWidgetView(quota: entry.quota, now: entry.date)
+            NativeTwinRingsWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("03 · Native Twin Rings")
@@ -166,7 +174,7 @@ struct CountdownTimelineWidget: Widget {
 
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: kind, intent: SelectProviderIntent.self, provider: SingleProviderTimelineProvider()) { entry in
-            CountdownTimelineWidgetView(quota: entry.quota, now: entry.date)
+            CountdownTimelineWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("08 · Countdown Timeline")

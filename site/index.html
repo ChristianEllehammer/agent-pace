@@ -260,7 +260,7 @@
   <div class="hero">
     <div class="badge">Free &amp; Open Source · macOS 14+ &amp; iOS 17+ · Zero CodexBar Needed</div>
     <h1>Know your AI quota pace <span class="grad-text">at a single glance.</span></h1>
-    <p>Six crisp native Notification Center &amp; iPhone widgets for <strong>Codex</strong>, <strong>Claude</strong>, and <strong>Antigravity</strong>. Remaining %, exact reset countdowns, and one intuitive pace tick—with zero browser cookie scraping.</p>
+    <p>Six crisp native Notification Center &amp; iPhone widgets for <strong>Codex</strong>, <strong>Claude</strong>, <strong>Antigravity</strong>, <strong>Copilot</strong>, <strong>Gemini</strong>, <strong>Cursor</strong>, <strong>Windsurf</strong> &amp; <strong>OpenRouter</strong>. Remaining %, exact reset countdowns, and one intuitive pace tick—with zero browser cookie scraping.</p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#install">Install Free on Mac &amp; iPhone</a>
       <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace" target="_blank" rel="noopener">View Source on GitHub</a>
@@ -271,10 +271,17 @@
         <button class="active" data-p="codex"><img src="assets/icon-codex.png" alt="" />Codex</button>
         <button data-p="claude"><img src="assets/icon-claude.png" alt="" />Claude</button>
         <button data-p="antigravity"><img src="assets/icon-antigravity.png" alt="" />Antigravity</button>
+        <button data-p="copilot"><img src="assets/icon-copilot.png" alt="" />Copilot</button>
+        <button data-p="cursor"><img src="assets/icon-cursor.png" alt="" />Cursor</button>
+        <button data-p="gemini"><img src="assets/icon-gemini.png" alt="" />Gemini</button>
       </div>
       <div class="seg" id="theme-seg">
-        <button class="active" data-t="light">Light Widgets</button>
-        <button data-t="dark">Dark Widgets</button>
+        <button class="active" data-t="light">Light</button>
+        <button data-t="dark">Dark</button>
+      </div>
+      <div class="seg" id="labels-seg">
+        <button class="active" data-l="off">Clean (No Labels)</button>
+        <button data-l="on">Pace Labels</button>
       </div>
     </div>
 
@@ -371,7 +378,12 @@ cd agent-pace
 
 <footer>
   <div class="container">
-    AgentPace · MIT Licensed · Pure SwiftUI &amp; WidgetKit · <a href="https://github.com/ChristianEllehammer/agent-pace" style="color:var(--ink)">github.com/ChristianEllehammer/agent-pace</a>
+    <div style="margin-bottom:6px">
+      AgentPace · MIT Licensed · Pure SwiftUI &amp; WidgetKit · <a href="https://github.com/ChristianEllehammer/agent-pace" style="color:var(--ink)">github.com/ChristianEllehammer/agent-pace</a>
+    </div>
+    <div>
+      Inspired by <a href="https://github.com/steipete/CodexBar" target="_blank" rel="noopener" style="color:var(--muted);text-decoration:underline">CodexBar</a> by <a href="https://github.com/steipete" target="_blank" rel="noopener" style="color:var(--muted);text-decoration:underline">Peter Steinberger (@steipete)</a>.
+    </div>
   </div>
 </footer>
 
@@ -391,6 +403,21 @@ const DATA = {
     name: "Antigravity", icon: "assets/icon-antigravity.png",
     s: { left: 92, time: 90, rst: "18:33", inT: "4h 29m" },
     w: { left: 86, time: 83, rst: "Thu 10:06", inT: "5d 20h" }
+  },
+  copilot: {
+    name: "Copilot", icon: "assets/icon-copilot.png",
+    s: { left: 84, time: 60, rst: "Jan 1", inT: "18d" },
+    w: { left: 62, time: 60, rst: "Jan 1", inT: "18d" }
+  },
+  cursor: {
+    name: "Cursor", icon: "assets/icon-cursor.png",
+    s: { left: 91, time: 82, rst: "18:30", inT: "4h 6m" },
+    w: { left: 54, time: 64, rst: "Jan 6", inT: "19d" }
+  },
+  gemini: {
+    name: "Gemini", icon: "assets/icon-gemini.png",
+    s: { left: 88, time: 72, rst: "07:45", inT: "17h 15m" },
+    w: { left: 79, time: 74, rst: "Wed 18:00", inT: "5d 4h" }
   }
 };
 
@@ -425,6 +452,7 @@ function ringHtml(left, time, st) {
 }
 
 let activeProv = "codex";
+let showPaceLabels = false;
 
 function renderStage() {
   const p = DATA[activeProv];
@@ -436,7 +464,7 @@ function renderStage() {
     <div style="display:flex;flex-direction:column;gap:9px">
       ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
         <div style="display:flex;flex-direction:column;gap:3px">
-          <div class="wh"><span style="font-size:11px;font-weight:600;color:var(--w-muted)">${lbl} <strong class="c-${pi.st}" style="font-size:15px;margin-left:3px">${d.left}%</strong></span><span class="pill ${pi.st}">${pi.long}</span></div>
+          <div class="wh"><span style="font-size:11px;font-weight:600;color:var(--w-muted)">${lbl} <strong class="c-${pi.st}" style="font-size:15px;margin-left:3px">${d.left}%</strong></span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.long}</span>` : ""}</div>
           ${barHtml(d.left, d.time, pi.st)}
           <div style="font-size:10px;color:var(--w-muted)">Resets in <strong style="color:var(--w-ink)">${d.inT}</strong> · ${d.rst}</div>
         </div>`).join("")}
@@ -447,9 +475,9 @@ function renderStage() {
   const w02 = `<div class="widget">
     <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">02 · Dual Split</span></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;flex:1;margin-top:8px">
-      ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
+      ${[["Session", p.s, sp, "5h"], ["Weekly", p.w, wp, "7d"]].map(([lbl, d, pi, win]) => `
         <div style="background:var(--w-sub);border-radius:13px;padding:9px 10px;display:flex;flex-direction:column;justify-content:space-between">
-          <div class="wh"><span style="font-size:10.5px;font-weight:600;color:var(--w-muted)">${lbl}</span><span class="pill ${pi.st}">${pi.short}</span></div>
+          <div class="wh"><span style="font-size:10.5px;font-weight:600;color:var(--w-muted)">${lbl}</span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.short}</span>` : `<span style="font-size:9.5px;font-weight:600;color:var(--w-faint)">${win}</span>`}</div>
           <div class="c-${pi.st}" style="font-size:26px;font-weight:750;letter-spacing:-0.03em;line-height:1">${d.left}<span style="font-size:12px;opacity:.65">%</span></div>
           ${barHtml(d.left, d.time, pi.st, 5.5)}
           <div class="wh" style="font-size:9.5px;color:var(--w-muted)"><span>${d.inT}</span><span>${d.rst}</span></div>
@@ -466,7 +494,7 @@ function renderStage() {
           ${ringHtml(d.left, d.time, pi.st)}
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
             <span style="font-size:11px;font-weight:650">${lbl}</span>
-            <span class="pill ${pi.st}" style="align-self:flex-start">${pi.short}</span>
+            ${showPaceLabels ? `<span class="pill ${pi.st}" style="align-self:flex-start">${pi.short}</span>` : ""}
             <span style="font-size:9.5px;color:var(--w-muted);line-height:1.25">${d.inT}<br/>${d.rst}</span>
           </div>
         </div>`).join("")}
@@ -557,6 +585,12 @@ document.getElementById("theme-seg").addEventListener("click", (e) => {
   const btn = e.target.closest("button"); if (!btn) return;
   document.body.dataset.wtheme = btn.dataset.t;
   document.querySelectorAll("#theme-seg button").forEach(b => b.classList.toggle("active", b === btn));
+});
+document.getElementById("labels-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  showPaceLabels = btn.dataset.l === "on";
+  document.querySelectorAll("#labels-seg button").forEach(b => b.classList.toggle("active", b === btn));
+  renderStage();
 });
 document.getElementById("sl-left").addEventListener("input", renderLab);
 document.getElementById("sl-time").addEventListener("input", renderLab);
