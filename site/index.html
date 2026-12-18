@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentPace — Clean macOS &amp; iPhone Quota Widgets for Codex, Claude &amp; Antigravity</title>
+<meta name="description" content="Free, open-source, security-first macOS Notification Center & iPhone widgets showing remaining %, reset countdowns, and even-pace ticks for Codex, Claude, and Antigravity. No CodexBar required." />
+<link rel="icon" type="image/png" href="assets/app-icon.png" />
+<style>
+  :root {
+    --bg: #080c12;
+    --bg-soft: #0e1420;
+    --card: rgba(255, 255, 255, 0.04);
+    --card-border: rgba(255, 255, 255, 0.09);
+    --ink: #f3f6fb;
+    --muted: #9aa5b8;
+    --faint: #6c778c;
+    --accent: #34d399;
+    --accent-2: #60a5fa;
+    --hot: #f26c5d;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 520px at 15% -5%, rgba(16, 185, 129, 0.14), transparent 60%),
+      radial-gradient(820px 480px at 85% 5%, rgba(99, 102, 241, 0.16), transparent 60%),
+      var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  a { color: inherit; text-decoration: none; }
+
+  .container { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* Nav */
+  nav {
+    position: sticky; top: 0; z-index: 40;
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    background: rgba(8, 12, 18, 0.72);
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+  }
+  .nav-inner {
+    height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .brand img { width: 28px; height: 28px; border-radius: 7px; }
+  .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13.5px; color: var(--muted); }
+  .nav-links a:hover { color: var(--ink); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 9px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 600;
+    border: 1px solid var(--card-border); background: var(--card); color: var(--ink);
+    cursor: pointer; transition: transform 0.15s, background 0.15s, border-color 0.15s;
+  }
+  .btn:hover { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.18); transform: translateY(-1px); }
+  .btn-primary {
+    background: linear-gradient(135deg, #10b981, #2563eb); border: 0; color: #fff;
+    box-shadow: 0 8px 24px rgba(16, 185, 129, 0.25);
+  }
+  .btn-primary:hover { filter: brightness(1.07); }
+
+  /* Hero */
+  .hero { padding: 68px 0 44px; text-align: center; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 12px; border-radius: 99px; font-size: 12px; font-weight: 600;
+    background: rgba(52, 211, 153, 0.1); color: #6ee7b7;
+    border: 1px solid rgba(52, 211, 153, 0.24); margin-bottom: 18px;
+  }
+  h1 {
+    margin: 0 auto 14px; max-width: 780px;
+    font-size: clamp(34px, 5.2vw, 56px); font-weight: 800; line-height: 1.07; letter-spacing: -0.035em;
+  }
+  .grad-text {
+    background: linear-gradient(95deg, #6ee7b7 0%, #60a5fa 55%, #a78bfa 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .hero p {
+    margin: 0 auto 28px; max-width: 620px; color: var(--muted); font-size: 17px;
+  }
+  .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 38px; }
+
+  /* Live Interactive Stage */
+  .stage-controls {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; margin-bottom: 18px;
+  }
+  .seg {
+    display: inline-flex; gap: 3px; padding: 4px; border-radius: 12px;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.09);
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600;
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .seg button img { width: 15px; height: 15px; object-fit: contain; }
+  .seg button.active { background: rgba(255,255,255,0.14); color: #fff; }
+
+  .device-stage {
+    border-radius: 28px; padding: 28px;
+    background:
+      radial-gradient(80% 90% at 15% 15%, rgba(34, 94, 66, 0.55), transparent 60%),
+      radial-gradient(80% 90% at 88% 85%, rgba(38, 59, 108, 0.6), transparent 60%),
+      linear-gradient(145deg, #1b2f26 0%, #111f24 52%, #131c2e 100%);
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 28px 70px rgba(0,0,0,0.55);
+    display: grid; grid-template-columns: 1fr auto; gap: 26px; align-items: center; text-align: left;
+  }
+  @media (max-width: 860px) {
+    .device-stage { grid-template-columns: 1fr; justify-items: center; }
+  }
+  .mac-col { display: grid; grid-template-columns: repeat(2, minmax(0, 338px)); gap: 16px; justify-content: center; }
+  @media (max-width: 760px) { .mac-col { grid-template-columns: minmax(0, 338px); } }
+
+  /* Realistic iPhone frame */
+  .iphone {
+    width: 244px; border-radius: 38px; padding: 14px 12px 16px;
+    background: linear-gradient(160deg, #14222c, #0f1629 60%, #1d1630);
+    border: 5px solid #2b313d; box-shadow: 0 20px 48px rgba(0,0,0,0.55);
+    display: flex; flex-direction: column; gap: 10px; position: relative;
+  }
+  .notch { width: 68px; height: 18px; border-radius: 99px; background: #000; margin: 0 auto 2px; }
+  .iphone-clock { text-align: center; line-height: 1.05; }
+  .iphone-clock .date { font-size: 10px; color: rgba(255,255,255,0.75); font-weight: 600; }
+  .iphone-clock .time { font-size: 38px; font-weight: 700; letter-spacing: -0.03em; color: #fff; font-variant-numeric: tabular-nums; }
+  .lock-row { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 4px; }
+  .lock-rect {
+    flex: 1; padding: 7px 9px; border-radius: 13px; background: rgba(255,255,255,0.12);
+    backdrop-filter: blur(10px); font-size: 9.5px; color: #fff; font-variant-numeric: tabular-nums;
+  }
+  .lock-circ {
+    width: 52px; height: 52px; border-radius: 99px; background: rgba(255,255,255,0.12);
+    display: grid; place-items: center; position: relative; flex-shrink: 0;
+  }
+
+  /* Native Widget Card Styling */
+  .widget {
+    width: 100%; max-width: 338px; height: 162px; border-radius: 22px; padding: 14px 15px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    font-variant-numeric: tabular-nums; position: relative; overflow: hidden;
+    --w-bg: rgba(252, 252, 254, 0.95);
+    --w-sub: rgba(15, 23, 42, 0.045);
+    --w-track: rgba(15, 23, 42, 0.09);
+    --w-ink: #14171c;
+    --w-muted: #646b77;
+    --w-faint: #8b93a0;
+    --w-tick: #1e2430;
+    --w-good: #1f8a4c; --w-good-bg: rgba(31,138,76,0.12);
+    --w-pace: #2f6ce0; --w-pace-bg: rgba(47,108,224,0.12);
+    --w-hot: #c43b2b;  --w-hot-bg: rgba(196,59,43,0.12);
+    background: var(--w-bg); color: var(--w-ink);
+    border: 1px solid rgba(255,255,255,0.72);
+    box-shadow: 0 12px 28px rgba(0,0,0,0.28);
+  }
+  body[data-wtheme="dark"] .widget {
+    --w-bg: rgba(30, 32, 38, 0.94);
+    --w-sub: rgba(255, 255, 255, 0.065);
+    --w-track: rgba(255, 255, 255, 0.13);
+    --w-ink: #f3f5f8;
+    --w-muted: #a1a8b5;
+    --w-faint: #7b8290;
+    --w-tick: #ffffff;
+    --w-good: #43c579; --w-good-bg: rgba(67,197,121,0.17);
+    --w-pace: #6aa1ff; --w-pace-bg: rgba(106,161,255,0.17);
+    --w-hot: #f26c5d;  --w-hot-bg: rgba(242,108,93,0.17);
+    border-color: rgba(255,255,255,0.14);
+  }
+  .widget.large { height: 328px; }
+  .widget.mini { height: auto; padding: 10px 11px; border-radius: 17px; }
+
+  .wh { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .wb { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; }
+  .wb img { width: 15px; height: 15px; object-fit: contain; }
+  .ws { font-size: 10px; color: var(--w-muted); font-weight: 500; }
+  .pill { font-size: 9.8px; font-weight: 650; padding: 2px 6.5px; border-radius: 99px; white-space: nowrap; }
+  .pill.good { background: var(--w-good-bg); color: var(--w-good); }
+  .pill.pace { background: var(--w-pace-bg); color: var(--w-pace); }
+  .pill.hot  { background: var(--w-hot-bg);  color: var(--w-hot); }
+  .c-good { color: var(--w-good); } .c-pace { color: var(--w-pace); } .c-hot { color: var(--w-hot); }
+  .bg-good { background: var(--w-good); } .bg-pace { background: var(--w-pace); } .bg-hot { background: var(--w-hot); }
+
+  .bar { position: relative; height: 7px; border-radius: 99px; background: var(--w-track); }
+  .bar-fill { height: 100%; border-radius: 99px; min-width: 3px; }
+  .bar-def {
+    position: absolute; top: 1px; bottom: 1px; border-radius: 99px;
+    background: repeating-linear-gradient(-45deg, rgba(196,59,43,0.3), rgba(196,59,43,0.3) 3px, transparent 3px, transparent 6px);
+  }
+  .bar-tick {
+    position: absolute; top: -3px; bottom: -3px; width: 2.2px; border-radius: 2px;
+    background: var(--w-tick); transform: translateX(-1px); box-shadow: 0 0 0 1px var(--w-bg);
+  }
+
+  /* Sections */
+  section { padding: 56px 0; }
+  .sec-head { text-align: center; max-width: 640px; margin: 0 auto 34px; }
+  .sec-head h2 { margin: 0 0 8px; font-size: clamp(24px, 3.2vw, 34px); letter-spacing: -0.03em; }
+  .sec-head p { margin: 0; color: var(--muted); font-size: 15px; }
+
+  /* Interactive Pacing Lab */
+  .lab {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: center;
+    padding: 26px; border-radius: 22px; background: var(--card); border: 1px solid var(--card-border);
+  }
+  @media (max-width: 780px) { .lab { grid-template-columns: 1fr; } }
+  .slider-group { display: flex; flex-direction: column; gap: 14px; }
+  .s-row { display: flex; flex-direction: column; gap: 5px; }
+  .s-label { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+  .s-label strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; accent-color: #34d399; }
+
+  /* Security & Features Grid */
+  .feat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 820px) { .feat-grid { grid-template-columns: 1fr; } }
+  .feat {
+    padding: 20px; border-radius: 16px; background: var(--card); border: 1px solid var(--card-border);
+  }
+  .feat h3 { margin: 0 0 6px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .feat p { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+
+  /* Install code block */
+  .install-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 760px) { .install-grid { grid-template-columns: 1fr; } }
+  .code-card {
+    padding: 20px; border-radius: 16px; background: var(--bg-soft); border: 1px solid var(--card-border);
+  }
+  .code-card h3 { margin: 0 0 8px; font-size: 15px; }
+  pre {
+    margin: 10px 0 0; padding: 12px 14px; border-radius: 10px; overflow-x: auto;
+    background: rgba(0,0,0,0.42); border: 1px solid rgba(255,255,255,0.08);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: #a7f3d0;
+  }
+
+  footer {
+    padding: 36px 0 48px; border-top: 1px solid rgba(255,255,255,0.07);
+    text-align: center; color: var(--faint); font-size: 13px;
+  }
+</style>
+</head>
+<body data-wtheme="light">
+<nav>
+  <div class="container nav-inner">
+    <a class="brand" href="#">
+      <img src="assets/app-icon.png" alt="AgentPace icon" />
+      <span>AgentPace</span>
+    </a>
+    <div class="nav-links">
+      <a href="#widgets">Widgets</a>
+      <a href="#pacing-lab">How Pace Works</a>
+      <a href="#security">Security</a>
+      <a href="#install">Install</a>
+      <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </div>
+</nav>
+
+<main class="container">
+  <div class="hero">
+    <div class="badge">Free &amp; Open Source · macOS 14+ &amp; iOS 17+ · Zero CodexBar Needed</div>
+    <h1>Know your AI quota pace <span class="grad-text">at a single glance.</span></h1>
+    <p>Six crisp native Notification Center &amp; iPhone widgets for <strong>Codex</strong>, <strong>Claude</strong>, and <strong>Antigravity</strong>. Remaining %, exact reset countdowns, and one intuitive pace tick—with zero browser cookie scraping.</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#install">Install Free on Mac &amp; iPhone</a>
+      <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace" target="_blank" rel="noopener">View Source on GitHub</a>
+    </div>
+
+    <div class="stage-controls">
+      <div class="seg" id="prov-seg">
+        <button class="active" data-p="codex"><img src="assets/icon-codex.png" alt="" />Codex</button>
+        <button data-p="claude"><img src="assets/icon-claude.png" alt="" />Claude</button>
+        <button data-p="antigravity"><img src="assets/icon-antigravity.png" alt="" />Antigravity</button>
+      </div>
+      <div class="seg" id="theme-seg">
+        <button class="active" data-t="light">Light Widgets</button>
+        <button data-t="dark">Dark Widgets</button>
+      </div>
+    </div>
+
+    <div class="device-stage" id="widgets">
+      <div class="mac-col" id="hero-widgets"></div>
+      <div class="iphone">
+        <div class="notch"></div>
+        <div class="iphone-clock">
+          <div class="date">Friday, 18 December</div>
+          <div class="time">14:28</div>
+        </div>
+        <div class="lock-row" id="iphone-lock"></div>
+        <div id="iphone-home"></div>
+      </div>
+    </div>
+  </div>
+
+  <section id="pacing-lab">
+    <div class="sec-head">
+      <h2>One tick replaces cluttered burndown charts</h2>
+      <p>Drag the sliders below to see how AgentPace's vertical pace tick makes your burn rate unmistakable in half a second.</p>
+    </div>
+    <div class="lab">
+      <div class="slider-group">
+        <div class="s-row">
+          <div class="s-label"><span>Weekly Quota Remaining</span><strong id="lbl-left">15%</strong></div>
+          <input type="range" id="sl-left" min="0" max="100" value="15" />
+        </div>
+        <div class="s-row">
+          <div class="s-label"><span>Time Remaining Until Reset</span><strong id="lbl-time">61%</strong></div>
+          <input type="range" id="sl-time" min="0" max="100" value="61" />
+        </div>
+        <p style="margin:4px 0 0;font-size:13px;color:var(--muted)" id="lab-explain"></p>
+      </div>
+      <div style="display:flex;justify-content:center" id="lab-preview"></div>
+    </div>
+  </section>
+
+  <section id="security">
+    <div class="sec-head">
+      <h2>Standalone. Blazing fast. Built like a vault.</h2>
+      <p>Works completely without CodexBar, zero third-party packages, and strict Apple platform sandboxing.</p>
+    </div>
+    <div class="feat-grid">
+      <div class="feat">
+        <h3>⚡ Works Without CodexBar</h3>
+        <p>Fetches Codex via official <code>codex app-server</code> JSON-RPC, Antigravity via <code>agy usage --json</code>, and Claude via local statusLine hook or opt-in TLS 1.3 OAuth—all in parallel.</p>
+      </div>
+      <div class="feat">
+        <h3>🍪 Zero Browser Cookies</h3>
+        <p>Never touches Chrome, Safari, Arc, or Firefox cookie databases. Never asks for Full Disk Access.</p>
+      </div>
+      <div class="feat">
+        <h3>🔒 Zero-Network Sandboxed Widgets</h3>
+        <p>Both macOS and iPhone WidgetKit extensions run in App Sandbox with zero network entitlements—they only read a 380-byte sanitized JSON file.</p>
+      </div>
+      <div class="feat">
+        <h3>🛡️ Hardened Runtime &amp; No Shell</h3>
+        <p>No <code>/bin/sh -c</code> calls. CLI binaries are resolved from trusted directories with owner and non-world-writable verification plus strict timeouts.</p>
+      </div>
+      <div class="feat">
+        <h3>🧹 Minimal 0600 Zero-PII State</h3>
+        <p>Stored snapshots contain only percentages, window durations, and reset timestamps—zero account IDs, emails, tokens, or spend history.</p>
+      </div>
+      <div class="feat">
+        <h3>📱 Free macOS &amp; iPhone Apps</h3>
+        <p>Includes AgentPace Studio for macOS + a free native iPhone app with all 6 Home Screen widgets and 2 Lock Screen widgets. MIT licensed.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="sec-head">
+      <h2>Install in 30 seconds</h2>
+      <p>100% open source on GitHub—build locally with Xcode, zero subscriptions or accounts required.</p>
+    </div>
+    <div class="install-grid">
+      <div class="code-card">
+        <h3>macOS Notification Center + Studio</h3>
+        <p style="margin:0;font-size:13px;color:var(--muted)">Compiles with Hardened Runtime, installs to <code>/Applications/AgentPace.app</code>, registers all 6 widgets, and sets up the 3-minute LaunchAgent.</p>
+        <pre>git clone https://github.com/ChristianEllehammer/agent-pace.git
+cd agent-pace
+./build-and-install.sh</pre>
+      </div>
+      <div class="code-card">
+        <h3>Free iPhone App + Lock Screen Widgets</h3>
+        <p style="margin:0;font-size:13px;color:var(--muted)">Open <code>AgentPace.xcodeproj</code> in Xcode, select the <strong>AgentPaceiOS</strong> scheme, and run on your iPhone (free Apple ID supported). Sync via private HTTPS or Universal Clipboard.</p>
+        <pre>open AgentPace.xcodeproj
+# Select scheme: AgentPaceiOS → Run on iPhone</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container">
+    AgentPace · MIT Licensed · Pure SwiftUI &amp; WidgetKit · <a href="https://github.com/ChristianEllehammer/agent-pace" style="color:var(--ink)">github.com/ChristianEllehammer/agent-pace</a>
+  </div>
+</footer>
+
+<script>
+const DATA = {
+  codex: {
+    name: "Codex", icon: "assets/icon-codex.png",
+    s: { left: 99, time: 93, rst: "18:42", inT: "4h 39m" },
+    w: { left: 15, time: 61, rst: "Tue 21:19", inT: "4d 7h" }
+  },
+  claude: {
+    name: "Claude", icon: "assets/icon-claude.png",
+    s: { left: 99, time: 89, rst: "18:30", inT: "4h 26m" },
+    w: { left: 1, time: 40, rst: "Mon 09:00", inT: "2d 19h" }
+  },
+  antigravity: {
+    name: "Antigravity", icon: "assets/icon-antigravity.png",
+    s: { left: 92, time: 90, rst: "18:33", inT: "4h 29m" },
+    w: { left: 86, time: 83, rst: "Thu 10:06", inT: "5d 20h" }
+  }
+};
+
+function paceInfo(left, time) {
+  const d = Math.round(left - time);
+  if (d < -5) return { st: "hot", long: `${Math.abs(d)}% over pace`, short: `−${Math.abs(d)}% hot`, delta: d };
+  if (d > 5) return { st: "good", long: `${d}% under pace`, short: "Under pace", delta: d };
+  return { st: "pace", long: "On pace", short: "On pace", delta: d };
+}
+
+function barHtml(left, time, st, h = 7) {
+  const def = left < time ? `<div class="bar-def" style="left:${left}%;width:${time - left}%"></div>` : "";
+  return `<div class="bar" style="height:${h}px">${def}<div class="bar-fill bg-${st}" style="width:${Math.max(left, 1.5)}%"></div><div class="bar-tick" style="left:${time}%"></div></div>`;
+}
+
+function ringHtml(left, time, st) {
+  const r = 24, c = 2 * Math.PI * r, dash = (left / 100) * c;
+  const a = (-90 + (time / 100) * 360) * Math.PI / 180;
+  const tx = 31 + r * Math.cos(a), ty = 31 + r * Math.sin(a);
+  const col = st === "good" ? "var(--w-good)" : st === "hot" ? "var(--w-hot)" : "var(--w-pace)";
+  return `<div style="position:relative;width:62px;height:62px;flex-shrink:0">
+    <svg width="62" height="62" viewBox="0 0 62 62">
+      <circle cx="31" cy="31" r="${r}" fill="none" stroke="var(--w-track)" stroke-width="6"/>
+      <circle cx="31" cy="31" r="${r}" fill="none" stroke="${col}" stroke-width="6" stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 31 31)"/>
+      <circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="3.2" fill="var(--w-tick)" stroke="var(--w-bg)" stroke-width="1.5"/>
+    </svg>
+    <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1">
+      <span style="font-size:13.5px;font-weight:750">${left}%</span>
+      <span style="font-size:7.5px;color:var(--w-muted);font-weight:650;margin-top:2px">LEFT</span>
+    </div>
+  </div>`;
+}
+
+let activeProv = "codex";
+
+function renderStage() {
+  const p = DATA[activeProv];
+  const sp = paceInfo(p.s.left, p.s.time), wp = paceInfo(p.w.left, p.w.time);
+
+  // 01 Pace-Tick Bars
+  const w01 = `<div class="widget">
+    <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">01 · Pace-Tick Bars</span></div>
+    <div style="display:flex;flex-direction:column;gap:9px">
+      ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
+        <div style="display:flex;flex-direction:column;gap:3px">
+          <div class="wh"><span style="font-size:11px;font-weight:600;color:var(--w-muted)">${lbl} <strong class="c-${pi.st}" style="font-size:15px;margin-left:3px">${d.left}%</strong></span><span class="pill ${pi.st}">${pi.long}</span></div>
+          ${barHtml(d.left, d.time, pi.st)}
+          <div style="font-size:10px;color:var(--w-muted)">Resets in <strong style="color:var(--w-ink)">${d.inT}</strong> · ${d.rst}</div>
+        </div>`).join("")}
+    </div>
+  </div>`;
+
+  // 02 Dual Split Tiles
+  const w02 = `<div class="widget">
+    <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">02 · Dual Split</span></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px;flex:1;margin-top:8px">
+      ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
+        <div style="background:var(--w-sub);border-radius:13px;padding:9px 10px;display:flex;flex-direction:column;justify-content:space-between">
+          <div class="wh"><span style="font-size:10.5px;font-weight:600;color:var(--w-muted)">${lbl}</span><span class="pill ${pi.st}">${pi.short}</span></div>
+          <div class="c-${pi.st}" style="font-size:26px;font-weight:750;letter-spacing:-0.03em;line-height:1">${d.left}<span style="font-size:12px;opacity:.65">%</span></div>
+          ${barHtml(d.left, d.time, pi.st, 5.5)}
+          <div class="wh" style="font-size:9.5px;color:var(--w-muted)"><span>${d.inT}</span><span>${d.rst}</span></div>
+        </div>`).join("")}
+    </div>
+  </div>`;
+
+  // 03 Native Twin Rings
+  const w03 = `<div class="widget">
+    <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">03 · Twin Rings</span></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;flex:1">
+      ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
+        <div style="display:flex;align-items:center;gap:8px">
+          ${ringHtml(d.left, d.time, pi.st)}
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
+            <span style="font-size:11px;font-weight:650">${lbl}</span>
+            <span class="pill ${pi.st}" style="align-self:flex-start">${pi.short}</span>
+            <span style="font-size:9.5px;color:var(--w-muted);line-height:1.25">${d.inT}<br/>${d.rst}</span>
+          </div>
+        </div>`).join("")}
+    </div>
+  </div>`;
+
+  // 09 3-in-1 Compact Stack
+  const all = [DATA.codex, DATA.claude, DATA.antigravity];
+  const w09 = `<div class="widget">
+    <div class="wh"><span class="wb">AgentPace</span><span class="ws">09 · All 3 Providers</span></div>
+    <div style="display:flex;flex-direction:column;gap:7px;margin-top:4px">
+      <div style="display:grid;grid-template-columns:86px 1fr 1fr;gap:8px;font-size:8.8px;font-weight:650;color:var(--w-faint);text-transform:uppercase">
+        <span>Provider</span><span>Session</span><span>Weekly</span>
+      </div>
+      ${all.map(item => {
+        const spi = paceInfo(item.s.left, item.s.time), wpi = paceInfo(item.w.left, item.w.time);
+        return `<div style="display:grid;grid-template-columns:86px 1fr 1fr;gap:8px;align-items:center">
+          <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650"><img src="${item.icon}" style="width:13px;height:13px" alt=""/>${item.name}</span>
+          <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${spi.st}">${item.s.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${item.s.rst}</span></div>${barHtml(item.s.left, item.s.time, spi.st, 4.5)}</div>
+          <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${wpi.st}">${item.w.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${item.w.rst.split(" ")[0]}</span></div>${barHtml(item.w.left, item.w.time, wpi.st, 4.5)}</div>
+        </div>`;
+      }).join("")}
+    </div>
+  </div>`;
+
+  document.getElementById("hero-widgets").innerHTML = w01 + w02 + w03 + w09;
+
+  // iPhone Lock Screen + Home Screen mini preview
+  document.getElementById("iphone-lock").innerHTML = `
+    <div class="lock-rect">
+      <div class="wh" style="margin-bottom:4px"><strong>${p.name}</strong><span style="opacity:.8">${wp.short}</span></div>
+      <div style="display:flex;align-items:center;gap:4px;margin-bottom:3px"><span style="opacity:.7;width:16px">5H</span><div style="flex:1;height:4px;border-radius:9px;background:rgba(255,255,255,.22);position:relative"><div style="height:100%;width:${p.s.left}%;border-radius:9px;background:#fff"></div></div><strong>${p.s.left}%</strong></div>
+      <div style="display:flex;align-items:center;gap:4px"><span style="opacity:.7;width:16px">7D</span><div style="flex:1;height:4px;border-radius:9px;background:rgba(255,255,255,.22);position:relative"><div style="height:100%;width:${Math.max(p.w.left,3)}%;border-radius:9px;background:#fff"></div></div><strong>${p.w.left}%</strong></div>
+    </div>
+    <div class="lock-circ">
+      <svg width="46" height="46" viewBox="0 0 46 46">
+        <circle cx="23" cy="23" r="18" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="4.2"/>
+        <circle cx="23" cy="23" r="18" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-dasharray="${((p.w.left/100)*2*Math.PI*18).toFixed(1)} ${(2*Math.PI*18).toFixed(1)}" transform="rotate(-90 23 23)"/>
+      </svg>
+      <div style="position:absolute;font-size:10px;font-weight:750;color:#fff">${p.w.left}%</div>
+    </div>
+  `;
+
+  document.getElementById("iphone-home").innerHTML = `
+    <div class="widget mini">
+      <div class="wh" style="margin-bottom:6px"><span class="wb" style="font-size:11.5px"><img src="${p.icon}" style="width:13px;height:13px" alt=""/>${p.name}</span><span class="pill ${wp.st}">${wp.short}</span></div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div><div class="wh" style="font-size:10px;margin-bottom:2px"><span style="color:var(--w-muted)">Session</span><strong class="c-${sp.st}">${p.s.left}% · ${p.s.rst}</strong></div>${barHtml(p.s.left, p.s.time, sp.st, 5)}</div>
+        <div><div class="wh" style="font-size:10px;margin-bottom:2px"><span style="color:var(--w-muted)">Weekly</span><strong class="c-${wp.st}">${p.w.left}% · ${p.w.rst}</strong></div>${barHtml(p.w.left, p.w.time, wp.st, 5)}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLab() {
+  const left = +document.getElementById("sl-left").value;
+  const time = +document.getElementById("sl-time").value;
+  document.getElementById("lbl-left").textContent = left + "%";
+  document.getElementById("lbl-time").textContent = time + "%";
+  const pi = paceInfo(left, time);
+  const daysLeft = Math.round((time / 100) * 7 * 10) / 10;
+  document.getElementById("lab-explain").innerHTML =
+    pi.st === "hot"
+      ? `<strong style="color:#f26c5d">Burning ${Math.abs(pi.delta)}% hot:</strong> ${left}% left with ${time}% of the week (~${daysLeft}d) remaining. The hatched zone shows your exact deficit.`
+      : pi.st === "good"
+      ? `<strong style="color:#34d399">${pi.delta}% under pace:</strong> Your quota bar extends past the vertical tick—you have plenty of headroom.`
+      : `<strong style="color:#60a5fa">Right on pace:</strong> Your remaining quota matches the time remaining in the window.`;
+
+  document.getElementById("lab-preview").innerHTML = `
+    <div class="widget" style="height:auto;gap:12px">
+      <div class="wh"><span class="wb"><img src="assets/icon-codex.png" alt=""/>Codex</span><span class="pill ${pi.st}">${pi.long}</span></div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <div class="wh"><span style="font-size:11.5px;color:var(--w-muted)">Weekly Remaining</span><strong class="c-${pi.st}" style="font-size:20px">${left}%</strong></div>
+        ${barHtml(left, time, pi.st, 8)}
+        <div class="wh" style="font-size:10.5px;color:var(--w-muted)"><span>Even-pace tick at ${time}%</span><span>~${daysLeft}d until reset</span></div>
+      </div>
+    </div>
+  `;
+}
+
+document.getElementById("prov-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  activeProv = btn.dataset.p;
+  document.querySelectorAll("#prov-seg button").forEach(b => b.classList.toggle("active", b === btn));
+  renderStage();
+});
+document.getElementById("theme-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  document.body.dataset.wtheme = btn.dataset.t;
+  document.querySelectorAll("#theme-seg button").forEach(b => b.classList.toggle("active", b === btn));
+});
+document.getElementById("sl-left").addEventListener("input", renderLab);
+document.getElementById("sl-time").addEventListener("input", renderLab);
+
+renderStage();
+renderLab();
+</script>
+</body>
+</html>

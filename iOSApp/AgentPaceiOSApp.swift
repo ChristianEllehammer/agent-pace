@@ -1,0 +1,294 @@
+import SwiftUI
+import UIKit
+import WidgetKit
+
+@main
+struct AgentPaceiOSApp: App {
+    @StateObject private var model = MobileStudioViewModel()
+
+    var body: some Scene {
+        WindowGroup {
+            MobileRootTabView(model: model)
+        }
+    }
+}
+
+@MainActor
+final class MobileStudioViewModel: ObservableObject {
+    @Published var snapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? PaceSnapshot.demo(.realistic)
+    @Published var selectedProvider: TrackedProvider = .codex
+    @Published var demoMode: Bool = !(SnapshotStore.loadSnapshot()?.isLiveData ?? false)
+    @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
+    @Published var syncURLString: String = UserDefaults.standard.string(forKey: "agentpace.syncURL") ?? ""
+    @Published var statusMessage: String?
+    @Published var isSyncing: Bool = false
+
+    var activeSnapshot: PaceSnapshot {
+        demoMode ? PaceSnapshot.demo(demoScenario) : snapshot.projected(at: Date())
+    }
+
+    func syncFromURL() async {
+        let trimmed = syncURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(trimmed, forKey: "agentpace.syncURL")
+        guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
+            statusMessage = "Enter a valid https:// snapshot URL."
+            return
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        do {
+            let loaded = try await SnapshotStore.syncFromHTTPS(url: url)
+            snapshot = loaded
+            demoMode = false
+            WidgetCenter.shared.reloadAllTimelines()
+            statusMessage = "Synced live quotas & reloaded iPhone widgets."
+        } catch {
+            statusMessage = "Sync failed: \(error.localizedDescription)"
+        }
+    }
+
+    func importFromClipboard() {
+        guard let text = UIPasteboard.general.string,
+              let data = text.data(using: .utf8) else {
+            statusMessage = "Clipboard does not contain JSON text."
+            return
+        }
+        do {
+            let loaded = try SnapshotStore.importJSON(data: data)
+            snapshot = loaded
+            demoMode = false
+            WidgetCenter.shared.reloadAllTimelines()
+            statusMessage = "Imported snapshot & updated Home/Lock Screen widgets."
+        } catch {
+            statusMessage = "Import error: \(error.localizedDescription)"
+        }
+    }
+}
+
+struct MobileRootTabView: View {
+    @ObservedObject var model: MobileStudioViewModel
+
+    var body: some View {
+        TabView {
+            MobileWidgetsGalleryView(model: model)
+                .tabItem { Label("Widgets", systemImage: "square.grid.2x2.fill") }
+
+            MobileSyncView(model: model)
+                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+
+            MobileSecurityView()
+                .tabItem { Label("Security", systemImage: "lock.shield.fill") }
+        }
+    }
+}
+
+struct MobileWidgetsGalleryView: View {
+    @ObservedObject var model: MobileStudioViewModel
+    @State private var forceDark = false
+
+    var body: some View {
+        let now = Date()
+        let snap = model.activeSnapshot
+        let quota = snap.quota(for: model.selectedProvider)
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Provider selector with brand icons
+                    HStack(spacing: 8) {
+                        ForEach(TrackedProvider.allCases) { prov in
+                            let active = model.selectedProvider == prov
+                            Button {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    model.selectedProvider = prov
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    ProviderIconView(provider: prov, size: 15)
+                                    Text(prov.displayName)
+                                        .font(.subheadline.weight(active ? .semibold : .medium))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(active ? Color(.secondarySystemBackground) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(4)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.tertiarySystemFill)))
+
+                    // Lock Screen Preview Strip
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Lock Screen Widgets")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 14) {
+                            LockScreenRectangularWidgetView(quota: quota, now: now)
+                                .foregroundStyle(.white)
+                                .frame(width: 168, height: 64)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.18, blue: 0.24), Color(red: 0.14, green: 0.12, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                )
+
+                            LockScreenCircularWidgetView(quota: quota)
+                                .foregroundStyle(.white)
+                                .frame(width: 64, height: 64)
+                                .padding(8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.18, blue: 0.24), Color(red: 0.14, green: 0.12, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                )
+                            Spacer()
+                        }
+                    }
+
+                    // All 6 Home Screen Widgets
+                    widgetPreview("01 · Pace-Tick Bars", height: 158) {
+                        PaceTickBarsWidgetView(quota: quota, now: now)
+                    }
+                    widgetPreview("02 · Dual Split Tiles", height: 158) {
+                        DualSplitTilesWidgetView(quota: quota, now: now)
+                    }
+                    widgetPreview("03 · Native Twin Rings", height: 158) {
+                        NativeTwinRingsWidgetView(quota: quota, now: now)
+                    }
+                    widgetPreview("08 · Countdown Timeline", height: 158) {
+                        CountdownTimelineWidgetView(quota: quota, now: now)
+                    }
+                    widgetPreview("09 · 3-in-1 Compact Stack", height: 158) {
+                        CompactAllWidgetView(snapshot: snap, now: now)
+                    }
+                    widgetPreview("10 · All-in-One Overview (Large)", height: 332) {
+                        LargeAllWidgetView(snapshot: snap, now: now)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("AgentPace")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        forceDark.toggle()
+                    } label: {
+                        Image(systemName: forceDark ? "sun.max.fill" : "moon.fill")
+                    }
+                }
+            }
+        }
+    }
+
+    private func widgetPreview<Content: View>(_ title: String, height: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.14, green: 0.25, blue: 0.19), Color(red: 0.09, green: 0.15, blue: 0.23)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                content()
+                    .environment(\.colorScheme, forceDark ? .dark : .light)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .background(
+                        forceDark
+                            ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
+                            : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.96)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
+                    .padding(12)
+            }
+        }
+    }
+}
+
+struct MobileSyncView: View {
+    @ObservedObject var model: MobileStudioViewModel
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Mode") {
+                    Toggle("Preview with Demo Data", isOn: $model.demoMode)
+                    if model.demoMode {
+                        Picker("Scenario", selection: $model.demoScenario) {
+                            ForEach(PaceSnapshot.DemoScenario.allCases) { s in
+                                Text(s.rawValue).tag(s)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    TextField("https://your-private-endpoint/agentpace.json", text: $model.syncURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    Button {
+                        Task { await model.syncFromURL() }
+                    } label: {
+                        HStack {
+                            Text("Pull Snapshot via TLS 1.3")
+                            Spacer()
+                            if model.isSyncing { ProgressView() }
+                        }
+                    }
+                    .disabled(model.isSyncing)
+                } header: {
+                    Text("Private Mac → iPhone Sync")
+                } footer: {
+                    Text("Your Mac writes a 380-byte zero-PII JSON snapshot with only remaining % and reset timestamps. Host it privately (e.g. Tailscale Serve or private HTTPS URL) or paste via Universal Clipboard below.")
+                }
+
+                Section("Universal Clipboard Import") {
+                    Button {
+                        model.importFromClipboard()
+                    } label: {
+                        Label("Paste Snapshot JSON from Clipboard", systemImage: "doc.on.clipboard")
+                    }
+                }
+
+                if let msg = model.statusMessage {
+                    Section("Status") {
+                        Text(msg).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Sync")
+        }
+    }
+}
+
+struct MobileSecurityView: View {
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("100% Free & Open Source") {
+                    Label("MIT Licensed on GitHub — zero subscriptions, zero ads", systemImage: "heart.fill")
+                    Label("Zero analytics, telemetry, or third-party SDKs", systemImage: "eye.slash.fill")
+                }
+                Section("Security Architecture") {
+                    Label("Widgets are App Sandboxed with zero network access", systemImage: "lock.shield.fill")
+                    Label("Zero browser cookie access or API keys stored on iPhone", systemImage: "key.slash.fill")
+                    Label("Strict TLS 1.3 ephemeral networking for snapshot sync", systemImage: "network.badge.shield.half.filled")
+                    Label("Snapshot JSON strips all PII, emails, and account IDs", systemImage: "checkmark.seal.fill")
+                }
+            }
+            .navigationTitle("Security")
+        }
+    }
+}

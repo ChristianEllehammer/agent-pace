@@ -1,0 +1,118 @@
+# AgentPace
+
+**Website:** https://christianellehammer.github.io/agent-pace/
+
+Clean, standalone **macOS Notification Center** & **free iPhone** widgets for **Codex**, **Claude**, and **Antigravity** — showing what's remaining for your **5-hour session** and **7-day weekly** quotas, **when each resets**, and **how you're pacing** at a single glance.
+
+**No CodexBar required. No browser cookie scraping. Zero third-party dependencies. 100% Free & MIT Open Source.**
+
+![AgentPace Light Showcase](docs/showcase-light.png)
+
+<details>
+<summary>View macOS Dark Mode showcase</summary>
+
+![AgentPace Dark Showcase](docs/showcase-dark.png)
+
+</details>
+
+---
+
+## Why AgentPace?
+
+Most AI quota widgets either bury you in unreadable burndown charts, mix pace deltas with remaining percentages, or scrape browser cookies in the background.
+
+AgentPace uses one intuitive visual primitive across 6 native WidgetKit layouts:
+
+- **Remaining %** is always the hero number.
+- **One vertical pace tick** (or ring dot) marks where your remaining quota *should* be at even burn across the window:
+  - Fill **past** the tick → **under pace** (green)
+  - Fill **near** the tick → **on pace** (blue)
+  - Fill **short** of the tick → **over pace** (red, with a hatched deficit strip showing the exact gap)
+- **Exact reset countdown & clock** (`4h 39m · 18:42`, `4d 7h · Tue 21:19`) — never truncated.
+
+---
+
+## Included Widgets
+
+| Widget | Size | Scope | Best For |
+| --- | --- | --- | --- |
+| **01 · Pace-Tick Bars** | Medium | Editable provider | Cleanest direct replacement with full pace & reset text |
+| **02 · Dual Split Tiles** | Medium | Editable provider | Side-by-side oversized Session & Weekly numerals |
+| **03 · Native Twin Rings** | Medium | Editable provider | Apple Watch / macOS Battery-style gauges with pace dot |
+| **08 · Countdown Timeline** | Medium | Editable provider | Planning work around upcoming reset windows |
+| **09 · 3-in-1 Compact Stack** | Medium | All 3 providers | Replacing 3 separate widgets with 1 compact card |
+| **10 · All-in-One Overview** | Large | All 3 providers | Full resets, pace badges & bars for all 3 in one card |
+| **Lock Screen Pace** *(iPhone)* | Rectangular & Circular | Editable provider | Glanceable session/weekly bars & pace ring on iPhone Lock Screen |
+
+Right-click **01, 02, 03, or 08** in Notification Center → **Edit Widget** to choose **Codex**, **Claude**, or **Antigravity**.
+
+---
+
+## Works 100% Standalone (Without CodexBar)
+
+AgentPace fetches all three providers **in parallel** using official first-party CLIs and secure opt-in APIs:
+
+| Provider | Primary Standalone Source | Fallback |
+| --- | --- | --- |
+| **Codex** | Official `codex app-server` JSON-RPC (`account/rateLimits/read`) | Latest local `~/.codex/sessions` rollout log |
+| **Antigravity** | Official `agy usage --json` CLI | Optional CodexBar snapshot (if installed) |
+| **Claude** | Zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`) or opt-in Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) | Optional CodexBar snapshot (if installed) |
+
+---
+
+## AgentPace Studio App
+
+Launch `/Applications/AgentPace.app` to open **AgentPace Studio**:
+- Live per-provider data source & fetch latency telemetry (`ms`)
+- Preview all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes
+- Click any widget to open the **Interactive Pacing Lab** (Light vs. Dark side-by-side + live What-If sliders)
+- Toggle data sources, inspect security guarantees, install/disable background auto-sync, or export `@2x` Retina PNGs
+
+---
+
+## Security & Performance
+
+- **Zero browser cookies:** Never reads Chrome, Safari, Arc, or Firefox profiles.
+- **Sandboxed zero-network widget:** `AgentPaceWidget.appex` runs in App Sandbox with **no network entitlement**.
+- **Hardened Runtime host app:** No shell execution (`/bin/sh`), ownership-checked CLI resolution, TLS 1.3 with redirect blocking, and `0600` symlink-safe zero-PII snapshot persistence. See [SECURITY.md](SECURITY.md) for the full threat model.
+- **Fast by design:** Parallel provider fetching (`async let`), single-read in-memory timeline projection (15 entries per refresh), cached `DateFormatter`s and `NSImage` icons, and a zero-RAM `launchd` background sync (`AgentPace --sync-once`).
+
+---
+
+## Build & Install (macOS 14+, Xcode)
+
+```bash
+git clone https://github.com/ChristianEllehammer/agent-pace.git
+cd agent-pace
+./build-and-install.sh
+```
+
+### Free iPhone App + iPhone Widgets (iOS 17+)
+
+1. Open `AgentPace.xcodeproj` in Xcode.
+2. Select the **`AgentPaceiOS`** scheme and your iPhone (works with a free personal Apple ID).
+3. Run to install **AgentPace** with all 6 Home Screen widgets + 2 Lock Screen widgets.
+4. Sync live quotas privately via **HTTPS Snapshot URL (TLS 1.3)** or **Universal Clipboard** paste in the Sync tab.
+
+`build-and-install.sh` automatically:
+1. Detects your local `Apple Development` certificate (or falls back cleanly to ad-hoc signing)
+2. Compiles a Release build with Hardened Runtime enabled
+3. Installs `/Applications/AgentPace.app` and registers `AgentPaceWidget.appex`
+4. Installs a lightweight user `LaunchAgent` (`com.christian.agentpace.sync`) that runs `AgentPace --sync-once` every 3 minutes
+
+Then open **Notification Center → Edit Widgets → search "AgentPace"**.
+
+### CLI Flags
+
+```bash
+# Sync all providers standalone (without CodexBar fallback) and print timing breakdown
+/Applications/AgentPace.app/Contents/MacOS/AgentPace --sync-once --no-codexbar --force
+
+# Export a @2x Retina showcase banner PNG
+/Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-light.png --demo
+/Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-dark.png --demo --dark
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

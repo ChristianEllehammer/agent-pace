@@ -1,0 +1,14 @@
+# Xcode / Build outputs
+build/
+DerivedData/
+*.xcresult
+*.xcuserstate
+xcuserdata/
+
+# macOS clutter
+.DS_Store
+._*
+
+# Local config / temp
+*.tmp
+*.log
