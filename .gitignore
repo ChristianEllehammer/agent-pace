@@ -13,3 +13,4 @@ xcuserdata/
 .claude/
 *.tmp
 *.log
+Config/Local.xcconfig

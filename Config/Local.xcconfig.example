@@ -1,0 +1,4 @@
+// Copy to Config/Local.xcconfig (gitignored) and fill in to enable iOS Antigravity sign-in.
+// Never commit real credentials.
+AGENTPACE_ANTIGRAVITY_CLIENT_ID =
+AGENTPACE_ANTIGRAVITY_CLIENT_SECRET =

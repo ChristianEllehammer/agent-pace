@@ -9,48 +9,60 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
    - It never requests Full Disk Access.
 
 2. **Strict Privilege Separation**
-   - **`AgentPaceWidget.appex` (WidgetKit Extension):**
+   - **`AgentPaceWidget.appex` (macOS WidgetKit Extension):**
      - Runs under macOS **App Sandbox** (`com.apple.security.app-sandbox = true`).
-     - Has **zero network entitlements** — the widget process cannot initiate any outbound network connections.
+     - Has **no network entitlements**, so the widget process cannot initiate outbound network connections.
      - Only reads its own container's sanitized JSON file (`maxSnapshotBytes = 256 KB`) using `open(O_NOFOLLOW)` + `fstat` on the same descriptor (no TOCTOU symlink race), rejecting non-regular files, foreign owners, and group/world-writable files.
-   - **`AgentPace.app` (Host Studio & Sync Helper):**
+   - **`AgentPace.app` (macOS Host Studio & Sync Helper):**
      - Built with **macOS Hardened Runtime** (`ENABLE_HARDENED_RUNTIME = YES`).
-     - Zero JIT, zero unsigned executable memory, zero DYLD injection surface.
+     - No JIT, no unsigned executable memory, and no DYLD injection.
+   - **`AgentPaceiOS` + `AgentPaceiOSWidget` (iPhone):**
+     - Both run in the iOS App Sandbox and share only the configured App Group container.
+     - The iPhone app signs in directly to Codex, Claude, and Antigravity (Codex device code; Claude and Antigravity OAuth paste-code with PKCE and state verification). The widget extension fetches quota directly from the same allowlisted provider endpoints.
+     - Credentials live only in the protected `agentpace-mobile-auth.json` App Group file (see Local Persistence below) and are never placed in the widget snapshot.
 
 3. **Hardened Subprocess Execution (Codex, Antigravity & Copilot)**
    - Never spawns a shell (`/bin/sh -c`, `/bin/zsh -c`).
-   - Resolves CLI binaries (`codex`, `agy`, `gh`) strictly from trusted directories (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `~/.local/bin`), verifying via `stat(2)` that the target is a regular executable file owned by `root` or the current user, **not group- or world-writable**, and that every ancestor directory of the resolved binary is owned by `root`/the current user and not world-writable.
+   - Resolves CLI binaries (`codex`, `agy`, `gh`) strictly from trusted directories (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `~/.local/bin`), verifying via `stat(2)` that the target is a regular executable file owned by `root` or the current user, **not group- or world-writable**, and that every ancestor directory of the resolved binary is owned by `root`/the current user, not world-writable, and (when root-owned) not group-writable.
    - Passes a minimal sanitized environment (`PATH`, `HOME`, `USER`, `LANG`, `NO_COLOR`) and runs children from the read-only `/` directory so project-local config can never be injected through the working directory. Extra accounts may add only a user-configured `CODEX_HOME` or `GH_CONFIG_DIR` path.
-   - Discards stderr to avoid pipe-buffer deadlocks; enforces strict execution timeouts (3–8s), bounded output caps (256 KB), and guaranteed termination (`SIGTERM` → `SIGKILL`) with process reaping.
+   - Discards stderr to avoid pipe-buffer deadlocks; enforces strict execution timeouts (3–8s), bounded output caps (256 KB), and guaranteed termination (`SIGTERM` → `SIGKILL`) with process reaping. Output that exceeds the cap is discarded rather than parsed as truncated data.
 
-4. **Hardened Networking (Optional Direct OAuth / API)**
-   - Uses `URLSessionConfiguration.ephemeral` (no disk URLCache, no cookie jar, no credential persistence, and system proxy settings disabled for these requests).
-   - Enforces **TLS 1.3 minimum** (`tlsMinimumSupportedProtocolVersion = .TLSv13`) for direct OAuth/API and HTTPS snapshot sync calls.
-   - Strictly blocks HTTP redirects (`willPerformHTTPRedirection` returns `nil`) in OAuth fetches **and** HTTPS snapshot sync, so `Authorization` headers can never be forwarded to another host; verifies the final response URL matches the requested HTTPS host.
-   - Streams responses through a bounded data delegate that cancels the task as soon as a response exceeds 64 KB–256 KB (instead of buffering an attacker-controlled body in memory first).
+4. **Hardened Networking (Direct OAuth / Provider API / Updates)**
+   - All macOS, iPhone app, and iPhone widget network calls go through the same hardened client and use `URLSessionConfiguration.ephemeral` (no disk URLCache, no cookie jar, no credential persistence, and system proxy settings disabled).
+   - Enforces **TLS 1.3 minimum** (`tlsMinimumSupportedProtocolVersion = .TLSv13`) for direct OAuth/API, provider quota requests, HTTPS snapshot sync, and GitHub update checks.
+   - Strictly blocks HTTP redirects (`willPerformHTTPRedirection` returns `nil`) so `Authorization` headers can never be forwarded to another host; rejects the request on any redirect or if the final response URL does not match the requested HTTPS host.
+   - Streams responses through a bounded data delegate that cancels the task as soon as a response exceeds the per-request limit (64 KB–256 KB for quota/snapshot requests, 1 MB for OAuth token/update metadata responses) instead of buffering an attacker-controlled body in memory first.
+   - The iPhone client additionally allowlists exact HTTPS provider hostnames (`auth.openai.com`, `chatgpt.com`, `platform.claude.com`, `api.anthropic.com`, `oauth2.googleapis.com`, `daily-cloudcode-pa.googleapis.com`), rejects non-443 ports, embedded credentials, and unsafe request headers.
    - Rejects HTTPS snapshot URLs with embedded credentials; validates scheme, host, and response size before importing.
+   - Codex device login uses the provider's device-code flow; Claude and Antigravity paste-code flows use PKCE (`S256`) with random state, require matching state on callback inputs, and reject missing or mismatched state. Bare pasted authorization codes remain bound to the initiating session by the one-time PKCE verifier. The Antigravity flow uses the public installed-app Google OAuth client credentials embedded in the Antigravity CLI; Google treats installed-app client secrets as non-confidential identifiers, not server secrets.
    - Reads the Claude Code OAuth token directly through Apple's native `Security.framework` (`SecItemCopyMatching`) rather than shelling out to `/usr/bin/security` (avoiding process-table argument exposure). The optional `.credentials.json` fallback is accepted only as an owner-only (`0600`-style) regular file owned by the current user.
-   - Can be disabled completely in **Sources & Security** in favor of the zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`).
+   - **OpenRouter sign-in** uses OAuth PKCE (`S256`) with a random one-time verifier and state. The callback is received by a temporary listener bound only to `127.0.0.1` on an ephemeral port, validates `state`, and stops immediately after one callback. The exchange request goes through the same TLS 1.3, no-redirect, bounded client; the resulting API key is validated and stored only in the macOS Keychain (`kSecClassGenericPassword`, keyed by provider + opaque account ID). It is never written to snapshots, preferences, or provider files.
+   - **In-app usage** for Gemini, Cursor, and Windsurf stores only percentages and reset dates in `UserDefaults`; it contains no credentials. Legacy drop-in JSON files are still read silently if already present, but the UI no longer creates or asks users to edit them.
+   - Can be disabled completely in **Sync & Security** in favor of the zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`).
+   - **Check for Updates** is user-initiated only (no background polling): it requests the public GitHub Releases API at `api.github.com` through the same ephemeral TLS 1.3, no-redirect, bounded-response client, sends only the app version as its User-Agent, and opens only validated HTTPS `github.com/ChristianEllehammer/agent-pace/releases/…` links in the default browser rather than downloading or executing them.
 
-5. **Minimal Zero-PII Local Persistence**
-   - The snapshot written to the widget container (`agentpace-snapshot.json`) stores **only** numeric `leftPercent`, `windowMinutes`, and `resetsAtEpoch` timestamps (plus optional display settings, opaque local account profile IDs, and optional user-chosen account labels).
-   - Provider account IDs, email addresses, API tokens, spend history, and prompt transcripts are **never** written to disk.
+5. **Minimal Local Persistence & Credential Isolation**
+   - The widget snapshot (`agentpace-snapshot.json`) stores **only** numeric `leftPercent`, `windowMinutes`, and `resetsAtEpoch` timestamps (plus optional display settings, opaque local account profile IDs, and optional user-chosen account labels). API tokens, email addresses, spend history, and prompt transcripts are **never** written into the snapshot.
+   - On macOS, OpenRouter API keys live only in the user's Keychain; **Credential-free mode** in Sync & Security stops reading them and disables all authenticated provider fetching.
+   - On iPhone, provider OAuth tokens and the optional account email live only in `agentpace-mobile-auth.json` inside the App Group container, separate from the widget snapshot. It is written via an `O_EXCL`/`O_NOFOLLOW` temp file with POSIX **`0600`** inside a symlink-checked **`0700`** directory, read with owner-only checks and a 128 KB cap, protected with iOS Data Protection (`completeUntilFirstUserAuthentication`), excluded from device backups, and updated under a cross-process file lock. It is never stored in `UserDefaults`.
+   - Legacy iPhone sync bearer tokens and plaintext `UserDefaults` values from earlier builds are deleted on launch.
    - Decoding validates schema version, provider count, finite numbers, clamps ranges, and sanitizes display settings (known providers only, valid color hex values).
-   - Reads and writes use descriptor-based `O_NOFOLLOW` + `fstat` checks, an `O_EXCL` temp file, `fsync`, and atomic `rename(2)` with POSIX mode **`0600`** inside a symlink-checked **`0700`** directory, rejecting symlink or untrusted-owner destinations without following links.
+   - Reads and writes use descriptor-based `O_NOFOLLOW` + `fstat` checks, an `O_EXCL` temp file, `fsync`, and atomic `rename(2)` with POSIX mode **`0600`** inside a symlink-checked **`0700`** directory, rejecting symlink, group/world-writable, or untrusted-owner destinations without following links.
 
-6. **Hardened Localhost-to-iPhone Sync**
-   - The optional HTTP server binds only to `127.0.0.1`.
+6. **Hardened Localhost Snapshot Server**
+   - The optional macOS HTTP server binds only to `127.0.0.1`.
    - Requires a **192-bit random Bearer token** (from `SecRandomCopyBytes`) compared in constant time over the full length; token file is verified as owner-only, exactly 48 hex characters, and written atomically through an `O_EXCL` temp file with `0600` permissions.
    - Validates the request line, rejects query strings, duplicate headers, control characters, and non-loopback `Host` values (allowing only loopback or Tailscale `.ts.net` MagicDNS hosts); accepts only `GET /health` and `GET /snapshot.json` on HTTP/1.1.
    - Rejects browser-originated cross-site `Origin` requests with a strict same-host + exact-port check (mitigating localhost probing / DNS rebinding) while still supporting `tailscale serve` and CLI clients (which send no `Origin` header).
    - Enforces a 5-second per-connection lifetime, bounds request headers to 16 KB, and returns hardened headers (`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`).
-   - On iPhone, the optional Bearer token is stored in the **Keychain** with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and `kSecUseDataProtectionKeychain`; legacy plaintext `UserDefaults` tokens are migrated and removed. Clipboard imports are capped at 256 KB.
+   - The standalone iPhone app does not consume this server and does not store a sync bearer token; its direct provider sign-in replaces the old sync flow.
 
-7. **Zero Third-Party Dependencies & Zero Telemetry**
-   - 100% Apple first-party frameworks (`SwiftUI`, `WidgetKit`, `AppIntents`, `Security`, `Foundation`, `AppKit`, `LocalAuthentication`).
-   - Zero analytics, crash reporters, or background update beacons.
+7. **No Third-Party Dependencies or Telemetry**
+   - Uses Apple first-party frameworks only (`SwiftUI`, `WidgetKit`, `AppIntents`, `Security`, `Foundation`, `AppKit`, `LocalAuthentication`).
+   - No analytics, crash reporters, or background update checks.
    - The website has no external scripts, fonts, or trackers and ships a strict Content-Security-Policy.
-   - CI/CD workflows pin every GitHub Action to a full commit SHA and disable persisted checkout credentials.
+   - CI/CD workflows pin every GitHub Action to a full commit SHA, scope write permissions to the release job, and disable persisted checkout credentials; release metadata generation validates versions, commit SHAs, and GitHub output values.
+   - Update checks are never automatic and carry no telemetry; the release workflow only builds unsigned artifacts and attaches them to GitHub Releases.
 
 ## Reporting a Vulnerability
 

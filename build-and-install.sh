@@ -32,7 +32,7 @@ fi
 if [[ "$NEEDS_BUILD" -eq 0 ]]; then
   echo "Installed app is up to date; skipping build and reinstall."
 else
-  # Auto-detect local Apple Development signing identity (or fall back cleanly to ad-hoc signing)
+  # Auto-detect local Apple Development signing identity (or fall back to ad-hoc signing)
   SIGN_IDENTITY="-"
   DEV_TEAM=""
   DETECTED_CERT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"

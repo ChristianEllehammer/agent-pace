@@ -13,7 +13,14 @@
 		AA0100040000000000000001 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100040000000000000001 /* WidgetViews.swift */; };
 		AA0100090000000000000001 /* StandaloneFetchers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100130000000000000001 /* StandaloneFetchers.swift */; };
 		AA0100160000000000000001 /* AgentPaceServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100250000000000000001 /* AgentPaceServices.swift */; };
+		AA0100170000000000000001 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100270000000000000001 /* AppUpdates.swift */; };
 		AA0100180000000000000001 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100280000000000000001 /* Onboarding.swift */; };
+		AA0100300000000000000001 /* StudioDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100300000000000000001 /* StudioDesign.swift */; };
+		AA0100310000000000000001 /* StudioOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100310000000000000001 /* StudioOverview.swift */; };
+		AA0100320000000000000001 /* StudioPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100320000000000000001 /* StudioPages.swift */; };
+		AA0100330000000000000001 /* PacingLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100330000000000000001 /* PacingLab.swift */; };
+		AA0100340000000000000001 /* StudioPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100340000000000000001 /* StudioPopover.swift */; };
+		AA0100350000000000000001 /* ProviderConnections.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100350000000000000001 /* ProviderConnections.swift */; };
 		AA0100050000000000000001 /* AgentPaceWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0200020000000000000001 /* AgentPaceWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0100060000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0100070000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
@@ -52,6 +59,7 @@
 		AA0300130000000000000001 /* icon-windsurf.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100230000000000000001 /* icon-windsurf.png */; };
 		AA0300140000000000000001 /* icon-openrouter.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100240000000000000001 /* icon-openrouter.png */; };
 		AA0300090000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0100170000000000000001 /* Assets.xcassets */; };
+		AA0300150000000000000001 /* MobileQuotaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100290000000000000001 /* MobileQuotaService.swift */; };
 
 		AA0400010000000000000001 /* AgentPaceiOSWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100160000000000000001 /* AgentPaceiOSWidgetBundle.swift */; };
 		AA0400020000000000000001 /* SnapshotModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100020000000000000001 /* SnapshotModel.swift */; };
@@ -65,6 +73,9 @@
 		AA0400100000000000000001 /* icon-cursor.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100220000000000000001 /* icon-cursor.png */; };
 		AA0400110000000000000001 /* icon-windsurf.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100230000000000000001 /* icon-windsurf.png */; };
 		AA0400120000000000000001 /* icon-openrouter.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100240000000000000001 /* icon-openrouter.png */; };
+		AA0400130000000000000001 /* MobileQuotaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100290000000000000001 /* MobileQuotaService.swift */; };
+		AA0200200000000000000001 /* WidgetSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100360000000000000001 /* WidgetSupport.swift */; };
+		AA0400200000000000000001 /* WidgetSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100360000000000000001 /* WidgetSupport.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -112,7 +123,15 @@
 /* Begin PBXFileReference section */
 		BB0100010000000000000001 /* AgentPaceApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceApp.swift; sourceTree = "<group>"; };
 		BB0100250000000000000001 /* AgentPaceServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceServices.swift; sourceTree = "<group>"; };
+		BB0100270000000000000001 /* AppUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppUpdates.swift; sourceTree = "<group>"; };
 		BB0100280000000000000001 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Onboarding.swift; sourceTree = "<group>"; };
+		BB0100290000000000000001 /* MobileQuotaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/MobileQuotaService.swift; sourceTree = "<group>"; };
+		BB0100300000000000000001 /* StudioDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/StudioDesign.swift; sourceTree = "<group>"; };
+		BB0100310000000000000001 /* StudioOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/StudioOverview.swift; sourceTree = "<group>"; };
+		BB0100320000000000000001 /* StudioPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/StudioPages.swift; sourceTree = "<group>"; };
+		BB0100330000000000000001 /* PacingLab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/PacingLab.swift; sourceTree = "<group>"; };
+		BB0100340000000000000001 /* StudioPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/StudioPopover.swift; sourceTree = "<group>"; };
+		BB0100350000000000000001 /* ProviderConnections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ProviderConnections.swift; sourceTree = "<group>"; };
 		BB0100020000000000000001 /* SnapshotModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SnapshotModel.swift; sourceTree = "<group>"; };
 		BB0100030000000000000001 /* SnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SnapshotStore.swift; sourceTree = "<group>"; };
 		BB0100040000000000000001 /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/WidgetViews.swift; sourceTree = "<group>"; };
@@ -141,6 +160,8 @@
 		BB0200020000000000000001 /* AgentPaceWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentPaceWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0200030000000000000001 /* AgentPaceiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentPaceiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0200040000000000000001 /* AgentPaceiOSWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AgentPaceiOSWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0100360000000000000001 /* WidgetSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/WidgetSupport.swift; sourceTree = "<group>"; };
+		BB0100370000000000000001 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Base.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -156,13 +177,23 @@
 			children = (
 				BB0100010000000000000001 /* AgentPaceApp.swift */,
 				BB0100250000000000000001 /* AgentPaceServices.swift */,
+				BB0100270000000000000001 /* AppUpdates.swift */,
 				BB0100280000000000000001 /* Onboarding.swift */,
+				BB0100300000000000000001 /* StudioDesign.swift */,
+				BB0100310000000000000001 /* StudioOverview.swift */,
+				BB0100320000000000000001 /* StudioPages.swift */,
+				BB0100330000000000000001 /* PacingLab.swift */,
+				BB0100340000000000000001 /* StudioPopover.swift */,
+				BB0100350000000000000001 /* ProviderConnections.swift */,
 				BB0100060000000000000001 /* App/Info.plist */,
 				BB0100070000000000000001 /* App/AgentPace.entitlements */,
 				BB0100020000000000000001 /* SnapshotModel.swift */,
 				BB0100030000000000000001 /* SnapshotStore.swift */,
 				BB0100040000000000000001 /* WidgetViews.swift */,
+				BB0100360000000000000001 /* WidgetSupport.swift */,
+				BB0100370000000000000001 /* Base.xcconfig */,
 				BB0100130000000000000001 /* StandaloneFetchers.swift */,
+				BB0100290000000000000001 /* MobileQuotaService.swift */,
 				BB0100050000000000000001 /* AgentPaceWidgetBundle.swift */,
 				BB0100080000000000000001 /* Widget/Info.plist */,
 				BB0100090000000000000001 /* Widget/AgentPaceWidget.entitlements */,
@@ -372,7 +403,14 @@
 				AA0100040000000000000001 /* WidgetViews.swift in Sources */,
 				AA0100090000000000000001 /* StandaloneFetchers.swift in Sources */,
 				AA0100160000000000000001 /* AgentPaceServices.swift in Sources */,
+				AA0100170000000000000001 /* AppUpdates.swift in Sources */,
 				AA0100180000000000000001 /* Onboarding.swift in Sources */,
+				AA0100300000000000000001 /* StudioDesign.swift in Sources */,
+				AA0100310000000000000001 /* StudioOverview.swift in Sources */,
+				AA0100320000000000000001 /* StudioPages.swift in Sources */,
+				AA0100330000000000000001 /* PacingLab.swift in Sources */,
+				AA0100340000000000000001 /* StudioPopover.swift in Sources */,
+				AA0100350000000000000001 /* ProviderConnections.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -384,6 +422,7 @@
 				AA0200020000000000000001 /* SnapshotModel.swift in Sources */,
 				AA0200030000000000000001 /* SnapshotStore.swift in Sources */,
 				AA0200040000000000000001 /* WidgetViews.swift in Sources */,
+				AA0200200000000000000001 /* WidgetSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -395,6 +434,7 @@
 				AA0300020000000000000001 /* SnapshotModel.swift in Sources */,
 				AA0300030000000000000001 /* SnapshotStore.swift in Sources */,
 				AA0300040000000000000001 /* WidgetViews.swift in Sources */,
+				AA0300150000000000000001 /* MobileQuotaService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -406,6 +446,8 @@
 				AA0400020000000000000001 /* SnapshotModel.swift in Sources */,
 				AA0400030000000000000001 /* SnapshotStore.swift in Sources */,
 				AA0400040000000000000001 /* WidgetViews.swift in Sources */,
+				AA0400200000000000000001 /* WidgetSupport.swift in Sources */,
+				AA0400130000000000000001 /* MobileQuotaService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -427,13 +469,16 @@
 /* Begin XCBuildConfiguration section */
 		YY0000010000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0100370000000000000001 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
+				MARKETING_VERSION = 1.1.0;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -442,13 +487,16 @@
 		};
 		YY0000020000000000000001 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0100370000000000000001 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
+				MARKETING_VERSION = 1.1.0;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";

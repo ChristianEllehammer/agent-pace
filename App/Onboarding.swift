@@ -41,7 +41,7 @@ enum OnboardingStep: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
-struct OnboardingProgress: Codable, Sendable, Equatable {
+struct OnboardingProgress: Codable, Sendable, Equatable, DefaultsStorable {
     var status: OnboardingStatus
     var step: OnboardingStep
 
@@ -51,20 +51,20 @@ struct OnboardingProgress: Codable, Sendable, Equatable {
     }
 
     static let defaultsKey = "agentpace.onboarding.v1"
+    static var defaultInstance: OnboardingProgress { OnboardingProgress() }
+}
 
-    static func loadFromDefaults() -> OnboardingProgress {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode(OnboardingProgress.self, from: data) else {
-            return OnboardingProgress()
-        }
-        return decoded
+/// Presentation preferences kept separate from progress so dismissing the sidebar
+/// reminder never loses the user's saved step.
+struct OnboardingPreferences: Codable, Sendable, Equatable, DefaultsStorable {
+    var hidesSidebarResumeCard: Bool
+
+    init(hidesSidebarResumeCard: Bool = false) {
+        self.hidesSidebarResumeCard = hidesSidebarResumeCard
     }
 
-    func saveToDefaults() {
-        if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
+    static let defaultsKey = "agentpace.onboardingPrefs.v1"
+    static var defaultInstance: OnboardingPreferences { OnboardingPreferences() }
 }
 
 // MARK: - Studio ViewModel Integration
@@ -88,22 +88,36 @@ extension StudioViewModel {
     }
 
     var showsOnboardingResume: Bool {
-        guard !isOnboardingPresented else { return false }
+        guard !isOnboardingPresented, !onboardingPrefs.hidesSidebarResumeCard else { return false }
         return onboarding.status == .skipped || onboarding.status == .inProgress
     }
 
     var onboardingStatusSummary: String {
         let location = "Step \(onboardingStepNumber) of \(onboardingTotalSteps): \(onboarding.step.title)"
+        let hiddenNote = onboardingPrefs.hidesSidebarResumeCard ? " Hidden from sidebar." : ""
         switch onboarding.status {
         case .notStarted:
             return "Walk through providers, the menu bar, background sync, and widgets."
         case .inProgress:
-            return "Paused at \(location). Resume whenever you want."
+            return "Paused at \(location). Resume whenever you want." + hiddenNote
         case .skipped:
-            return "Skipped at \(location). Resume whenever you want."
+            return "Skipped at \(location). Resume whenever you want." + hiddenNote
         case .completed:
             return "You can open the setup guide again anytime."
         }
+    }
+
+    /// Hides the sidebar reminder without changing saved progress.
+    func hideOnboardingResumeCard() {
+        onboardingPrefs.hidesSidebarResumeCard = true
+        onboardingPrefs.saveToDefaults()
+        showToast("Setup guide hidden. Resume in Settings > General.")
+    }
+
+    func showOnboardingResumeCard() {
+        onboardingPrefs.hidesSidebarResumeCard = false
+        onboardingPrefs.saveToDefaults()
+        showToast("Setup guide shown in sidebar")
     }
 
     /// Shows the guide automatically on first launch and resumes an unfinished guide.
@@ -942,19 +956,19 @@ private struct OnboardingWelcomeStep: View {
                 welcomeFeature(
                     icon: "lock.shield.fill",
                     tint: OnboardingTheme.green,
-                    title: "Private",
+                    title: "Local",
                     detail: "Reads local CLI logins. No cookies or accounts."
                 )
                 welcomeFeature(
                     icon: "menubar.rectangle",
                     tint: OnboardingTheme.blue,
-                    title: "Glanceable",
-                    detail: "Menu bar item and widgets stay in sync."
+                    title: "Menu bar & widgets",
+                    detail: "Menu bar readout and widgets stay in sync."
                 )
                 welcomeFeature(
                     icon: "speedometer",
                     tint: OnboardingTheme.indigo,
-                    title: "Paced",
+                    title: "Reset forecasts",
                     detail: "See if your quota lasts until reset."
                 )
             }
@@ -1079,7 +1093,7 @@ private struct OnboardingWelcomePreview: View {
                         sideTile(
                             icon: "lock.shield.fill",
                             tint: OnboardingTheme.green,
-                            title: "Local first",
+                            title: "Local",
                             detail: "No cookies"
                         )
                         sideTile(
@@ -1230,8 +1244,8 @@ private struct OnboardingWelcomePreview: View {
                 .foregroundStyle(.white.opacity(0.58))
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text("\(percent)%")
-                    .font(.system(size: 21, weight: .bold, design: .rounded).monospacedDigit())
+                RollingNumber(value: percent, suffix: "%",
+                              font: .system(size: 21, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Text(settings.showUsedPercent ? "used" : "left")
                     .font(.system(size: 9, weight: .medium))
@@ -1492,11 +1506,11 @@ private struct OnboardingProviderCard: View {
         }
         switch provider {
         case .codex:
-            return "Run codex login to connect in about a minute."
+            return "Run codex login to connect."
         case .claude:
             return "Open Claude Code or connect the local hook."
         case .antigravity:
-            return "Run agy login to connect in about a minute."
+            return "Run agy login to connect."
         default:
             return "Open setup to connect this provider."
         }
@@ -1553,7 +1567,7 @@ private struct OnboardingMenuBarStep: View {
         VStack(alignment: .leading, spacing: 14) {
             OnboardingStepHeading(
                 title: "Pin quotas to the menu bar",
-                detail: "Keep session and weekly pace one click away in the macOS menu bar."
+                detail: "Show session and weekly quotas in the macOS menu bar."
             )
 
             menuBarPreview
@@ -1950,10 +1964,10 @@ private struct OnboardingBackgroundStep: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Battery-friendly by default")
+                Text("Low Power Mode")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(OnboardingTheme.ink)
-                Text("Low Power Mode slows background syncs to once every 30 minutes.")
+                Text("Slows background syncs to once every 30 minutes when Low Power Mode is on.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(OnboardingTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2033,7 +2047,7 @@ private struct OnboardingFinishStep: View {
 
             widgetCallout
 
-            Text("Replay this guide anytime in General > Setup guide.")
+            Text("Open this guide again in Settings > General.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(OnboardingTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)

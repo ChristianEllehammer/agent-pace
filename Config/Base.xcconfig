@@ -1,0 +1,4 @@
+// Shared build configuration. Local secrets live in Config/Local.xcconfig (gitignored).
+AGENTPACE_ANTIGRAVITY_CLIENT_ID =
+AGENTPACE_ANTIGRAVITY_CLIENT_SECRET =
+#include? "Local.xcconfig"

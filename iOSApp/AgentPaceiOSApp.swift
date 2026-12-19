@@ -3,54 +3,24 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
-// MARK: - Keychain-Backed Sync Token Storage (Never Plaintext UserDefaults)
+// Older builds stored an iPhone sync bearer token in the Keychain and legacy
+// plaintext values in UserDefaults. The standalone sign-in flow no longer uses
+// them, so remove them on launch rather than leaving stale credentials behind.
+private enum LegacySyncCredentialCleanup {
+    static func run() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "agentpace.syncBearerToken")
+        defaults.removeObject(forKey: "agentpace.syncURL")
 
-private enum SyncTokenKeychain {
-    private static let service = "com.christian.agentpace.sync"
-    private static let account = "bearer-token"
-
-    static func load() -> String {
-        let query: [String: Any] = [
+        let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrService as String: "com.christian.agentpace.sync",
+            kSecAttrAccount as String: "bearer-token",
         ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let token = String(data: data, encoding: .utf8) else {
-            return ""
-        }
-        return token
-    }
-
-    static func save(_ token: String) {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-        ]
-        if trimmed.isEmpty {
-            SecItemDelete(base as CFDictionary)
-            return
-        }
-        let attrs: [String: Any] = [
-            kSecValueData as String: Data(trimmed.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-        ]
-        let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
-        if status != errSecSuccess {
-            SecItemDelete(base as CFDictionary)
-            var add = base
-            add.merge(attrs) { _, new in new }
-            SecItemAdd(add as CFDictionary, nil)
-        }
+        var dataProtectionQuery = baseQuery
+        dataProtectionQuery[kSecUseDataProtectionKeychain as String] = true
+        SecItemDelete(dataProtectionQuery as CFDictionary)
+        SecItemDelete(baseQuery as CFDictionary)
     }
 }
 
@@ -73,24 +43,21 @@ final class MobileStudioViewModel: ObservableObject {
     @Published var demoMode: Bool = false
     @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
     @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
-    @Published var syncURLString: String = UserDefaults.standard.string(forKey: "agentpace.syncURL") ?? ""
-    @Published var syncBearerToken: String = ""
-    @Published var statusMessage: String?
+    @Published var providerMessages: [TrackedProvider: String] = [:]
+    @Published var connectedProviders: Set<TrackedProvider> = []
+    @Published var providerEmails: [TrackedProvider: String] = [:]
+    @Published var deviceAuth: MobileCodexDeviceAuth?
+    @Published var claudePending: MobilePendingOAuth?
+    @Published var antigravityPending: MobilePendingOAuth?
+    @Published var connectingProvider: TrackedProvider?
     @Published var isSyncing: Bool = false
+    @Published var statusMessage: String?
+
+    private var codexPollTask: Task<Void, Never>?
 
     init() {
-        // Migrate legacy plaintext UserDefaults bearer token into the iPhone Keychain once.
-        let legacy = UserDefaults.standard.string(forKey: "agentpace.syncBearerToken") ?? ""
-        let stored = SyncTokenKeychain.load()
-        if stored.isEmpty && !legacy.isEmpty {
-            SyncTokenKeychain.save(legacy)
-            syncBearerToken = legacy
-        } else {
-            syncBearerToken = stored
-        }
-        if !legacy.isEmpty {
-            UserDefaults.standard.removeObject(forKey: "agentpace.syncBearerToken")
-        }
+        LegacySyncCredentialCleanup.run()
+        reloadConnectionState()
     }
 
     var activeSnapshot: PaceSnapshot {
@@ -98,84 +65,527 @@ final class MobileStudioViewModel: ObservableObject {
         return base.withSettings(displaySettings)
     }
 
+    func reloadConnectionState() {
+        let auth = MobileAuthFileStore.load()
+        connectedProviders = Set(MobileQuotaService.coreProviders.filter { auth.isConnected($0) })
+        var emails: [TrackedProvider: String] = [:]
+        for provider in MobileQuotaService.coreProviders {
+            if let email = auth.email(for: provider), !email.isEmpty {
+                emails[provider] = email
+            }
+        }
+        providerEmails = emails
+    }
+
+    func bootstrap() async {
+        reloadConnectionState()
+        if connectedProviders.isEmpty {
+            if snapshot.isLiveData {
+                snapshot = PaceSnapshot.unavailable.withSettings(displaySettings)
+                SnapshotStore.removeSnapshot()
+                if SnapshotPaths.hasSharedContainer {
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+            }
+            return
+        }
+        if snapshot.generatedAt == nil || snapshot.isStale(at: Date()) {
+            await refreshAll()
+        }
+    }
+
+    func handleBecameActive() async {
+        reloadConnectionState()
+        if let device = deviceAuth, codexPollTask == nil || codexPollTask?.isCancelled == true {
+            startCodexPolling(device)
+        }
+        if !connectedProviders.isEmpty {
+            if let last = snapshot.generatedAt, Date().timeIntervalSince(last) < 60 { return }
+            await refreshAll()
+        }
+    }
+
     func applyDisplaySettings() {
         displaySettings.saveToDefaults()
         let updated = snapshot.withSettings(displaySettings)
         snapshot = updated
         if updated.isLiveData {
-            do {
-                try SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
-                if SnapshotPaths.hasSharedContainer {
-                    WidgetCenter.shared.reloadAllTimelines()
-                }
-            } catch {
-                statusMessage = "Snapshot save failed: \(error.localizedDescription)"
+            try? SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
+            if SnapshotPaths.hasSharedContainer {
+                WidgetCenter.shared.reloadAllTimelines()
             }
         }
     }
 
-    func syncFromURL() async {
-        let trimmed = syncURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = syncBearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        UserDefaults.standard.set(trimmed, forKey: "agentpace.syncURL")
-        SyncTokenKeychain.save(token)
-        guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
-            statusMessage = "Enter a valid https:// snapshot URL."
-            return
-        }
+    func refreshAll() async {
+        guard !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
-
-        do {
-            let loaded = try await SnapshotStore.syncFromHTTPS(url: url, bearerToken: token.isEmpty ? nil : token)
-            snapshot = loaded
-            demoMode = false
-            statusMessage = "Synced live quotas."
-            if SnapshotPaths.hasSharedContainer {
-                WidgetCenter.shared.reloadAllTimelines()
-            }
-        } catch {
-            statusMessage = "Sync failed: \(error.localizedDescription)"
+        let now = Date()
+        let result = await MobileQuotaService.refreshAll(now: now, settings: displaySettings)
+        snapshot = result.snapshot.withSettings(displaySettings)
+        providerMessages = result.messages
+        reloadConnectionState()
+        if !result.messages.isEmpty {
+            let names = result.messages.keys.map(\.displayName).sorted().joined(separator: ", ")
+            statusMessage = "Needs attention: \(names)."
+        } else if result.snapshot.isLiveData {
+            let count = result.snapshot.providers.count
+            statusMessage = "Updated \(count) provider\(count == 1 ? "" : "s")."
+        } else if connectedProviders.isEmpty {
+            statusMessage = nil
+        }
+        if SnapshotPaths.hasSharedContainer {
+            WidgetCenter.shared.reloadAllTimelines()
         }
     }
 
-    func importFromClipboard() {
-        guard let text = UIPasteboard.general.string,
-              text.utf8.count <= SnapshotPaths.maxSnapshotBytes,
-              let data = text.data(using: .utf8) else {
-            statusMessage = "Clipboard does not contain snapshot JSON under 256 KB."
-            return
-        }
-        do {
-            let loaded = try SnapshotStore.importJSON(data: data)
-            snapshot = loaded
-            demoMode = false
-            statusMessage = "Imported snapshot."
-            if SnapshotPaths.hasSharedContainer {
-                WidgetCenter.shared.reloadAllTimelines()
+    // MARK: - Codex Device Sign-In
+
+    func startCodexSignIn() {
+        guard connectingProvider == nil else { return }
+        connectingProvider = .codex
+        providerMessages[.codex] = nil
+        Task {
+            do {
+                let device = try await MobileQuotaService.startCodexDeviceLogin()
+                connectingProvider = nil
+                deviceAuth = device
+                await UIApplication.shared.open(device.verificationURL)
+                startCodexPolling(device)
+            } catch {
+                connectingProvider = nil
+                providerMessages[.codex] = describe(error)
             }
-        } catch {
-            statusMessage = "Import error: \(error.localizedDescription)"
         }
+    }
+
+    private func startCodexPolling(_ device: MobileCodexDeviceAuth) {
+        codexPollTask?.cancel()
+        codexPollTask = Task { [weak self] in
+            guard let self else { return }
+            let deadline = Date().addingTimeInterval(15 * 60)
+            while !Task.isCancelled && Date() < deadline {
+                try? await Task.sleep(nanoseconds: UInt64(max(2, device.intervalSeconds)) * 1_000_000_000)
+                if Task.isCancelled { return }
+                do {
+                    if try await MobileQuotaService.pollCodexDeviceLogin(device) != nil {
+                        deviceAuth = nil
+                        codexPollTask = nil
+                        providerMessages[.codex] = nil
+                        reloadConnectionState()
+                        await refreshAll()
+                        return
+                    }
+                } catch {
+                    deviceAuth = nil
+                    codexPollTask = nil
+                    providerMessages[.codex] = describe(error)
+                    return
+                }
+            }
+            if deviceAuth?.deviceAuthID == device.deviceAuthID {
+                deviceAuth = nil
+                codexPollTask = nil
+                providerMessages[.codex] = "Sign-in timed out. Try again."
+            }
+        }
+    }
+
+    func cancelCodexSignIn() {
+        codexPollTask?.cancel()
+        codexPollTask = nil
+        deviceAuth = nil
+        connectingProvider = nil
+        providerMessages[.codex] = nil
+    }
+
+    // MARK: - Claude OAuth (Paste Code)
+
+    func startClaudeSignIn() {
+        let pending = MobileQuotaService.startClaudeLogin()
+        claudePending = pending
+        providerMessages[.claude] = nil
+        UIApplication.shared.open(pending.url)
+    }
+
+    func finishClaudeSignIn(_ input: String) async {
+        guard let pending = claudePending, connectingProvider == nil else { return }
+        connectingProvider = .claude
+        defer { connectingProvider = nil }
+        do {
+            _ = try await MobileQuotaService.completeClaudeLogin(input: input, pending: pending)
+            claudePending = nil
+            providerMessages[.claude] = nil
+            reloadConnectionState()
+            await refreshAll()
+        } catch {
+            providerMessages[.claude] = describe(error)
+        }
+    }
+
+    func cancelClaudeSignIn() {
+        claudePending = nil
+        connectingProvider = nil
+        providerMessages[.claude] = nil
+    }
+
+    // MARK: - Antigravity OAuth (Paste Code)
+
+    func startAntigravitySignIn() {
+        do {
+            let pending = try MobileQuotaService.startAntigravityLogin()
+            antigravityPending = pending
+            providerMessages[.antigravity] = nil
+            UIApplication.shared.open(pending.url)
+        } catch {
+            providerMessages[.antigravity] = describe(error)
+        }
+    }
+
+    func finishAntigravitySignIn(_ input: String) async {
+        guard let pending = antigravityPending, connectingProvider == nil else { return }
+        connectingProvider = .antigravity
+        defer { connectingProvider = nil }
+        do {
+            _ = try await MobileQuotaService.completeAntigravityLogin(input: input, pending: pending)
+            antigravityPending = nil
+            providerMessages[.antigravity] = nil
+            reloadConnectionState()
+            await refreshAll()
+        } catch {
+            providerMessages[.antigravity] = describe(error)
+        }
+    }
+
+    func cancelAntigravitySignIn() {
+        antigravityPending = nil
+        connectingProvider = nil
+        providerMessages[.antigravity] = nil
+    }
+
+    func signOut(_ provider: TrackedProvider) {
+        MobileAuthFileStore.clear(provider)
+        if provider == .codex { cancelCodexSignIn() }
+        if provider == .claude { cancelClaudeSignIn() }
+        if provider == .antigravity { cancelAntigravitySignIn() }
+        providerMessages[provider] = nil
+        reloadConnectionState()
+        Task { await refreshAll() }
+    }
+
+    private func describe(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }
 
 struct MobileRootTabView: View {
     @ObservedObject var model: MobileStudioViewModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
             MobileWidgetsGalleryView(model: model)
                 .tabItem { Label("Widgets", systemImage: "square.grid.2x2.fill") }
 
-            MobileSyncView(model: model)
-                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+            MobileProvidersView(model: model)
+                .tabItem { Label("Providers", systemImage: "person.2.fill") }
+
+            MobileSettingsView(model: model)
+                .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
 
             MobileSecurityView()
                 .tabItem { Label("Security", systemImage: "lock.shield.fill") }
         }
+        .task {
+            await model.bootstrap()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await model.handleBecameActive() }
+            }
+        }
     }
 }
+
+// MARK: - Providers (iPhone-Only Sign-In & Sync)
+
+struct MobileProvidersView: View {
+    @ObservedObject var model: MobileStudioViewModel
+    @State private var claudeInput = ""
+    @State private var antigravityInput = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Sign in on this iPhone to fetch quotas directly from your providers.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach(MobileQuotaService.coreProviders) { provider in
+                    providerSection(provider)
+                }
+
+                Section {
+                    Text("Copilot, Gemini, Cursor, Windsurf, OpenRouter, and multiple accounts per provider are available in AgentPace on macOS.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("More Providers")
+                }
+
+                if let message = model.statusMessage {
+                    Section("Status") {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Providers")
+            .refreshable {
+                await model.refreshAll()
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await model.refreshAll() }
+                    } label: {
+                        if model.isSyncing {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(model.isSyncing)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func providerSection(_ provider: TrackedProvider) -> some View {
+        let connected = model.connectedProviders.contains(provider)
+        let quota = model.snapshot.quota(for: provider)
+        let message = model.providerMessages[provider]
+        Section {
+            HStack(spacing: 10) {
+                ProviderIconView(provider: provider, size: 22)
+                    .frame(width: 30, height: 30)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(.tertiarySystemFill)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.displayName)
+                        .font(.headline)
+                    if connected {
+                        if let email = model.providerEmails[provider], !email.isEmpty {
+                            Text(email)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Connected")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                    } else {
+                        Text(providerSubtitle(provider))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if connected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+            }
+
+            if connected {
+                if let quota {
+                    HStack(spacing: 16) {
+                        quotaSummary("\(quota.session.label)", percent: quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent))
+                        quotaSummary("\(quota.weekly.label)", percent: quota.weekly.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent))
+                    }
+                }
+                Button("Sign Out", role: .destructive) {
+                    model.signOut(provider)
+                }
+            } else {
+                signInControls(provider)
+                if let message {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+    }
+
+    private func providerSubtitle(_ provider: TrackedProvider) -> String {
+        switch provider {
+        case .codex: return "Sign in with your ChatGPT account"
+        case .claude: return "Sign in with your Claude account"
+        case .antigravity: return "Sign in with your Google account"
+        default: return "Not connected"
+        }
+    }
+
+    private func quotaSummary(_ title: String, percent: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text("\(percent)%")
+                .font(.title3.weight(.bold).monospacedDigit())
+        }
+    }
+
+    @ViewBuilder
+    private func signInControls(_ provider: TrackedProvider) -> some View {
+        switch provider {
+        case .codex:
+            if let device = model.deviceAuth {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Enter this code on the Codex sign-in page:")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text(device.userCode)
+                            .font(.title3.monospaced().weight(.bold))
+                        Spacer()
+                        Button("Copy Code") {
+                            UIPasteboard.general.string = device.userCode
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Button {
+                        UIApplication.shared.open(device.verificationURL)
+                    } label: {
+                        Label("Open Sign-In Page", systemImage: "safari")
+                    }
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Waiting for approval…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Cancel", role: .cancel) {
+                        model.cancelCodexSignIn()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    model.startCodexSignIn()
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.connectingProvider == .codex {
+                            ProgressView()
+                        }
+                        Text("Sign in with ChatGPT")
+                    }
+                }
+                .disabled(model.connectingProvider != nil)
+            }
+
+        case .claude:
+            if let pending = model.claudePending {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button {
+                        UIApplication.shared.open(pending.url)
+                    } label: {
+                        Label("Open Claude Sign-In Page", systemImage: "safari")
+                    }
+                    Text("After signing in, copy the code shown on the page (or the callback URL) and paste it here.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    TextField("Paste code or callback URL", text: $claudeInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        Task {
+                            await model.finishClaudeSignIn(claudeInput)
+                            claudeInput = ""
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if model.connectingProvider == .claude {
+                                ProgressView()
+                            }
+                            Text("Connect Claude")
+                        }
+                    }
+                    .disabled(claudeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.connectingProvider != nil)
+                    Button("Cancel", role: .cancel) {
+                        model.cancelClaudeSignIn()
+                        claudeInput = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    model.startClaudeSignIn()
+                } label: {
+                    Text("Sign in with Claude")
+                }
+                .disabled(model.connectingProvider != nil)
+            }
+
+        case .antigravity:
+            if let pending = model.antigravityPending {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button {
+                        UIApplication.shared.open(pending.url)
+                    } label: {
+                        Label("Open Google Sign-In Page", systemImage: "safari")
+                    }
+                    Text("After signing in, copy the authorization code shown on the page (or the full callback URL) and paste it here.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    TextField("Paste code or callback URL", text: $antigravityInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button {
+                        Task {
+                            await model.finishAntigravitySignIn(antigravityInput)
+                            antigravityInput = ""
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if model.connectingProvider == .antigravity {
+                                ProgressView()
+                            }
+                            Text("Connect Antigravity")
+                        }
+                    }
+                    .disabled(antigravityInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.connectingProvider != nil)
+                    Button("Cancel", role: .cancel) {
+                        model.cancelAntigravitySignIn()
+                        antigravityInput = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    model.startAntigravitySignIn()
+                } label: {
+                    Text("Sign in with Google")
+                }
+                .disabled(model.connectingProvider != nil)
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+}
+
+// MARK: - Widgets Gallery
 
 struct MobileWidgetsGalleryView: View {
     @ObservedObject var model: MobileStudioViewModel
@@ -192,7 +602,6 @@ struct MobileWidgetsGalleryView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    // Scrollable provider selector for all 8 supported providers
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(TrackedProvider.allCases) { prov in
@@ -254,7 +663,6 @@ struct MobileWidgetsGalleryView: View {
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.tertiarySystemFill)))
                     }
 
-                    // Lock Screen Preview Strip
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Lock Screen Widgets")
                             .font(.caption.weight(.semibold))
@@ -286,7 +694,6 @@ struct MobileWidgetsGalleryView: View {
                         }
                     }
 
-                    // All 6 Home Screen Widgets
                     widgetPreview("09 · Raycast Matrix (All 3)", height: 158) {
                         CompactAllWidgetView(snapshot: snap, now: now)
                     }
@@ -360,7 +767,9 @@ struct MobileWidgetsGalleryView: View {
     }
 }
 
-struct MobileSyncView: View {
+// MARK: - Settings
+
+struct MobileSettingsView: View {
     @ObservedObject var model: MobileStudioViewModel
 
     var body: some View {
@@ -396,7 +805,7 @@ struct MobileSyncView: View {
                 Section("Text & Labels") {
                     Picker("Window Label Style", selection: $model.displaySettings.windowLabelStyle) {
                         ForEach(WindowLabelStyle.allCases) { style in
-                            Text(style.rawValue).tag(style)
+                            Text(style.displayLabel).tag(style)
                         }
                     }
                     Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
@@ -412,7 +821,7 @@ struct MobileSyncView: View {
 
                 Section("Visuals & Format") {
                     Toggle("Provider icons", isOn: $model.displaySettings.showProviderIcons)
-                    Toggle("Sculpted corner icon indent", isOn: $model.displaySettings.useSculptedIconNotch)
+                    Toggle("Corner icon cutout", isOn: $model.displaySettings.useSculptedIconNotch)
                     Toggle("Even-pace target tick", isOn: $model.displaySettings.showPaceTick)
                     Toggle("Deficit hatch strip", isOn: $model.displaySettings.showDeficitHatch)
                     Toggle("Weekly workday ticks", isOn: $model.displaySettings.showWorkdayTicks)
@@ -455,38 +864,6 @@ struct MobileSyncView: View {
                     }
                 }
 
-                Section {
-                    TextField("https://your-mac.ts.net/snapshot.json", text: $model.syncURLString)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    SecureField("Bearer token (optional)", text: $model.syncBearerToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button {
-                        Task { await model.syncFromURL() }
-                    } label: {
-                        HStack {
-                            Text("Pull Snapshot via TLS 1.3")
-                            Spacer()
-                            if model.isSyncing { ProgressView() }
-                        }
-                    }
-                    .disabled(model.isSyncing)
-                } header: {
-                    Text("Private Mac → iPhone Sync")
-                } footer: {
-                    Text("Enable AgentPace's localhost HTTP server on macOS + Tailscale Serve, then paste your HTTPS URL and Bearer token here, or use Universal Clipboard below.")
-                }
-
-                Section("Universal Clipboard Import") {
-                    Button {
-                        model.importFromClipboard()
-                    } label: {
-                        Label("Paste Snapshot JSON from Clipboard", systemImage: "doc.on.clipboard")
-                    }
-                }
-
                 if model.statusMessage != nil || !SnapshotPaths.hasSharedContainer {
                     Section("Status") {
                         if let msg = model.statusMessage {
@@ -499,25 +876,27 @@ struct MobileSyncView: View {
                     }
                 }
             }
-            .navigationTitle("Sync")
+            .navigationTitle("Settings")
         }
     }
 }
+
+// MARK: - Security
 
 struct MobileSecurityView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("100% Free & Open Source") {
-                    Label("MIT Licensed on GitHub — zero subscriptions, zero ads", systemImage: "heart.fill")
-                    Label("Zero analytics, telemetry, or third-party SDKs", systemImage: "eye.slash.fill")
+                Section("Free & Open Source") {
+                    Label("MIT licensed on GitHub. No subscriptions or ads.", systemImage: "heart.fill")
+                    Label("No analytics, telemetry, or third-party SDKs.", systemImage: "eye.slash.fill")
                 }
-                Section("Security Architecture") {
-                    Label("Widgets are App Sandboxed with zero network access", systemImage: "lock.shield.fill")
-                    Label("Zero browser cookie access or API keys stored on iPhone", systemImage: "key.slash.fill")
-                    Label("Sync bearer token stored in iPhone Keychain (This Device Only)", systemImage: "key.fill")
-                    Label("Strict TLS 1.3 ephemeral networking with redirects blocked", systemImage: "network.badge.shield.half.filled")
-                    Label("Snapshot JSON strips all PII, emails, and provider account IDs", systemImage: "checkmark.seal.fill")
+                Section("Security") {
+                    Label("Signs in directly to providers on this iPhone without a Mac or sync server.", systemImage: "iphone.gen3")
+                    Label("Credentials stay in a protected App Group file (iOS Data Protection, 0600, excluded from backups).", systemImage: "key.fill")
+                    Label("TLS 1.3 requests with cookies, caches, redirects, and proxies disabled.", systemImage: "network.badge.shield.half.filled")
+                    Label("Widget snapshot JSON omits emails, tokens, and provider account IDs.", systemImage: "checkmark.seal.fill")
+                    Label("Legacy sync tokens are purged from Keychain and UserDefaults on launch.", systemImage: "trash")
                 }
                 Section("Credits") {
                     Link(destination: URL(string: "https://github.com/steipete/CodexBar")!) {

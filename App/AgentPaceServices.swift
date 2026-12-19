@@ -12,11 +12,24 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Codable, Sendable, Identi
     case stackedTwoLine = "Stacked (Session + Weekly)"
     case singleLine = "Compact Single Line"
     case iconOnly = "Icon Only"
+    case appIcon = "App Icon (All Accounts)"
+
+    public var id: String { rawValue }
+
+    public var showsAllAccounts: Bool { self == .appIcon }
+}
+
+public enum MenuBarIconStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case paceBars = "Pace Bars"
+    case gauge = "Gauge"
+    case clock = "Clock"
+    case pulse = "Pulse"
+    case signalBars = "Signal Bars"
 
     public var id: String { rawValue }
 }
 
-public struct MenuBarPreferences: Codable, Sendable, Equatable {
+public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable {
     public var enabled: Bool
     public var style: MenuBarDisplayStyle
     public var showPaceDelta: Bool
@@ -25,6 +38,7 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
     public var refreshWhenMenuOpens: Bool
     public var selectedProviderRaw: String
     public var selectedAccountIDRaw: String?
+    public var appIconStyleRaw: String?
 
     public init(
         enabled: Bool = true,
@@ -34,7 +48,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
         reserveIsPositive: Bool = true,
         refreshWhenMenuOpens: Bool = true,
         selectedProviderRaw: String = TrackedProvider.codex.rawValue,
-        selectedAccountIDRaw: String? = nil
+        selectedAccountIDRaw: String? = nil,
+        appIconStyleRaw: String? = nil
     ) {
         self.enabled = enabled
         self.style = style
@@ -44,6 +59,12 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
         self.refreshWhenMenuOpens = refreshWhenMenuOpens
         self.selectedProviderRaw = selectedProviderRaw
         self.selectedAccountIDRaw = selectedAccountIDRaw
+        self.appIconStyleRaw = appIconStyleRaw
+    }
+
+    public var appIconStyle: MenuBarIconStyle {
+        get { appIconStyleRaw.flatMap(MenuBarIconStyle.init(rawValue:)) ?? .paceBars }
+        set { appIconStyleRaw = newValue.rawValue }
     }
 
     public var selectedProvider: TrackedProvider {
@@ -57,25 +78,12 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
     }
 
     public static let defaultsKey = "agentpace.menuBarPrefs.v1"
-
-    public static func loadFromDefaults() -> MenuBarPreferences {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode(MenuBarPreferences.self, from: data) else {
-            return MenuBarPreferences()
-        }
-        return decoded
-    }
-
-    public func saveToDefaults() {
-        if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
+    public static var defaultInstance: MenuBarPreferences { MenuBarPreferences() }
 }
 
 // MARK: - Notification Preferences
 
-public struct NotificationPreferences: Codable, Sendable, Equatable {
+public struct NotificationPreferences: Codable, Sendable, Equatable, DefaultsStorable {
     public var quotaDepletedAndRestored: Bool
     public var thresholdWarnings: Bool
     public var paceWarnings: Bool
@@ -97,20 +105,7 @@ public struct NotificationPreferences: Codable, Sendable, Equatable {
     }
 
     public static let defaultsKey = "agentpace.notificationPrefs.v1"
-
-    public static func loadFromDefaults() -> NotificationPreferences {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode(NotificationPreferences.self, from: data) else {
-            return NotificationPreferences()
-        }
-        return decoded
-    }
-
-    public func saveToDefaults() {
-        if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
+    public static var defaultInstance: NotificationPreferences { NotificationPreferences() }
 }
 
 // MARK: - General & Sync Preferences
@@ -133,7 +128,7 @@ public enum RefreshIntervalOption: Int, CaseIterable, Codable, Sendable, Identif
     }
 }
 
-public struct GeneralPreferences: Codable, Sendable, Equatable {
+public struct GeneralPreferences: Codable, Sendable, Equatable, DefaultsStorable {
     public var refreshInterval: RefreshIntervalOption
     public var lowPowerModeThrottle: Bool
     public var httpServerEnabled: Bool
@@ -152,20 +147,7 @@ public struct GeneralPreferences: Codable, Sendable, Equatable {
     }
 
     public static let defaultsKey = "agentpace.generalPrefs.v1"
-
-    public static func loadFromDefaults() -> GeneralPreferences {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode(GeneralPreferences.self, from: data) else {
-            return GeneralPreferences()
-        }
-        return decoded
-    }
-
-    public func saveToDefaults() {
-        if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
+    public static var defaultInstance: GeneralPreferences { GeneralPreferences() }
 }
 
 // MARK: - Dotfiles-Safe Portable Preferences (Strictly Zero Credentials / Tokens / Paths)
@@ -195,7 +177,7 @@ public struct PortablePreferencesEnvelope: Codable, Sendable {
     }
 }
 
-// MARK: - Retina Menu Bar Image Renderer (Pixel-Perfect 22pt Stacked Readout)
+// MARK: - Menu Bar Image Renderer
 
 enum MenuBarLabelRenderer {
     /// Renders directly into a 2x Retina NSBitmapImageRep with zero retained drawing closures.
@@ -232,7 +214,134 @@ enum MenuBarLabelRenderer {
         return image
     }
 
-    /// Renders a crisp 2x Retina NSImage suitable for macOS's 22pt menu bar height.
+    /// Renders a monochrome menu bar glyph. Template by default, so macOS
+    /// tints it light or dark to match the menu bar.
+    static func renderAppIcon(style: MenuBarIconStyle = .paceBars, tint: NSColor? = nil) -> NSImage {
+        let barHeight: CGFloat = 22
+        let glyphSize: CGFloat = 17
+        let size = NSSize(width: 22, height: barHeight)
+        let image = makeBitmapImage(size: size) {
+            let originX = (size.width - glyphSize) / 2
+            let originY = (barHeight - glyphSize) / 2
+            let bounds = NSRect(x: originX, y: originY, width: glyphSize, height: glyphSize)
+
+            let strokeWidth: CGFloat = 1.5
+            let color = tint ?? NSColor.black
+            color.setStroke()
+            color.setFill()
+
+            switch style {
+            case .paceBars:
+                let pillHeight = bounds.height * 0.27
+                let pillWidth = bounds.width - strokeWidth
+                let topPill = NSRect(
+                    x: bounds.minX + strokeWidth / 2,
+                    y: bounds.minY + bounds.height * 0.61,
+                    width: pillWidth,
+                    height: pillHeight
+                )
+                let bottomPill = NSRect(
+                    x: bounds.minX + strokeWidth / 2,
+                    y: bounds.minY + bounds.height * 0.12,
+                    width: pillWidth,
+                    height: pillHeight
+                )
+                for pill in [topPill, bottomPill] {
+                    let path = NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2)
+                    path.lineWidth = strokeWidth
+                    path.stroke()
+                }
+
+                let markerX = bounds.minX + bounds.width * 0.62
+                let marker = NSBezierPath()
+                marker.move(to: NSPoint(x: markerX, y: bounds.minY + bounds.height * 0.02))
+                marker.line(to: NSPoint(x: markerX, y: bounds.minY + bounds.height * 0.98))
+                marker.lineWidth = strokeWidth
+                marker.lineCapStyle = .round
+                marker.stroke()
+
+            case .gauge:
+                let center = NSPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.29)
+                let radius = bounds.width * 0.42
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 180, clockwise: false)
+                arc.lineWidth = strokeWidth
+                arc.lineCapStyle = .round
+                arc.stroke()
+
+                let needleAngle: CGFloat = 52 * .pi / 180
+                let needle = NSBezierPath()
+                needle.move(to: center)
+                needle.line(to: NSPoint(
+                    x: center.x + cos(needleAngle) * radius * 0.68,
+                    y: center.y + sin(needleAngle) * radius * 0.68
+                ))
+                needle.lineWidth = strokeWidth
+                needle.lineCapStyle = .round
+                needle.stroke()
+
+                let hub = NSBezierPath(ovalIn: NSRect(x: center.x - 1.4, y: center.y - 1.4, width: 2.8, height: 2.8))
+                hub.fill()
+
+            case .clock:
+                let center = NSPoint(x: bounds.midX, y: bounds.midY)
+                let radius = bounds.width * 0.42
+                let ring = NSBezierPath(ovalIn: NSRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                ))
+                ring.lineWidth = strokeWidth
+                ring.stroke()
+
+                let hands = NSBezierPath()
+                hands.move(to: NSPoint(x: center.x, y: center.y))
+                hands.line(to: NSPoint(x: center.x, y: center.y + radius * 0.55))
+                hands.move(to: NSPoint(x: center.x, y: center.y))
+                hands.line(to: NSPoint(x: center.x + radius * 0.40, y: center.y - radius * 0.18))
+                hands.lineWidth = strokeWidth
+                hands.lineCapStyle = .round
+                hands.stroke()
+
+            case .pulse:
+                let points: [(CGFloat, CGFloat)] = [
+                    (0.06, 0.50), (0.27, 0.50), (0.38, 0.78), (0.50, 0.12),
+                    (0.62, 0.86), (0.72, 0.50), (0.94, 0.50)
+                ]
+                let path = NSBezierPath()
+                for (index, point) in points.enumerated() {
+                    let location = NSPoint(
+                        x: bounds.minX + bounds.width * point.0,
+                        y: bounds.minY + bounds.height * point.1
+                    )
+                    if index == 0 { path.move(to: location) } else { path.line(to: location) }
+                }
+                path.lineWidth = strokeWidth
+                path.lineJoinStyle = .round
+                path.lineCapStyle = .round
+                path.stroke()
+
+            case .signalBars:
+                let barWidth: CGFloat = 2.8
+                let heights: [CGFloat] = [0.36, 0.62, 0.88]
+                let gap = (bounds.width - barWidth * 3) / 2
+                for (index, heightRatio) in heights.enumerated() {
+                    let rect = NSRect(
+                        x: bounds.minX + CGFloat(index) * (barWidth + gap),
+                        y: bounds.minY,
+                        width: barWidth,
+                        height: bounds.height * heightRatio
+                    )
+                    NSBezierPath(roundedRect: rect, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
+                }
+            }
+        }
+        image.isTemplate = tint == nil
+        return image
+    }
+
+    /// Renders a 2x NSImage for the 22pt macOS menu bar.
     static func render(
         quota: ProviderQuota,
         prefs: MenuBarPreferences,
@@ -339,7 +448,7 @@ enum MenuBarLabelRenderer {
     }
 }
 
-// MARK: - Smart Quota Notification Engine (Zero Spam, Transition-Based)
+// MARK: - Quota Notification Manager (Transition-Based)
 
 final class QuotaNotificationManager: @unchecked Sendable {
     static let shared = QuotaNotificationManager()
@@ -454,7 +563,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
             if notifPrefs.paceWarnings {
                 if sPaceHot && !sAlerted && prev != nil {
                     post(
-                        title: "\(titlePrefix) Session Running Hot",
+                        title: "\(titlePrefix) Session Over Pace",
                         body: quota.session.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
                         sound: notifPrefs.playSound
                     )
@@ -465,7 +574,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
 
                 if wPaceHot && !wAlerted && prev != nil {
                     post(
-                        title: "\(titlePrefix) Weekly Running Hot",
+                        title: "\(titlePrefix) Weekly Over Pace",
                         body: quota.weekly.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
                         sound: notifPrefs.playSound
                     )
@@ -489,8 +598,8 @@ final class QuotaNotificationManager: @unchecked Sendable {
     func sendTestNotification(playSound: Bool) {
         requestAuthorizationIfNeeded()
         post(
-            title: "AgentPace Alerts Ready",
-            body: "Threshold, pace, and reset alerts are active for your enabled AI providers.",
+            title: "AgentPace Test Notification",
+            body: "Notifications are enabled for your tracked providers.",
             sound: playSound
         )
     }
@@ -806,13 +915,19 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
         }
         if ["127.0.0.1", "localhost", "::1"].contains(host) { return true }
         // Tailscale Serve forwards the MagicDNS hostname; accept its ts.net suffix.
-        if host.hasSuffix(".ts.net"), host.count > ".ts.net".count,
-           host.unicodeScalars.allSatisfy({ scalar in
-               (scalar.value >= 0x61 && scalar.value <= 0x7A)
-                   || (scalar.value >= 0x30 && scalar.value <= 0x39)
-                   || scalar.value == 0x2E || scalar.value == 0x2D
-           }) {
-            return true
+        if host.hasSuffix(".ts.net") {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            let validLabels = labels.count >= 3 && labels.allSatisfy { label in
+                let bytes = Array(label.utf8)
+                guard !bytes.isEmpty, bytes.count <= 63,
+                      bytes.first != 0x2D, bytes.last != 0x2D else { return false }
+                return bytes.allSatisfy { byte in
+                    (byte >= 0x61 && byte <= 0x7A)
+                        || (byte >= 0x30 && byte <= 0x39)
+                        || byte == 0x2D
+                }
+            }
+            return validLabels
         }
         return false
     }
@@ -909,6 +1024,7 @@ enum SystemIntegrationHelper {
             guard (parentSt.st_mode & S_IFMT) == S_IFDIR,
                   (parentSt.st_mode & S_IWOTH) == 0,
                   (parentSt.st_uid == 0 || parentSt.st_uid == uid),
+                  parentSt.st_uid == uid || (parentSt.st_mode & S_IWGRP) == 0,
                   fm.isWritableFile(atPath: parent) else { continue }
 
             var dstSt = stat()

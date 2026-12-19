@@ -1,6 +1,27 @@
 import Foundation
 import SwiftUI
 
+protocol DefaultsStorable: Codable {
+    static var defaultsKey: String { get }
+    static var defaultInstance: Self { get }
+}
+
+extension DefaultsStorable {
+    static func loadFromDefaults() -> Self {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(Self.self, from: data) else {
+            return Self.defaultInstance
+        }
+        return decoded
+    }
+
+    func saveToDefaults() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
 public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiable {
     case codex
     case claude
@@ -15,6 +36,11 @@ public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiab
 
     /// Core 3 providers featured by default in multi-provider widgets and demos.
     public static let primaryThree: [TrackedProvider] = [.codex, .claude, .antigravity]
+
+    /// Most-used providers first for Studio navigation and provider tabs.
+    public static let topUsedProviders: [TrackedProvider] = [
+        .codex, .claude, .copilot, .cursor, .gemini, .openrouter, .antigravity, .windsurf
+    ]
 
     public var displayName: String {
         switch self {
@@ -105,7 +131,7 @@ public struct ProviderAccount: Codable, Sendable, Equatable, Identifiable, Hasha
         customDropInPath: String? = nil
     ) {
         let trimmedID = id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.id = trimmedID.isEmpty ? Self.makeID(for: provider) : trimmedID
+        self.id = Self.sanitizedID(trimmedID, provider: provider)
         self.provider = provider
         self.label = Self.sanitizedLabel(label, provider: provider, isDefault: self.id == provider.rawValue)
         self.configDirectory = Self.normalizedOptional(configDirectory)
@@ -114,6 +140,18 @@ public struct ProviderAccount: Codable, Sendable, Equatable, Identifiable, Hasha
 
     public static func makeID(for provider: TrackedProvider) -> String {
         "\(provider.rawValue)-\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    private static func sanitizedID(_ raw: String, provider: TrackedProvider) -> String {
+        guard !raw.isEmpty, raw.utf8.count <= 64 else { return makeID(for: provider) }
+        let valid = raw.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || scalar.value == 0x2D
+                || scalar.value == 0x5F
+        }
+        return valid ? raw : makeID(for: provider)
     }
 
     public static func defaultAccount(for provider: TrackedProvider) -> ProviderAccount {
@@ -172,7 +210,11 @@ public struct ProviderAccount: Codable, Sendable, Equatable, Identifiable, Hasha
 
     private static func normalizedOptional(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedScalars = raw.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && !(0x80...0x9F).contains(scalar.value)
+        }
+        let trimmed = String(String.UnicodeScalarView(cleanedScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return String(trimmed.prefix(512))
     }
@@ -209,12 +251,9 @@ public enum ProviderAccountStore {
         var seenIDs = Set<String>()
         var result: [ProviderAccount] = []
         for account in stored {
+            // A primary account and its extras share a provider, but never an ID.
+            if let owner = TrackedProvider(rawValue: account.id), owner != account.provider { continue }
             guard seenIDs.insert(account.id).inserted else { continue }
-            if let existingDefaultIndex = result.firstIndex(where: { $0.provider == account.provider && $0.isDefault }) {
-                // A non-default account collided with the canonical default ID; skip it.
-                if account.isDefault { result[existingDefaultIndex] = account }
-                continue
-            }
             result.append(account)
         }
         for provider in TrackedProvider.allCases where !result.contains(where: { $0.provider == provider && $0.isDefault }) {
@@ -322,7 +361,7 @@ public enum PaceColorTheme: String, CaseIterable, Codable, Sendable, Identifiabl
 
 public enum PaceScheduleMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case calendar7 = "7 Calendar Days"
-    case workdays5 = "5 Workdays (Mon–Fri)"
+    case workdays5 = "5 Workdays (Mon-Fri)"
 
     public var id: String { rawValue }
 
@@ -330,6 +369,16 @@ public enum PaceScheduleMode: String, CaseIterable, Codable, Sendable, Identifia
         switch self {
         case .calendar7: return "7 days"
         case .workdays5: return "5 workdays"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "5 Workdays (Mon-Fri)", "5 Workdays (Mon–Fri)":
+            self = .workdays5
+        default:
+            self = .calendar7
         }
     }
 }
@@ -343,6 +392,17 @@ public enum WindowLabelStyle: String, CaseIterable, Codable, Sendable, Identifia
     case hidden = "Hidden"
 
     public var id: String { rawValue }
+
+    public var displayLabel: String {
+        switch self {
+        case .iconAndDuration: return "Icon + 5h/7d"
+        case .iconsOnly: return "Icons Only"
+        case .microDuration: return "5H / 7D"
+        case .whisper: return "Lowercase (session)"
+        case .standard: return "Standard (Session)"
+        case .hidden: return "Hidden"
+        }
+    }
 }
 
 public struct QuotaWarningThresholds: Codable, Sendable, Equatable {
@@ -382,93 +442,42 @@ public struct ProviderWarningOverride: Codable, Sendable, Equatable {
     }
 }
 
-public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
+public struct WidgetDisplaySettings: Codable, Sendable, Equatable, DefaultsStorable {
     // Text & Labels visibility
-    public var showHeaderTitle: Bool
-    public var showHeaderSubtitle: Bool
-    public var showColumnHeaders: Bool
-    public var showWindowDurations: Bool
-    public var showProviderNames: Bool
-    public var showPercentageText: Bool
-    public var showResetTime: Bool
-    public var showPaceLabels: Bool
-    public var showForecastText: Bool
+    public var showHeaderTitle: Bool = false
+    public var showHeaderSubtitle: Bool = false
+    public var showColumnHeaders: Bool = false
+    public var showWindowDurations: Bool = false
+    public var showProviderNames: Bool = false
+    public var showPercentageText: Bool = true
+    public var showResetTime: Bool = true
+    public var showPaceLabels: Bool = false
+    public var showForecastText: Bool = false
 
     // Visual elements visibility
-    public var showProviderIcons: Bool
-    public var showPaceTick: Bool
-    public var showDeficitHatch: Bool
-    public var showWorkdayTicks: Bool
-    public var showWarningMarkers: Bool
-    public var useSculptedIconNotch: Bool
+    public var showProviderIcons: Bool = true
+    public var showPaceTick: Bool = true
+    public var showDeficitHatch: Bool = false
+    public var showWorkdayTicks: Bool = false
+    public var showWarningMarkers: Bool = false
+    public var useSculptedIconNotch: Bool = false
 
     // Format, Schedule & Palette
-    public var showUsedPercent: Bool
-    public var resetTimeStyle: ResetTimeStyle
-    public var use24HourClock: Bool
-    public var colorTheme: PaceColorTheme
-    public var paceSchedule: PaceScheduleMode
-    public var windowLabelStyle: WindowLabelStyle
+    public var showUsedPercent: Bool = false
+    public var resetTimeStyle: ResetTimeStyle = .both
+    public var use24HourClock: Bool = true
+    public var colorTheme: PaceColorTheme = .surgical
+    public var paceSchedule: PaceScheduleMode = .calendar7
+    public var windowLabelStyle: WindowLabelStyle = .microDuration
 
     // Provider Visibility, Accent Colors & Thresholds
-    public var disabledProviders: [String]
-    public var customAccentHex: [String: String]
-    public var warningThresholds: QuotaWarningThresholds
-    public var providerWarningOverrides: [String: ProviderWarningOverride]
+    public var disabledProviders: [String] = []
+    public var customAccentHex: [String: String] = [:]
+    public var warningThresholds: QuotaWarningThresholds = QuotaWarningThresholds()
+    public var providerWarningOverrides: [String: ProviderWarningOverride] = [:]
 
-    public init(
-        showHeaderTitle: Bool = false,
-        showHeaderSubtitle: Bool = false,
-        showColumnHeaders: Bool = false,
-        showWindowDurations: Bool = false,
-        showProviderNames: Bool = false,
-        showPercentageText: Bool = true,
-        showResetTime: Bool = true,
-        showPaceLabels: Bool = false,
-        showForecastText: Bool = false,
-        showProviderIcons: Bool = true,
-        showPaceTick: Bool = true,
-        showDeficitHatch: Bool = false,
-        showWorkdayTicks: Bool = false,
-        showWarningMarkers: Bool = false,
-        useSculptedIconNotch: Bool = false,
-        showUsedPercent: Bool = false,
-        resetTimeStyle: ResetTimeStyle = .both,
-        use24HourClock: Bool = true,
-        colorTheme: PaceColorTheme = .surgical,
-        paceSchedule: PaceScheduleMode = .calendar7,
-        windowLabelStyle: WindowLabelStyle = .microDuration,
-        disabledProviders: [String] = [],
-        customAccentHex: [String: String] = [:],
-        warningThresholds: QuotaWarningThresholds = QuotaWarningThresholds(),
-        providerWarningOverrides: [String: ProviderWarningOverride] = [:]
-    ) {
-        self.showHeaderTitle = showHeaderTitle
-        self.showHeaderSubtitle = showHeaderSubtitle
-        self.showColumnHeaders = showColumnHeaders
-        self.showWindowDurations = showWindowDurations
-        self.showProviderNames = showProviderNames
-        self.showPercentageText = showPercentageText
-        self.showResetTime = showResetTime
-        self.showPaceLabels = showPaceLabels
-        self.showForecastText = showForecastText
-        self.showProviderIcons = showProviderIcons
-        self.showPaceTick = showPaceTick
-        self.showDeficitHatch = showDeficitHatch
-        self.showWorkdayTicks = showWorkdayTicks
-        self.showWarningMarkers = showWarningMarkers
-        self.useSculptedIconNotch = useSculptedIconNotch
-        self.showUsedPercent = showUsedPercent
-        self.resetTimeStyle = resetTimeStyle
-        self.use24HourClock = use24HourClock
-        self.colorTheme = colorTheme
-        self.paceSchedule = paceSchedule
-        self.windowLabelStyle = windowLabelStyle
-        self.disabledProviders = disabledProviders
-        self.customAccentHex = customAccentHex
-        self.warningThresholds = warningThresholds
-        self.providerWarningOverrides = providerWarningOverrides
-    }
+    public init() {}
+    public static var defaultInstance: WidgetDisplaySettings { WidgetDisplaySettings() }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -530,60 +539,31 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         return warningThresholds
     }
 
-    // One-click curated presets (preserve user's provider enablement & custom colors)
+    // Display presets (preserve provider enablement and custom colors)
 
-    /// Default Raycast Matrix precision: pure ink numerals, surgical status bars, zero dead space.
+    /// Default Raycast preset: neutral numerals with status-colored bars.
     public static var raycastPreset: WidgetDisplaySettings {
         WidgetDisplaySettings()
     }
 
-    /// OpenAI Brand radical monochrome restraint: pure ink numerals, pure ink pill tracks, calm editorial rhythm.
+    /// Monochrome preset: neutral numerals and bars with column headers.
     public static var openAIMonoPreset: WidgetDisplaySettings {
-        WidgetDisplaySettings(
-            showHeaderTitle: false,
-            showHeaderSubtitle: false,
-            showColumnHeaders: true,
-            showWindowDurations: false,
-            showProviderNames: false,
-            showPercentageText: true,
-            showResetTime: true,
-            showPaceLabels: false,
-            showForecastText: false,
-            showProviderIcons: true,
-            showPaceTick: true,
-            showDeficitHatch: false,
-            showWorkdayTicks: false,
-            showWarningMarkers: false,
-            useSculptedIconNotch: false,
-            colorTheme: .monochrome,
-            windowLabelStyle: .microDuration
-        )
+        var s = WidgetDisplaySettings()
+        s.showColumnHeaders = true
+        s.colorTheme = .monochrome
+        return s
     }
 
-    /// Minimal preset with provider names & subtle 5h/7d headers.
+    /// Minimal preset with provider names and 5h/7d headers.
     public static var minimalPreset: WidgetDisplaySettings {
-        WidgetDisplaySettings(
-            showHeaderTitle: true,
-            showHeaderSubtitle: false,
-            showColumnHeaders: true,
-            showWindowDurations: false,
-            showProviderNames: true,
-            showPercentageText: true,
-            showResetTime: true,
-            showPaceLabels: false,
-            showForecastText: false,
-            showProviderIcons: true,
-            showPaceTick: true,
-            showDeficitHatch: false,
-            showWorkdayTicks: false,
-            showWarningMarkers: false,
-            useSculptedIconNotch: false,
-            colorTheme: .surgical,
-            windowLabelStyle: .microDuration
-        )
+        var s = WidgetDisplaySettings()
+        s.showHeaderTitle = true
+        s.showColumnHeaders = true
+        s.showProviderNames = true
+        return s
     }
 
-    /// Sculpted top-left corner icon indent (zero wasted top strip) with subtle icon + 5h/7d window labels.
+    /// Alias for the default Raycast preset.
     public static var iconOnlyPreset: WidgetDisplaySettings {
         raycastPreset
     }
@@ -593,25 +573,19 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     }
 
     public static var detailedPreset: WidgetDisplaySettings {
-        WidgetDisplaySettings(
-            showHeaderTitle: true,
-            showHeaderSubtitle: true,
-            showColumnHeaders: true,
-            showWindowDurations: true,
-            showProviderNames: true,
-            showPercentageText: true,
-            showResetTime: true,
-            showPaceLabels: true,
-            showForecastText: true,
-            showProviderIcons: true,
-            showPaceTick: true,
-            showDeficitHatch: true,
-            showWorkdayTicks: true,
-            showWarningMarkers: true,
-            useSculptedIconNotch: false,
-            colorTheme: .surgical,
-            windowLabelStyle: .standard
-        )
+        var s = WidgetDisplaySettings()
+        s.showHeaderTitle = true
+        s.showHeaderSubtitle = true
+        s.showColumnHeaders = true
+        s.showWindowDurations = true
+        s.showProviderNames = true
+        s.showPaceLabels = true
+        s.showForecastText = true
+        s.showDeficitHatch = true
+        s.showWorkdayTicks = true
+        s.showWarningMarkers = true
+        s.windowLabelStyle = .standard
+        return s
     }
 
     public func applyingPreset(_ preset: WidgetDisplaySettings) -> WidgetDisplaySettings {
@@ -633,7 +607,7 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
            let decoded = try? JSONDecoder().decode(WidgetDisplaySettings.self, from: data) {
             return decoded
         }
-        // Migrate provider enablement, custom colors, clock & pace schedule from v1 while adopting the new Raycast default aesthetic.
+        // Migrate provider enablement, custom colors, clock, and pace schedule from v1 while adopting the Raycast default preset.
         if let legacyData = UserDefaults.standard.data(forKey: legacyDefaultsKey),
            let legacy = try? JSONDecoder().decode(WidgetDisplaySettings.self, from: legacyData) {
             var migrated = WidgetDisplaySettings.raycastPreset
@@ -649,11 +623,6 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         return WidgetDisplaySettings()
     }
 
-    public func saveToDefaults() {
-        if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
-    }
 }
 
 // MARK: - Cached Thread-Safe Date Formatters (Zero Per-Render Allocation)
@@ -797,6 +766,30 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         self.windowMinutes = windowMinutes
     }
 
+    /// Builds window metrics with even-burn time-left derived from the reset date.
+    public static func make(
+        label: String,
+        shortWindow: String,
+        windowMinutes: Int,
+        leftPercent: Double,
+        resetsAt: Date?,
+        now: Date
+    ) -> QuotaWindowMetrics {
+        let left = leftPercent.isFinite ? max(0, min(100, leftPercent)) : 0
+        let totalSeconds = Double(max(1, windowMinutes)) * 60.0
+        let timeLeft = resetsAt.map { reset in
+            max(0, min(100, (max(0, reset.timeIntervalSince(now)) / totalSeconds) * 100.0))
+        } ?? left
+        return QuotaWindowMetrics(
+            label: label,
+            shortWindow: shortWindow,
+            leftPercent: left,
+            timeLeftPercent: timeLeft,
+            resetsAt: resetsAt,
+            windowMinutes: windowMinutes
+        )
+    }
+
     /// Re-projects `timeLeftPercent` for a future timeline entry date without re-reading disk.
     public func projected(at date: Date) -> QuotaWindowMetrics {
         guard let resetsAt else { return self }
@@ -914,7 +907,7 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
 
     public func paceBadgeShort(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> String {
         let d = paceDelta(at: now, schedule: schedule)
-        if d < -5 { return "−\(abs(d))% hot" }
+        if d < -5 { return "−\(abs(d))% over" }
         if d > 5 { return "Under pace" }
         return "On pace"
     }
@@ -932,7 +925,7 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         return "0%"
     }
 
-    /// CodexBar-inspired depletion & headroom forecast computed purely from local burn rate.
+    /// Depletion and headroom forecast computed from local burn rate.
     public func forecastSummary(from now: Date, schedule: PaceScheduleMode = .calendar7, compact: Bool = false) -> String {
         let targetLeft = effectiveTimeLeftPercent(at: now, schedule: schedule)
         let d = Int((leftPercent - targetLeft).rounded())
@@ -978,7 +971,7 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
 
     private static func formatDuration(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite,
-              let totalMinutes = Int(exactly: (max(60, seconds) / 60).rounded(.down)) else { return "—" }
+              let totalMinutes = Int(exactly: (max(60, seconds) / 60).rounded(.down)) else { return "--" }
         let days = totalMinutes / 1440
         let hours = (totalMinutes % 1440) / 60
         let mins = totalMinutes % 60
@@ -988,15 +981,15 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     }
 
     public func countdownString(from now: Date) -> String {
-        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "—" }
+        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "--" }
         let seconds = resetsAt.timeIntervalSince(now)
-        guard seconds.isFinite else { return "—" }
+        guard seconds.isFinite else { return "--" }
         if seconds <= 30 { return "Resetting" }
         return Self.formatDuration(seconds)
     }
 
     public func resetClockString(from now: Date, use24Hour: Bool = true) -> String {
-        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "—" }
+        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "--" }
         let delta = resetsAt.timeIntervalSince(now)
         if Calendar.current.isDate(resetsAt, inSameDayAs: now) || delta < 20 * 3600 {
             return CachedFormatters.shared.formatTimeOnly(resetsAt, use24Hour: use24Hour)
@@ -1008,7 +1001,7 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     }
 
     public func resetShortDayOrTime(from now: Date, use24Hour: Bool = true) -> String {
-        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "—" }
+        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "--" }
         let delta = resetsAt.timeIntervalSince(now)
         if Calendar.current.isDate(resetsAt, inSameDayAs: now) || delta < 20 * 3600 {
             return CachedFormatters.shared.formatTimeOnly(resetsAt, use24Hour: use24Hour)

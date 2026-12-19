@@ -12,6 +12,8 @@ public enum ProviderDataSource: String, Codable, Sendable {
     case claudeOAuthAPI = "Claude OAuth API"
     case claudeLocalCache = "Claude local cache"
     case copilotAPI = "GitHub Copilot API"
+    case openRouterAPI = "OpenRouter API"
+    case manualEntry = "In-app usage"
     case localDropIn = "Local JSON hook"
     case cached = "Recent snapshot"
     case unavailable = "Unavailable"
@@ -94,6 +96,159 @@ public struct FetchPreferences: Sendable {
     }
 }
 
+// MARK: - Provider Connections (Keychain Credentials & In-App Usage)
+
+/// In-app connection mode for each provider, used by both fetching and Settings UI.
+public enum ProviderConnectionStyle: Sendable, Equatable {
+    /// One-click browser sign-in (OpenRouter OAuth PKCE), with an API-key fallback.
+    case openRouterSignIn
+    /// Existing first-party CLI / local login with setup instructions.
+    case firstPartyCLI
+    /// No personal usage API yet: edit session/weekly values with native controls.
+    case inAppUsage
+}
+
+public extension TrackedProvider {
+    var connectionStyle: ProviderConnectionStyle {
+        switch self {
+        case .openrouter: return .openRouterSignIn
+        case .gemini, .cursor, .windsurf: return .inAppUsage
+        case .codex, .claude, .antigravity, .copilot: return .firstPartyCLI
+        }
+    }
+
+    var usesInAppConnection: Bool {
+        connectionStyle != .firstPartyCLI
+    }
+
+    var inAppConnectTitle: String {
+        switch connectionStyle {
+        case .openRouterSignIn: return "Connect \(displayName)"
+        case .inAppUsage: return "Set usage"
+        case .firstPartyCLI: return "Check again"
+        }
+    }
+}
+
+/// Tokens live only in the macOS Keychain, keyed by provider + opaque account ID.
+/// No credential is ever written to UserDefaults, snapshots, or provider JSON files.
+public enum ProviderCredentialStore {
+    private static let service = "com.christian.agentpace.provider-credentials"
+
+    private static func key(for account: ProviderAccount) -> String {
+        "\(account.provider.rawValue):\(account.id)"
+    }
+
+    private static func baseQuery(for account: ProviderAccount) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key(for: account),
+        ]
+    }
+
+    public static func token(for account: ProviderAccount) -> String? {
+        var query = baseQuery(for: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let token = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            return nil
+        }
+        return token
+    }
+
+    public static func hasToken(for account: ProviderAccount) -> Bool {
+        token(for: account) != nil
+    }
+
+    @discardableResult
+    public static func saveToken(_ token: String, for account: ProviderAccount) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return false }
+        let query = baseQuery(for: account)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        guard updateStatus == errSecItemNotFound else { return false }
+        var addQuery = query
+        addQuery.merge(attributes) { _, new in new }
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    public static func deleteToken(for account: ProviderAccount) {
+        SecItemDelete(baseQuery(for: account) as CFDictionary)
+    }
+}
+
+/// In-app usage values for providers without a personal usage API, stored in UserDefaults.
+public struct InAppUsageEntry: Codable, Sendable, Equatable {
+    public var sessionLeft: Double
+    public var sessionResetsAt: Date
+    public var weeklyLeft: Double
+    public var weeklyResetsAt: Date
+    public var updatedAt: Date
+
+    public init(
+        sessionLeft: Double,
+        sessionResetsAt: Date,
+        weeklyLeft: Double,
+        weeklyResetsAt: Date,
+        updatedAt: Date = Date()
+    ) {
+        self.sessionLeft = max(0, min(100, sessionLeft))
+        self.weeklyLeft = max(0, min(100, weeklyLeft))
+        self.sessionResetsAt = sessionResetsAt
+        self.weeklyResetsAt = weeklyResetsAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum InAppUsageStore {
+    public static let defaultsKey = "agentpace.inAppUsage.v1"
+    private static let lock = NSLock()
+
+    public static func loadAll() -> [String: InAppUsageEntry] {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([String: InAppUsageEntry].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    public static func entry(for accountID: String) -> InAppUsageEntry? {
+        loadAll()[accountID]
+    }
+
+    public static func save(_ entry: InAppUsageEntry, for accountID: String) {
+        lock.lock(); defer { lock.unlock() }
+        var all = (UserDefaults.standard.data(forKey: defaultsKey)
+            .flatMap { try? JSONDecoder().decode([String: InAppUsageEntry].self, from: $0) }) ?? [:]
+        all[accountID] = entry
+        if let data = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+
+    public static func clear(for accountID: String) {
+        lock.lock(); defer { lock.unlock() }
+        var all = (UserDefaults.standard.data(forKey: defaultsKey)
+            .flatMap { try? JSONDecoder().decode([String: InAppUsageEntry].self, from: $0) }) ?? [:]
+        all.removeValue(forKey: accountID)
+        if let data = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+}
+
 // MARK: - Hardened Binary Resolution & Subprocess Execution (No Shell, Ownership Checked)
 
 enum SecureSubprocess {
@@ -129,7 +284,8 @@ enum SecureSubprocess {
                 guard lstat(cursor.path, &dirSt) == 0,
                       (dirSt.st_mode & S_IFMT) == S_IFDIR,
                       (dirSt.st_mode & S_IWOTH) == 0,
-                      (dirSt.st_uid == 0 || dirSt.st_uid == myUID) else {
+                      (dirSt.st_uid == 0 || dirSt.st_uid == myUID),
+                      !(dirSt.st_uid == 0 && (dirSt.st_mode & S_IWGRP) != 0) else {
                     ancestorsSafe = false
                     break
                 }
@@ -205,6 +361,7 @@ enum SecureSubprocess {
         var buffer = Data()
         var signaled = false
         var terminateRequested = false
+        var outputOverflowed = false
         let doneSem = DispatchSemaphore(value: 0)
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
@@ -229,6 +386,7 @@ enum SecureSubprocess {
                 }
                 let overflowed = buffer.count >= maxOutputBytes
                 if overflowed {
+                    outputOverflowed = true
                     signaled = true
                     terminateRequested = true
                     shouldTerminate = true
@@ -285,8 +443,37 @@ enum SecureSubprocess {
 
         lock.lock()
         let finalData = buffer
+        let overflowed = outputOverflowed
         lock.unlock()
-        return finalData.isEmpty ? nil : finalData
+        guard !overflowed, !finalData.isEmpty else { return nil }
+        return finalData
+    }
+
+    /// Runs a blocking subprocess off Swift's cooperative concurrency pool so a
+    /// multi-second CLI wait can never starve other providers or the main actor.
+    static func runAsync(
+        binary: URL,
+        arguments: [String],
+        stdinData: Data? = nil,
+        timeoutSeconds: TimeInterval = 6.0,
+        maxOutputBytes: Int = 262_144,
+        environmentOverrides: [String: String] = [:],
+        stopWhenLineMatches: (@Sendable (String) -> Bool)? = nil
+    ) async -> Data? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = run(
+                    binary: binary,
+                    arguments: arguments,
+                    stdinData: stdinData,
+                    timeoutSeconds: timeoutSeconds,
+                    maxOutputBytes: maxOutputBytes,
+                    environmentOverrides: environmentOverrides,
+                    stopWhenLineMatches: stopWhenLineMatches
+                )
+                continuation.resume(returning: data)
+            }
+        }
     }
 }
 
@@ -295,8 +482,8 @@ enum SecureSubprocess {
 public enum StandaloneQuotaFetcher {
     private static let logger = Logger(subsystem: "com.christian.agentpace", category: "QuotaFetcher")
 
-    /// Fetches all supported providers concurrently using official first-party CLIs, local JSON drop-in hooks
-    /// (`~/.config/agentpace/providers/<id>.json`), and direct TLS 1.3 OAuth — 100% standalone.
+    /// Fetches enabled providers concurrently using official CLIs, OAuth APIs,
+    /// in-app usage entries, and legacy drop-in files.
     /// Reuse a provider's last fetched quota when it is recent enough that re-running the
     /// (often multi-second) CLI/network fetch would return effectively the same numbers.
     private static let freshReuseWindow: TimeInterval = 60
@@ -354,33 +541,9 @@ public enum StandaloneQuotaFetcher {
         }()
 
         if !supportsDedicatedConfig {
-            let start = CFAbsoluteTimeGetCurrent()
-            if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
-                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                return ProviderFetchResult(
-                    provider: account.provider,
-                    accountID: account.id,
-                    accountLabel: account.isDefault ? nil : account.displayName,
-                    quota: drop,
-                    source: .localDropIn,
-                    elapsedMs: ms,
-                    note: nil
-                )
-            }
-            if account.isDefault {
-                // Let the regular provider fetcher produce its normal setup guidance.
-                return await fetchNative(account: account, preferences: preferences, now: now)
-            }
-            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            return ProviderFetchResult(
-                provider: account.provider,
-                accountID: account.id,
-                accountLabel: account.displayName,
-                quota: nil,
-                source: .unavailable,
-                elapsedMs: ms,
-                note: "Add a JSON hook at \(account.dropInPath)"
-            )
+            // OpenRouter tokens and in-app usage are stored per account, so every
+            // account can resolve its own native data (plus the silent legacy hook fallback).
+            return await fetchNative(account: account, preferences: preferences, now: now)
         }
 
         let native = await fetchNative(account: account, preferences: preferences, now: now)
@@ -422,9 +585,15 @@ public enum StandaloneQuotaFetcher {
             result = await fetchAntigravity(account: account, preferences: preferences, now: now)
         case .copilot:
             result = await fetchCopilot(account: account, preferences: preferences, now: now)
-        case .gemini, .cursor, .windsurf, .openrouter:
+        case .openrouter:
+            result = await fetchOpenRouter(account: account, preferences: preferences, now: now)
+        case .gemini, .cursor, .windsurf:
             let start = CFAbsoluteTimeGetCurrent()
-            if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+            if let manual = fetchInAppUsage(account: account, now: now) {
+                result = manual
+            } else if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+                // Silent backwards-compatibility for existing drop-in files. New users
+                // never need to create or edit JSON.
                 result = ProviderFetchResult(
                     provider: account.provider,
                     accountID: account.id,
@@ -462,7 +631,8 @@ public enum StandaloneQuotaFetcher {
         preferences: FetchPreferences = .loadFromDefaults(),
         now: Date = Date(),
         forceRefresh: Bool = false,
-        accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults()
+        accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults(),
+        onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
         let previous = SnapshotStore.loadSnapshot(now: now)
         let recentlyAttempted: Bool = {
@@ -471,7 +641,11 @@ public enum StandaloneQuotaFetcher {
             return age >= 0 && age < freshReuseWindow
         }()
 
-        let accountList = accounts
+        // Disabled providers should never pay for CLI startup or network round
+        // trips. Previously every configured account was fetched regardless of
+        // the user's provider visibility settings.
+        let displaySettings = WidgetDisplaySettings.loadFromDefaults()
+        let accountList = accounts.filter { displaySettings.isProviderEnabled($0.provider) }
 
         let rawResults: [ProviderFetchResult] = await withTaskGroup(of: ProviderFetchResult.self) { group in
             for account in accountList {
@@ -491,11 +665,12 @@ public enum StandaloneQuotaFetcher {
             collected.reserveCapacity(accountList.count)
             for await result in group {
                 collected.append(result)
+                onPartial?(result)
             }
             return collected
         }
 
-        var results = rawResults.map { result in
+        let results = rawResults.map { result in
             guard let quota = result.quota, !quota.hasValidTiming(at: now) else { return result }
             logger.warning("Skipping invalid quota timing for \(result.provider.rawValue, privacy: .public).")
             return ProviderFetchResult(
@@ -528,11 +703,14 @@ public enum StandaloneQuotaFetcher {
             }
         }
 
+        // When every account came from the reuse window, keep the original
+        // generation timestamp so the persisted snapshot is byte-identical and
+        // skips an unnecessary atomic rewrite + widget timeline reload.
         let snapshot = PaceSnapshot(
-            generatedAt: now,
+            generatedAt: recentlyAttempted ? (previous?.generatedAt ?? now) : now,
             providers: map,
             isLiveData: !map.isEmpty,
-            settings: WidgetDisplaySettings.loadFromDefaults()
+            settings: displaySettings
         )
         return (snapshot, results)
     }
@@ -596,7 +774,7 @@ public enum StandaloneQuotaFetcher {
             token = cached
         } else {
             guard let gh = SecureSubprocess.resolveTrustedBinary("gh"),
-                  let tokenData = SecureSubprocess.run(binary: gh, arguments: ["auth", "token"], timeoutSeconds: 3.0, environmentOverrides: envOverrides),
+                  let tokenData = await SecureSubprocess.runAsync(binary: gh, arguments: ["auth", "token"], timeoutSeconds: 3.0, environmentOverrides: envOverrides),
                   let resolved = String(data: tokenData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !resolved.isEmpty else {
                 return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
@@ -637,6 +815,352 @@ public enum StandaloneQuotaFetcher {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: q, source: .copilotAPI, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
         return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+    }
+
+    // MARK: 4b. In-App Usage (Gemini, Cursor, Windsurf)
+
+    private static func fetchInAppUsage(account: ProviderAccount, now: Date) -> ProviderFetchResult? {
+        guard let entry = InAppUsageStore.entry(for: account.id) else { return nil }
+
+        func window(label: String, short: String, mins: Int, left: Double, resetsAt: Date) -> QuotaWindowMetrics {
+            QuotaWindowMetrics.make(
+                label: label,
+                shortWindow: short,
+                windowMinutes: mins,
+                leftPercent: left,
+                resetsAt: resetsAt,
+                now: now
+            )
+        }
+
+        let session = window(label: "Session", short: "5h", mins: 300, left: entry.sessionLeft, resetsAt: entry.sessionResetsAt)
+        let weekly = window(label: "Weekly", short: "7d", mins: 10080, left: entry.weeklyLeft, resetsAt: entry.weeklyResetsAt)
+        guard QuotaWindowMetrics.hasValidTiming(
+            windowMinutes: 300,
+            resetEpoch: session.resetsAt?.timeIntervalSince1970,
+            at: now
+        ), QuotaWindowMetrics.hasValidTiming(
+            windowMinutes: 10080,
+            resetEpoch: weekly.resetsAt?.timeIntervalSince1970,
+            at: now
+        ) else {
+            return nil
+        }
+
+        let quota = ProviderQuota(
+            provider: account.provider,
+            accountID: account.id,
+            accountLabel: account.isDefault ? nil : account.displayName,
+            session: session,
+            weekly: weekly,
+            updatedAt: entry.updatedAt
+        )
+        return ProviderFetchResult(
+            provider: account.provider,
+            accountID: account.id,
+            accountLabel: account.isDefault ? nil : account.displayName,
+            quota: quota,
+            source: .manualEntry,
+            elapsedMs: 0,
+            note: nil
+        )
+    }
+
+    // MARK: 4c. OpenRouter (Keychain API Key -> Live Key & Credits API)
+
+    private struct OpenRouterKeyResponse: Decodable {
+        let data: OpenRouterKeyData?
+    }
+
+    private struct OpenRouterKeyData: Decodable {
+        let label: String?
+        let limit: Double?
+        let limitReset: String?
+        let limitRemaining: Double?
+        let usage: Double?
+        let usageDaily: Double?
+        let usageWeekly: Double?
+        let usageMonthly: Double?
+        let effectiveBudget: OpenRouterBudget?
+        let budgets: [OpenRouterBudget]?
+        let freeModelDailyRequests: OpenRouterFreeDaily?
+
+        enum CodingKeys: String, CodingKey {
+            case label, limit, usage, budgets
+            case limitReset = "limit_reset"
+            case limitRemaining = "limit_remaining"
+            case usageDaily = "usage_daily"
+            case usageWeekly = "usage_weekly"
+            case usageMonthly = "usage_monthly"
+            case effectiveBudget = "effective_budget"
+            case freeModelDailyRequests = "free_model_daily_requests"
+        }
+    }
+
+    private struct OpenRouterBudget: Decodable {
+        let scope: String?
+        let limitUSD: Double?
+        let spendUSD: Double?
+        let remainingUSD: Double?
+        let resetInterval: String?
+        let resetsAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case scope
+            case limitUSD = "limit_usd"
+            case spendUSD = "spend_usd"
+            case remainingUSD = "remaining_usd"
+            case resetInterval = "reset_interval"
+            case resetsAt = "resets_at"
+        }
+    }
+
+    private struct OpenRouterFreeDaily: Decodable {
+        let used: Int?
+        let limit: Int?
+        let remaining: Int?
+    }
+
+    private struct OpenRouterCreditsResponse: Decodable {
+        let data: OpenRouterCredits?
+    }
+
+    private struct OpenRouterCredits: Decodable {
+        let totalCredits: Double?
+        let totalUsage: Double?
+        let grantCredits: Double?
+        let grantUsage: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case totalCredits = "total_credits"
+            case totalUsage = "total_usage"
+            case grantCredits = "grant_credits"
+            case grantUsage = "grant_usage"
+        }
+    }
+
+    private static func fetchOpenRouter(
+        account: ProviderAccount,
+        preferences: FetchPreferences,
+        now: Date
+    ) async -> ProviderFetchResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        let accountLabel = account.isDefault ? nil : account.displayName
+        func failure(_ note: String?, source: ProviderDataSource = .unavailable) -> ProviderFetchResult {
+            ProviderFetchResult(
+                provider: .openrouter,
+                accountID: account.id,
+                accountLabel: accountLabel,
+                quota: nil,
+                source: source,
+                elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+                note: note
+            )
+        }
+
+        guard preferences.credentialUseAllowed else {
+            return failure("Credential-free mode is enabled")
+        }
+        guard let token = ProviderCredentialStore.token(for: account) else {
+            // Existing drop-in hooks keep working silently; new users connect in-app.
+            if let drop = loadDropInQuota(for: .openrouter, account: account, now: now) {
+                return ProviderFetchResult(
+                    provider: .openrouter,
+                    accountID: account.id,
+                    accountLabel: accountLabel,
+                    quota: drop,
+                    source: .localDropIn,
+                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+                    note: nil
+                )
+            }
+            return failure(nil)
+        }
+
+        guard let keyURL = URL(string: "https://openrouter.ai/api/v1/key"),
+              let creditsURL = URL(string: "https://openrouter.ai/api/v1/credits") else {
+            return failure("OpenRouter endpoint unavailable")
+        }
+
+        async let keyRequest = try? SecureHTTP.get(
+            url: keyURL,
+            headers: ["User-Agent": "AgentPace/1.0"],
+            bearerToken: token,
+            timeout: 8,
+            maxBytes: 131_072
+        )
+        async let creditsRequest = try? SecureHTTP.get(
+            url: creditsURL,
+            headers: ["User-Agent": "AgentPace/1.0"],
+            bearerToken: token,
+            timeout: 8,
+            maxBytes: 65_536
+        )
+        let (keyResponse, creditsResponse) = await (keyRequest, creditsRequest)
+
+        guard let keyResponse else {
+            return failure("Could not reach OpenRouter. Check your connection and try again.")
+        }
+        guard keyResponse.statusCode == 200 else {
+            if keyResponse.statusCode == 401 || keyResponse.statusCode == 403 {
+                return failure("OpenRouter rejected this key. Reconnect OpenRouter to refresh it.")
+            }
+            return failure("OpenRouter returned HTTP \(keyResponse.statusCode). Try again shortly.")
+        }
+        guard let keyData = (try? JSONDecoder().decode(OpenRouterKeyResponse.self, from: keyResponse.data))?.data else {
+            return failure("OpenRouter returned an unexpected response.")
+        }
+
+        let creditsData: OpenRouterCredits? = {
+            guard let creditsResponse, creditsResponse.statusCode == 200 else { return nil }
+            return (try? JSONDecoder().decode(OpenRouterCreditsResponse.self, from: creditsResponse.data))?.data
+        }()
+
+        func timeLeft(resetsAt: Date?, minutes: Int, left: Double) -> Double {
+            guard let resetsAt else { return left }
+            let total = Double(max(1, minutes)) * 60.0
+            return max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0))
+        }
+
+        // Session window: free-model daily request allowance, resetting at UTC midnight.
+        let midnight = nextOpenRouterReset(after: now, interval: "daily")
+        let free = keyData.freeModelDailyRequests
+        let freeLimit = max(0, free?.limit ?? 0)
+        let freeRemaining = max(0, min(freeLimit, free?.remaining ?? freeLimit))
+        let freeLeft = freeLimit > 0 ? (Double(freeRemaining) / Double(freeLimit)) * 100.0 : 100.0
+        let session = QuotaWindowMetrics(
+            label: "Today",
+            shortWindow: "24h",
+            leftPercent: freeLeft,
+            timeLeftPercent: timeLeft(resetsAt: midnight, minutes: 1440, left: freeLeft),
+            resetsAt: midnight,
+            windowMinutes: 1440
+        )
+
+        // Weekly-style window: enforced budget first, then account credits, then a key cap.
+        let budget = keyData.effectiveBudget ?? keyData.budgets?.first
+        let weekly: QuotaWindowMetrics
+        if let budget, let limit = budget.limitUSD, limit > 0 {
+            let remaining = max(0, min(limit, budget.remainingUSD ?? (limit - (budget.spendUSD ?? 0))))
+            let left = (remaining / limit) * 100.0
+            let interval = budget.resetInterval
+            let minutes: Int
+            let short: String
+            switch interval {
+            case "daily": minutes = 1440; short = "24h"
+            case "weekly": minutes = 10080; short = "7d"
+            case "monthly": minutes = 43200; short = "30d"
+            default: minutes = 43200; short = "all"
+            }
+            let resetsAt = budget.resetsAt.flatMap(parseISO8601Date)
+                ?? (interval != nil ? nextOpenRouterReset(after: now, interval: interval!) : nil)
+            let label = budget.scope == "key_limit" ? "Key limit" : "Budget"
+            weekly = QuotaWindowMetrics(
+                label: label,
+                shortWindow: short,
+                leftPercent: left,
+                timeLeftPercent: timeLeft(resetsAt: resetsAt, minutes: minutes, left: left),
+                resetsAt: resetsAt,
+                windowMinutes: minutes
+            )
+        } else if let credits = creditsData, let total = credits.totalCredits, total > 0 {
+            let used = credits.totalUsage ?? 0
+            let remaining = max(0, min(total, total - used))
+            let left = (remaining / total) * 100.0
+            weekly = QuotaWindowMetrics(
+                label: "Credits",
+                shortWindow: String(format: "$%.2f", remaining),
+                leftPercent: left,
+                timeLeftPercent: left,
+                resetsAt: nil,
+                windowMinutes: 43200
+            )
+        } else if let limit = keyData.limit, limit > 0, let remainingRaw = keyData.limitRemaining {
+            let remaining = max(0, min(limit, remainingRaw))
+            let left = (remaining / limit) * 100.0
+            let interval = keyData.limitReset
+            let minutes: Int
+            let short: String
+            switch interval {
+            case "daily": minutes = 1440; short = "24h"
+            case "weekly": minutes = 10080; short = "7d"
+            case "monthly": minutes = 43200; short = "30d"
+            default: minutes = 43200; short = "all"
+            }
+            let resetsAt = interval != nil ? nextOpenRouterReset(after: now, interval: interval!) : nil
+            weekly = QuotaWindowMetrics(
+                label: "Key limit",
+                shortWindow: short,
+                leftPercent: left,
+                timeLeftPercent: timeLeft(resetsAt: resetsAt, minutes: minutes, left: left),
+                resetsAt: resetsAt,
+                windowMinutes: minutes
+            )
+        } else {
+            // Connected key with no spend cap: still show live daily usage without inventing a limit.
+            let spent = keyData.usageWeekly ?? keyData.usage ?? 0
+            weekly = QuotaWindowMetrics(
+                label: "No cap",
+                shortWindow: String(format: "$%.2f", spent),
+                leftPercent: 100,
+                timeLeftPercent: 100,
+                resetsAt: nil,
+                windowMinutes: 43200
+            )
+        }
+
+        let quota = ProviderQuota(
+            provider: .openrouter,
+            accountID: account.id,
+            accountLabel: accountLabel,
+            session: session,
+            weekly: weekly,
+            updatedAt: now
+        )
+        let note: String? = (budget == nil && creditsData == nil && keyData.limit == nil)
+            ? "No spend cap on this key. Set a key limit in OpenRouter to track a percentage."
+            : nil
+        return ProviderFetchResult(
+            provider: .openrouter,
+            accountID: account.id,
+            accountLabel: accountLabel,
+            quota: quota,
+            source: .openRouterAPI,
+            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+            note: note
+        )
+    }
+
+    private static func nextOpenRouterReset(after now: Date, interval: String) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        switch interval {
+        case "daily":
+            let start = calendar.startOfDay(for: now)
+            return calendar.date(byAdding: .day, value: 1, to: start)
+        case "weekly":
+            // OpenRouter weeks start Monday at 00:00 UTC.
+            var components = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: now)
+            components.weekday = 2
+            components.hour = 0
+            components.minute = 0
+            components.second = 0
+            if let monday = calendar.date(from: components), monday > now {
+                return monday
+            }
+            guard let nextWeek = calendar.date(byAdding: .weekOfYear, value: 1, to: now) else { return nil }
+            var nextComponents = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: nextWeek)
+            nextComponents.weekday = 2
+            nextComponents.hour = 0
+            nextComponents.minute = 0
+            nextComponents.second = 0
+            return calendar.date(from: nextComponents)
+        case "monthly":
+            let start = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
+            return calendar.date(byAdding: .month, value: 1, to: start)
+        default:
+            return nil
+        }
     }
 
     // MARK: 5. Universal Local Drop-In JSON Hooks (`~/.config/agentpace/providers/<provider>.json`)
@@ -768,6 +1292,27 @@ public enum StandaloneQuotaFetcher {
             let codexHome = account.expandedConfigDirectoryURL
             let envOverrides: [String: String] = codexHome.map { ["CODEX_HOME": $0.path] } ?? [:]
 
+            // Fast path: an actively written local rollout log (today/yesterday
+            // folders only) already contains the latest rate limits. Reading its
+            // tail takes a few milliseconds versus 0.6–6s to boot app-server.
+            if let fresh = parseLatestCodexSessionLog(
+                now: now,
+                account: account,
+                maxAgeSeconds: 120,
+                recentDaysOnly: true
+            ), fresh.hasValidTiming(at: now) {
+                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+                return ProviderFetchResult(
+                    provider: .codex,
+                    accountID: accountID,
+                    accountLabel: accountLabel,
+                    quota: fresh,
+                    source: .codexSessionLog,
+                    elapsedMs: ms,
+                    note: "From active local session"
+                )
+            }
+
             // Primary: Official `codex app-server` JSON-RPC over stdio with the CLI's signed-in session.
             if preferences.credentialUseAllowed, let binary = SecureSubprocess.resolveTrustedBinary("codex") {
                 let rpcInput =
@@ -775,7 +1320,7 @@ public enum StandaloneQuotaFetcher {
                     #"{"jsonrpc":"2.0","method":"initialized","params":{}}"# + "\n" +
                     #"{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}"# + "\n"
 
-                if let data = SecureSubprocess.run(
+                if let data = await SecureSubprocess.runAsync(
                     binary: binary,
                     arguments: ["app-server"],
                     stdinData: Data(rpcInput.utf8),
@@ -871,21 +1416,13 @@ public enum StandaloneQuotaFetcher {
             logger.warning("Skipping invalid Codex quota timing.")
             return nil
         }
-        let resetsAt = resetsEpoch.map { Date(timeIntervalSince1970: $0) }
-        let timeLeftPct: Double
-        if let resetsAt {
-            let total = Double(windowMins) * 60.0
-            timeLeftPct = max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0))
-        } else {
-            timeLeftPct = left
-        }
-        return QuotaWindowMetrics(
+        return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
+            windowMinutes: windowMins,
             leftPercent: left,
-            timeLeftPercent: timeLeftPct,
-            resetsAt: resetsAt,
-            windowMinutes: windowMins
+            resetsAt: resetsEpoch.map { Date(timeIntervalSince1970: $0) },
+            now: now
         )
     }
 
@@ -905,40 +1442,72 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
-    private static func parseLatestCodexSessionLog(now: Date, account: ProviderAccount) -> ProviderQuota? {
+    private static func parseLatestCodexSessionLog(
+        now: Date,
+        account: ProviderAccount,
+        maxAgeSeconds: TimeInterval? = nil,
+        recentDaysOnly: Bool = false
+    ) -> ProviderQuota? {
         let codexRoot = account.expandedConfigDirectoryURL
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
         let sessionsRoot = codexRoot.appendingPathComponent("sessions", isDirectory: true)
-        guard let enumerator = FileManager.default.enumerator(
-            at: sessionsRoot,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
+
+        let roots: [URL]
+        if recentDaysOnly {
+            // Codex stores rollouts under sessions/YYYY/MM/DD. Checking just the
+            // last two day folders avoids traversing a long-lived session history.
+            var candidates: [URL] = []
+            let calendar = Calendar.current
+            for dayOffset in 0...1 {
+                let day = calendar.date(byAdding: .day, value: -dayOffset, to: now) ?? now
+                let components = calendar.dateComponents([.year, .month, .day], from: day)
+                guard let year = components.year, let month = components.month, let dayOfMonth = components.day else { continue }
+                candidates.append(
+                    sessionsRoot
+                        .appendingPathComponent(String(year), isDirectory: true)
+                        .appendingPathComponent(String(format: "%02d", month), isDirectory: true)
+                        .appendingPathComponent(String(format: "%02d", dayOfMonth), isDirectory: true)
+                )
+            }
+            roots = candidates
+        } else {
+            roots = [sessionsRoot]
         }
 
         var newestURL: URL?
         var newestDate: Date = .distantPast
-        for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension == "jsonl" else { continue }
-            var st = stat()
-            guard lstat(fileURL.path, &st) == 0,
-                  (st.st_mode & S_IFMT) == S_IFREG,
-                  (st.st_uid == 0 || st.st_uid == getuid()),
-                  (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else { continue }
-            let mod = Date(
-                timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
-                    + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
-            )
-            guard mod > newestDate else { continue }
-            newestDate = mod
-            newestURL = fileURL
+        let fm = FileManager.default
+        for root in roots {
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for case let fileURL as URL in enumerator {
+                guard fileURL.pathExtension == "jsonl" else { continue }
+                var st = stat()
+                guard lstat(fileURL.path, &st) == 0,
+                      (st.st_mode & S_IFMT) == S_IFREG,
+                      (st.st_uid == 0 || st.st_uid == getuid()),
+                      (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else { continue }
+                let mod = Date(
+                    timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
+                        + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
+                )
+                guard mod > newestDate else { continue }
+                newestDate = mod
+                newestURL = fileURL
+            }
         }
 
         guard let newestURL,
               let file = SecureFile.read(at: newestURL, maxBytes: 262_144, tail: true),
               let text = String(data: file.data, encoding: .utf8) else {
             return nil
+        }
+        if let maxAgeSeconds {
+            let age = now.timeIntervalSince(newestDate)
+            guard age >= 0, age <= maxAgeSeconds else { return nil }
         }
 
         for line in text.split(separator: "\n").reversed() {
@@ -1028,7 +1597,7 @@ public enum StandaloneQuotaFetcher {
                 )
             }
 
-            if let data = SecureSubprocess.run(
+            if let data = await SecureSubprocess.runAsync(
                 binary: binary,
                 arguments: ["usage", "--json"],
                 timeoutSeconds: 8.0
@@ -1084,21 +1653,13 @@ public enum StandaloneQuotaFetcher {
         now: Date
     ) -> QuotaWindowMetrics {
         let left = max(0, min(100, (bucket?.remaining_fraction ?? 1.0) * 100.0))
-        let resetsAt = bucket?.reset_time.flatMap(parseISO8601Date)
-        let timeLeftPct: Double
-        if let resetsAt {
-            let total = Double(defaultMins) * 60.0
-            timeLeftPct = max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0))
-        } else {
-            timeLeftPct = left
-        }
-        return QuotaWindowMetrics(
+        return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
+            windowMinutes: defaultMins,
             leftPercent: left,
-            timeLeftPercent: timeLeftPct,
-            resetsAt: resetsAt,
-            windowMinutes: defaultMins
+            resetsAt: bucket?.reset_time.flatMap(parseISO8601Date),
+            now: now
         )
     }
 
@@ -1175,7 +1736,7 @@ public enum StandaloneQuotaFetcher {
             quota: nil,
             source: .unavailable,
             elapsedMs: ms,
-            note: preferences.effectiveClaudeOAuth ? "Click Authorize Claude Keychain in Studio" : "No fresh Claude usage cache found"
+            note: preferences.effectiveClaudeOAuth ? "Click Authorize Claude Keychain in Settings" : "No fresh Claude usage cache found"
         )
     }
 
@@ -1284,21 +1845,13 @@ public enum StandaloneQuotaFetcher {
         func build(label: String, shortWindow: String, mins: Int, bucket: ClaudeOAuthUsageResponse.Bucket?) -> QuotaWindowMetrics {
             let used = bucket?.utilization ?? 0
             let left = max(0, min(100, 100.0 - used))
-            let resetsAt = bucket?.resets_at.flatMap(parseISO8601Date)
-            let timeLeftPct: Double
-            if let resetsAt {
-                let total = Double(mins) * 60.0
-                timeLeftPct = max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0))
-            } else {
-                timeLeftPct = left
-            }
-            return QuotaWindowMetrics(
+            return QuotaWindowMetrics.make(
                 label: label,
                 shortWindow: shortWindow,
+                windowMinutes: mins,
                 leftPercent: left,
-                timeLeftPercent: timeLeftPct,
-                resetsAt: resetsAt,
-                windowMinutes: mins
+                resetsAt: bucket?.resets_at.flatMap(parseISO8601Date),
+                now: now
             )
         }
 

@@ -22,7 +22,7 @@ public enum SnapshotPaths {
     public static var hasSharedContainer: Bool { iosSharedContainerURL != nil }
     #endif
 
-    /// Minimal, zero-PII AgentPace snapshot inside the active platform's shared/widget storage.
+    /// Sanitized AgentPace snapshot in shared/widget storage.
     public static var widgetInternalSnapshotURL: URL {
         #if os(iOS)
         if let groupDir = iosSharedContainerURL {
@@ -153,7 +153,8 @@ enum SecureFile {
         if lstat(dir.path, &st) == 0 {
             guard (st.st_mode & S_IFMT) == S_IFDIR,
                   (st.st_mode & S_IWOTH) == 0,
-                  (st.st_uid == 0 || st.st_uid == getuid()) else {
+                  (st.st_uid == 0 || st.st_uid == getuid()),
+                  st.st_uid == getuid() || (st.st_mode & S_IWGRP) == 0 else {
                 throw NSError(domain: "AgentPace.Security", code: 4, userInfo: [
                     NSLocalizedDescriptionKey: "Refusing to write into an untrusted directory."
                 ])
@@ -191,7 +192,9 @@ enum SecureFile {
         to dst: URL,
         permissions: Int = 0o600,
         replaceExisting: Bool = true,
-        replaceSymlink: Bool = false
+        replaceSymlink: Bool = false,
+        protectUntilFirstUserAuthentication: Bool = false,
+        excludeFromBackup: Bool = false
     ) throws {
         let dir = dst.deletingLastPathComponent()
         try ensureSecureDirectory(dir)
@@ -231,6 +234,20 @@ enum SecureFile {
         }
         do {
             _ = fchmod(fd, mode_t(permissions))
+            #if os(iOS)
+            if protectUntilFirstUserAuthentication {
+                try FileManager.default.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: tmp.path
+                )
+            }
+            #endif
+            if excludeFromBackup {
+                var tmpURL = tmp
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try tmpURL.setResourceValues(values)
+            }
             var offset = 0
             try data.withUnsafeBytes { raw in
                 guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
@@ -274,15 +291,19 @@ public enum SecureHTTPError: Error, LocalizedError, Sendable {
     case invalidURL
     case invalidHost
     case embeddedCredentials
+    case invalidRequest
+    case redirectBlocked
     case unexpectedHost
     case responseTooLarge
     case missingResponse
 
     public var errorDescription: String? {
         switch self {
-        case .invalidURL: return "Only HTTPS snapshot URLs are allowed."
+        case .invalidURL: return "Only HTTPS URLs are allowed."
         case .invalidHost: return "Invalid HTTPS host."
         case .embeddedCredentials: return "URLs with embedded credentials are not allowed."
+        case .invalidRequest: return "The HTTP request contains unsafe headers or parameters."
+        case .redirectBlocked: return "HTTP redirects are not allowed."
         case .unexpectedHost: return "Response did not come from the requested HTTPS host."
         case .responseTooLarge: return "Response exceeds the safety limit."
         case .missingResponse: return "Missing HTTP response."
@@ -324,6 +345,7 @@ enum SecureHTTP {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
+            recordFailure(SecureHTTPError.redirectBlocked)
             completionHandler(nil)
         }
 
@@ -406,10 +428,44 @@ enum SecureHTTP {
         timeout: TimeInterval = 8,
         maxBytes: Int
     ) async throws -> Response {
+        try await request(
+            url: url,
+            method: "GET",
+            headers: headers,
+            body: nil,
+            bearerToken: bearerToken,
+            timeout: timeout,
+            maxBytes: maxBytes
+        )
+    }
+
+    static func request(
+        url: URL,
+        method: String = "GET",
+        headers: [String: String] = [:],
+        body: Data? = nil,
+        bearerToken: String? = nil,
+        timeout: TimeInterval = 8,
+        maxBytes: Int
+    ) async throws -> Response {
         guard url.scheme?.lowercased() == "https" else { throw SecureHTTPError.invalidURL }
         guard let host = url.host?.lowercased(), !host.isEmpty else { throw SecureHTTPError.invalidHost }
         guard url.user == nil, url.password == nil else { throw SecureHTTPError.embeddedCredentials }
-        guard maxBytes > 0 else { throw SecureHTTPError.responseTooLarge }
+        guard maxBytes > 0, timeout > 0, timeout.isFinite else { throw SecureHTTPError.responseTooLarge }
+
+        let upperMethod = method.uppercased()
+        guard upperMethod == "GET" || upperMethod == "POST" else { throw SecureHTTPError.invalidRequest }
+        guard body == nil || upperMethod == "POST" else { throw SecureHTTPError.invalidRequest }
+
+        for (key, value) in headers {
+            guard isValidHeaderName(key), isValidHeaderValue(value) else {
+                throw SecureHTTPError.invalidRequest
+            }
+        }
+        let trimmedBearer = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let token = trimmedBearer, !token.isEmpty, !isValidHeaderValue(token) {
+            throw SecureHTTPError.invalidRequest
+        }
 
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -428,13 +484,14 @@ enum SecureHTTP {
         defer { session.invalidateAndCancel() }
 
         var req = URLRequest(url: url)
-        req.httpMethod = "GET"
+        req.httpMethod = upperMethod
+        req.httpBody = body
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         for (key, value) in headers {
             req.setValue(value, forHTTPHeaderField: key)
         }
-        if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+        if let token = trimmedBearer, !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
@@ -448,9 +505,29 @@ enum SecureHTTP {
             task.cancel()
         }
     }
+
+    private static func isValidHeaderName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 128 else { return false }
+        return name.utf8.allSatisfy { byte in
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+                || byte == 0x21 || byte == 0x23 || byte == 0x24 || byte == 0x25
+                || byte == 0x26 || byte == 0x27 || byte == 0x2A || byte == 0x2B
+                || byte == 0x2D || byte == 0x2E || byte == 0x5E || byte == 0x5F
+                || byte == 0x60 || byte == 0x7C || byte == 0x7E
+        }
+    }
+
+    private static func isValidHeaderValue(_ value: String) -> Bool {
+        guard value.utf8.count <= 8_192 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            scalar.value == 0x09 || (scalar.value >= 0x20 && scalar.value <= 0x7E)
+        }
+    }
 }
 
-// MARK: - Minimal Zero-PII Persisted Schema (Only Percentages, Window Minutes, Reset Timestamps)
+// MARK: - Persisted Snapshot Schema (Percentages, Window Minutes, Reset Timestamps)
 
 public struct NormalizedSnapshotDTO: Codable, Sendable {
     public let schemaVersion: Int
@@ -497,6 +574,46 @@ extension NormalizedSnapshotDTO {
 
 public enum SnapshotStore {
     fileprivate static let logger = Logger(subsystem: "com.christian.agentpace", category: "SnapshotStore")
+
+    private struct CachedSnapshot {
+        let device: UInt64
+        let inode: UInt64
+        let size: Int64
+        let mtimeSec: Int64
+        let mtimeNsec: Int64
+        let decoded: PaceSnapshot
+    }
+
+    private static let snapshotCacheLock = NSLock()
+    private static var snapshotCache: [String: CachedSnapshot] = [:]
+
+    private static func fileSignature(at url: URL) -> CachedSnapshot? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0,
+              st.st_size <= SnapshotPaths.maxSnapshotBytes else {
+            return nil
+        }
+        let uid = getuid()
+        let trustedOwner = st.st_uid == 0 || st.st_uid == uid
+        let notWritableByOthers = (st.st_mode & (S_IWGRP | S_IWOTH)) == 0
+        guard trustedOwner, notWritableByOthers else { return nil }
+        return CachedSnapshot(
+            device: UInt64(st.st_dev),
+            inode: UInt64(st.st_ino),
+            size: st.st_size,
+            mtimeSec: Int64(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int64(st.st_mtimespec.tv_nsec),
+            decoded: .unavailable
+        )
+    }
+
+    private static func invalidateCachedSnapshot(at url: URL) {
+        snapshotCacheLock.lock()
+        snapshotCache.removeValue(forKey: url.path)
+        snapshotCacheLock.unlock()
+    }
 
     #if os(iOS)
     private static let legacyIOSMigration: Void = {
@@ -639,8 +756,7 @@ public enum SnapshotStore {
         }
     }
 
-    /// Reads the sanitized zero-PII snapshot (bounded size, symlink-checked).
-    /// Works 100% standalone on both macOS and iOS.
+    /// Reads the sanitized snapshot (bounded size, symlink-checked).
     public static func loadSnapshot(now: Date = Date()) -> PaceSnapshot? {
         #if os(iOS)
         _ = legacyIOSMigration
@@ -658,8 +774,35 @@ public enum SnapshotStore {
         #endif
 
         for url in normalizedCandidates {
+            if let sig = fileSignature(at: url) {
+                snapshotCacheLock.lock()
+                let cached = snapshotCache[url.path]
+                snapshotCacheLock.unlock()
+                if let cached,
+                   cached.device == sig.device,
+                   cached.inode == sig.inode,
+                   cached.size == sig.size,
+                   cached.mtimeSec == sig.mtimeSec,
+                   cached.mtimeNsec == sig.mtimeNsec {
+                    return cached.decoded.projected(at: now)
+                }
+            }
             if let data = readBoundedRegularFile(at: url),
                let parsed = decodeNormalized(data: data, now: now) {
+                if let sig = fileSignature(at: url) {
+                    let entry = CachedSnapshot(
+                        device: sig.device,
+                        inode: sig.inode,
+                        size: sig.size,
+                        mtimeSec: sig.mtimeSec,
+                        mtimeNsec: sig.mtimeNsec,
+                        decoded: parsed
+                    )
+                    snapshotCacheLock.lock()
+                    if snapshotCache.count > 8 { snapshotCache.removeAll(keepingCapacity: true) }
+                    snapshotCache[url.path] = entry
+                    snapshotCacheLock.unlock()
+                }
                 return parsed
             }
         }
@@ -677,6 +820,16 @@ public enum SnapshotStore {
         let dst = SnapshotPaths.widgetInternalSnapshotURL
         #endif
         return try writeNormalizedSnapshot(data, to: dst, forceWrite: forceWrite)
+    }
+
+    public static func removeSnapshot() {
+        #if os(macOS)
+        try? FileManager.default.removeItem(at: SnapshotPaths.hostNormalizedSnapshotURL)
+        invalidateCachedSnapshot(at: SnapshotPaths.hostNormalizedSnapshotURL)
+        #else
+        try? FileManager.default.removeItem(at: SnapshotPaths.widgetInternalSnapshotURL)
+        invalidateCachedSnapshot(at: SnapshotPaths.widgetInternalSnapshotURL)
+        #endif
     }
 
     private struct FreshnessProbe: Decodable {
@@ -720,6 +873,7 @@ public enum SnapshotStore {
             replaceExisting: replaceExisting,
             replaceSymlink: false
         )
+        invalidateCachedSnapshot(at: dst)
         return true
     }
 
@@ -877,7 +1031,7 @@ public enum SnapshotStore {
 }
 
 #if os(macOS)
-// MARK: - Zero-CPU Kernel Directory Watcher (macOS)
+// MARK: - Directory Watcher (macOS)
 
 public final class SnapshotDirectoryWatcher {
     private var source: DispatchSourceFileSystemObject?

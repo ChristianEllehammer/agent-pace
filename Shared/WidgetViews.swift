@@ -7,7 +7,7 @@ private typealias PlatformImage = UIImage
 #endif
 import SwiftUI
 
-// MARK: - Zero-I/O In-Memory Provider Icon Cache (macOS + iOS)
+// MARK: - Provider Icon Cache (macOS + iOS)
 
 public final class ProviderIconCache: @unchecked Sendable {
     public static let shared = ProviderIconCache()
@@ -72,12 +72,12 @@ public struct PacePalette {
     }
 
     public var tileBackground: Color {
-        // Raycast / Linear stepped neutral surface elevation
+        // Neutral tile fill
         isDark ? Color.white.opacity(0.052) : Color.black.opacity(0.034)
     }
 
     public var tileBorder: Color {
-        // Alpha hairline border blends cleanly into any background
+        // Hairline tile border
         isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
     }
 
@@ -121,7 +121,7 @@ public struct PacePalette {
         }
     }
 
-    /// Surgical Raycast status accents: emerald #34D399, sky #60A5FA, coral #F25F5C (dark) and OKLCH-calibrated light equivalents.
+    /// Raycast status accents: emerald #34D399, sky #60A5FA, coral #F25F5C (dark) and light equivalents.
     public var hotColor: Color {
         theme == .semantic ? classicHotColor : surgicalHotColor
     }
@@ -475,7 +475,7 @@ private func usesInlineIconOnlyHeader(_ settings: WidgetDisplaySettings) -> Bool
     settings.showProviderIcons && !(settings.showHeaderTitle && settings.showProviderNames) && !settings.showHeaderSubtitle
 }
 
-// MARK: - Sculpted Top-Left Corner Indent Shape & Concentric Provider Badge
+// MARK: - Top-Left Corner Notch Shape & Provider Badge
 
 public struct TopLeftNotchShape: InsettableShape {
     public var cornerRadius: CGFloat = WidgetLayout.innerRadius
@@ -553,7 +553,7 @@ public struct CornerProviderBadge: View {
     }
 }
 
-// MARK: - Subtle Window Label View (Icon + 5h/7d, Pure Icons, 5H/7D, Whisper, Standard, Hidden)
+// MARK: - Window Label View (Icon + 5h/7d, Icons Only, 5H/7D, Lowercase, Standard, Hidden)
 
 public struct WindowLabelView: View {
     let metrics: QuotaWindowMetrics
@@ -642,7 +642,7 @@ public struct PaceTickBarsWidgetView: View {
         let inlineIcon = usesInlineIconOnlyHeader(settings)
 
         if inlineIcon && settings.useSculptedIconNotch {
-            // Sculpted unified split card with concave top-left icon indent + crisp horizontal divider
+            // Unified split card with top-left icon cutout and horizontal divider
             ZStack(alignment: .topLeading) {
                 TopLeftNotchShape()
                     .fill(p.tileBackground)
@@ -786,7 +786,7 @@ public struct PaceTickBarsWidgetView: View {
     }
 }
 
-// MARK: - Design 02: Monochrome Split (OpenAI Brand / Raycast Editorial · Medium · Single Provider)
+// MARK: - Design 02: Monochrome Split (Medium · Single Provider)
 
 public struct DualSplitTilesWidgetView: View {
     let quota: ProviderQuota
@@ -815,7 +815,7 @@ public struct DualSplitTilesWidgetView: View {
             }
             .padding(WidgetLayout.outerPadding)
         } else {
-            // OpenAI Brand / Raycast Editorial Split: clean open surface, zero boxy double-cards, pure ink numerals
+            // Open two-column split layout without nested cards
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 6) {
                     if settings.showProviderIcons {
