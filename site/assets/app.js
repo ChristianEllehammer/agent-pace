@@ -1,248 +1,7 @@
 "use strict";
 
-const DATA = {
-  codex: {
-    name: "Codex", icon: "assets/icon-codex.png",
-    s: { left: 99, time: 93, rst: "18:42", inT: "4h 39m" },
-    w: { left: 15, time: 61, rst: "Tue 21:19", inT: "4d 7h" }
-  },
-  claude: {
-    name: "Claude", icon: "assets/icon-claude.png",
-    s: { left: 99, time: 89, rst: "18:30", inT: "4h 26m" },
-    w: { left: 1, time: 40, rst: "Mon 09:00", inT: "2d 19h" }
-  },
-  antigravity: {
-    name: "Antigravity", icon: "assets/icon-antigravity.png",
-    s: { left: 92, time: 90, rst: "18:33", inT: "4h 29m" },
-    w: { left: 86, time: 83, rst: "Thu 10:06", inT: "5d 20h" }
-  },
-  copilot: {
-    name: "Copilot", icon: "assets/icon-copilot.png",
-    s: { left: 84, time: 60, rst: "Jan 1", inT: "18d" },
-    w: { left: 62, time: 60, rst: "Jan 1", inT: "18d" }
-  },
-  cursor: {
-    name: "Cursor", icon: "assets/icon-cursor.png",
-    s: { left: 91, time: 82, rst: "18:30", inT: "4h 6m" },
-    w: { left: 54, time: 64, rst: "Jan 6", inT: "19d" }
-  },
-  gemini: {
-    name: "Gemini", icon: "assets/icon-gemini.png",
-    s: { left: 88, time: 72, rst: "07:45", inT: "17h 15m" },
-    w: { left: 79, time: 74, rst: "Wed 18:00", inT: "5d 4h" }
-  },
-  windsurf: {
-    name: "Windsurf", icon: "assets/icon-windsurf.png",
-    s: { left: 95, time: 88, rst: "18:24", inT: "4h 24m" },
-    w: { left: 71, time: 65, rst: "Jan 7", inT: "19d" }
-  },
-  openrouter: {
-    name: "OpenRouter", icon: "assets/icon-openrouter.png",
-    s: { left: 100, time: 70, rst: "07:45", inT: "16h 45m" },
-    w: { left: 68, time: 60, rst: "Jan 6", inT: "18d" }
-  }
-};
-
-const HERO_PROVIDERS = ["codex", "claude", "antigravity"];
-
-function paceInfo(left, time) {
-  const d = Math.round(left - time);
-  if (d < -5) return { st: "hot", long: `${Math.abs(d)}% over pace`, short: `−${Math.abs(d)}% hot`, delta: d };
-  if (d > 5) return { st: "good", long: `${d}% under pace`, short: "Under pace", delta: d };
-  return { st: "pace", long: "On pace", short: "On pace", delta: d };
-}
-
-function barHtml(left, time, st, h = 4, mono = false) {
-  const fillCol = mono ? "var(--w-ink)" : (st === "good" ? "var(--w-good)" : st === "hot" ? "var(--w-hot)" : "var(--w-pace)");
-  const tickCol = mono ? "var(--w-muted)" : "var(--w-tick)";
-  return `<div class="bar" style="height:${h}px"><div class="bar-fill" style="width:${Math.max(left, 2)}%;background:${fillCol}"></div><div style="position:absolute;top:-2.5px;bottom:-2.5px;left:${time}%;width:1.6px;border-radius:1px;background:${tickCol};opacity:0.88"></div></div>`;
-}
-
-function ringHtml(left, time, st, mono = false) {
-  const r = 24, c = 2 * Math.PI * r, dash = (left / 100) * c;
-  const a = (-90 + (time / 100) * 360) * Math.PI / 180;
-  const tx = 31 + r * Math.cos(a), ty = 31 + r * Math.sin(a);
-  const col = mono ? "var(--w-ink)" : (st === "good" ? "var(--w-good)" : st === "hot" ? "var(--w-hot)" : "var(--w-pace)");
-  return `<div style="position:relative;width:62px;height:62px;flex-shrink:0">
-    <svg width="62" height="62" viewBox="0 0 62 62" aria-hidden="true">
-      <circle cx="31" cy="31" r="${r}" fill="none" stroke="var(--w-track)" stroke-width="5.5"/>
-      <circle cx="31" cy="31" r="${r}" fill="none" stroke="${col}" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 31 31)"/>
-      <circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="3" fill="var(--w-tick)" stroke="var(--w-bg)" stroke-width="1.4"/>
-    </svg>
-    <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1">
-      <span style="font-size:13.5px;font-weight:650;color:var(--w-ink)">${left}%</span>
-    </div>
-  </div>`;
-}
-
-let activeProv = "codex";
-let showPaceLabels = false;
-let monoMode = false;
-let use24h = true;
-
-function pulseStageSwap(fn) {
-  const el = document.getElementById("widgets");
-  if (!el) { fn(); return; }
-  el.classList.add("swapping");
-  setTimeout(() => { fn(); el.classList.remove("swapping"); }, 90);
-}
-
-function fmtClock(str) {
-  if (use24h) return str;
-  return str.replace(/(\d{1,2}):(\d{2})/, (_, h, m) => {
-    const hr = parseInt(h, 10);
-    const suf = hr >= 12 ? "pm" : "am";
-    const h12 = hr % 12 || 12;
-    return `${h12}:${m}${suf}`;
-  });
-}
-
-function renderStage() {
-  const p = DATA[activeProv];
-  const sp = paceInfo(p.s.left, p.s.time), wp = paceInfo(p.w.left, p.w.time);
-  const monoFont = `font-family:ui-monospace,"SF Mono",Menlo,monospace`;
-
-  // 09 · Raycast Matrix (All 3 Providers) — Flagship
-  const all = HERO_PROVIDERS.map(k => DATA[k]);
-  const w09 = `<div class="widget" style="justify-content:space-between;gap:6px">
-    ${all.map(item => {
-      const spi = paceInfo(item.s.left, item.s.time), wpi = paceInfo(item.w.left, item.w.time);
-      return `<div style="display:grid;grid-template-columns:18px 1fr 1fr;gap:10px;align-items:center;padding:6px 9px;border-radius:var(--radius-widget-inner);background:var(--w-sub);border:1px solid var(--w-sub-border);flex:1">
-        <img src="${item.icon}" style="width:15px;height:15px;object-fit:contain" alt="${item.name}" width="15" height="15"/>
-        <div style="display:flex;flex-direction:column;gap:4px">
-          <div class="wh"><strong style="font-size:12px;font-weight:600;color:var(--w-ink)">${item.s.left}%</strong><span style="${monoFont};font-size:9px;color:var(--w-muted)">${fmtClock(item.s.rst)}</span></div>
-          ${barHtml(item.s.left, item.s.time, spi.st, 3.2, monoMode)}
-        </div>
-        <div style="display:flex;flex-direction:column;gap:4px">
-          <div class="wh"><strong style="font-size:12px;font-weight:600;color:var(--w-ink)">${item.w.left}%</strong><span style="${monoFont};font-size:9px;color:var(--w-muted)">${fmtClock(item.w.rst)}</span></div>
-          ${barHtml(item.w.left, item.w.time, wpi.st, 3.2, monoMode)}
-        </div>
-      </div>`;
-    }).join("")}
-  </div>`;
-
-  // 02 · Monochrome Split (OpenAI Brand Editorial)
-  const w02 = `<div class="widget" style="padding:14px 16px;justify-content:space-between">
-    <div class="wh">
-      <img src="${p.icon}" style="width:15px;height:15px;object-fit:contain" alt="${p.name}" width="15" height="15"/>
-      <span style="font-size:10.5px;color:var(--w-muted);font-weight:500">${p.s.inT} · ${p.w.inT}</span>
-    </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:end">
-      ${[["5h", p.s, sp], ["7d", p.w, wp]].map(([tag, d, pi]) => `
-        <div style="display:flex;flex-direction:column;gap:7px">
-          <div style="display:flex;align-items:baseline;justify-content:space-between">
-            <span style="font-size:34px;font-weight:500;letter-spacing:-0.045em;line-height:0.95;color:var(--w-ink)">${d.left}<span style="font-size:14px;color:var(--w-faint)">%</span></span>
-            ${showPaceLabels ? `<span class="pill ${pi.st}">${pi.short}</span>` : `<span style="font-size:10px;color:var(--w-faint)">${tag}</span>`}
-          </div>
-          ${barHtml(d.left, d.time, pi.st, 5.5, monoMode)}
-          <span style="font-size:10px;color:var(--w-muted)">Resets ${fmtClock(d.rst)}</span>
-        </div>`).join("")}
-    </div>
-  </div>`;
-
-  // 01 · Pace-Tick Bars (Hairline Split)
-  const w01 = `<div class="widget" style="padding:13px 15px;justify-content:space-between">
-    <div style="display:flex;flex-direction:column;gap:5px">
-      <div class="wh">
-        <span style="display:inline-flex;align-items:baseline;gap:6px"><img src="${p.icon}" style="width:14px;height:14px;align-self:center" alt="" width="14" height="14"/><strong style="font-size:20px;font-weight:600;letter-spacing:-0.03em;color:var(--w-ink)">${p.s.left}%</strong><span style="font-size:10px;color:var(--w-faint)">5h</span></span>
-        ${showPaceLabels ? `<span class="pill ${sp.st}">${sp.short}</span>` : `<span style="${monoFont};font-size:10px;color:var(--w-muted)">${p.s.inT} · ${fmtClock(p.s.rst)}</span>`}
-      </div>
-      ${barHtml(p.s.left, p.s.time, sp.st, 4.5, monoMode)}
-    </div>
-    <div style="height:1px;background:var(--w-sub-border)"></div>
-    <div style="display:flex;flex-direction:column;gap:5px">
-      <div class="wh">
-        <span style="display:inline-flex;align-items:baseline;gap:6px"><strong style="font-size:20px;font-weight:600;letter-spacing:-0.03em;color:var(--w-ink)">${p.w.left}%</strong><span style="font-size:10px;color:var(--w-faint)">7d</span></span>
-        ${showPaceLabels ? `<span class="pill ${wp.st}">${wp.short}</span>` : `<span style="${monoFont};font-size:10px;color:var(--w-muted)">${p.w.inT} · ${fmtClock(p.w.rst)}</span>`}
-      </div>
-      ${barHtml(p.w.left, p.w.time, wp.st, 4.5, monoMode)}
-    </div>
-  </div>`;
-
-  // 03 · Native Twin Rings
-  const w03 = `<div class="widget" style="padding:12px 14px;justify-content:center">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center">
-      ${[["5h", p.s, sp, true], ["7d", p.w, wp, false]].map(([tag, d, pi, first]) => `
-        <div style="display:flex;align-items:center;gap:9px">
-          ${ringHtml(d.left, d.time, pi.st, monoMode)}
-          <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
-            <span style="display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:600;color:var(--w-faint)">${first ? `<img src="${p.icon}" style="width:14px;height:14px" alt="" width="14" height="14"/>` : ""}${tag}</span>
-            ${showPaceLabels ? `<span class="pill ${pi.st}" style="align-self:flex-start">${pi.short}</span>` : ""}
-            <span style="${monoFont};font-size:9.5px;color:var(--w-muted);line-height:1.3">${d.inT}<br/>${fmtClock(d.rst)}</span>
-          </div>
-        </div>`).join("")}
-    </div>
-  </div>`;
-
-  const heroWidgets = document.getElementById("hero-widgets");
-  if (heroWidgets) heroWidgets.innerHTML = w09 + w02 + w01 + w03;
-
-  const iphoneLock = document.getElementById("iphone-lock");
-  if (iphoneLock) {
-    iphoneLock.innerHTML = `
-      <div class="lock-rect">
-        <div class="wh" style="margin-bottom:4px"><strong>${p.name}</strong><span style="opacity:.8">${wp.short}</span></div>
-        <div style="display:flex;align-items:center;gap:4px;margin-bottom:3px"><span style="opacity:.7;width:16px">5H</span><div style="flex:1;height:4px;border-radius:9px;background:rgba(255,255,255,.22);position:relative"><div style="height:100%;width:${p.s.left}%;border-radius:9px;background:#fff"></div></div><strong>${p.s.left}%</strong></div>
-        <div style="display:flex;align-items:center;gap:4px"><span style="opacity:.7;width:16px">7D</span><div style="flex:1;height:4px;border-radius:9px;background:rgba(255,255,255,.22);position:relative"><div style="height:100%;width:${Math.max(p.w.left,3)}%;border-radius:9px;background:#fff"></div></div><strong>${p.w.left}%</strong></div>
-      </div>
-      <div class="lock-circ">
-        <svg width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
-          <circle cx="23" cy="23" r="18" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="4.2"/>
-          <circle cx="23" cy="23" r="18" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-dasharray="${((p.w.left/100)*2*Math.PI*18).toFixed(1)} ${(2*Math.PI*18).toFixed(1)}" transform="rotate(-90 23 23)"/>
-        </svg>
-        <div style="position:absolute;font-size:10px;font-weight:750;color:#fff">${p.w.left}%</div>
-      </div>
-    `;
-  }
-
-  const iphoneHome = document.getElementById("iphone-home");
-  if (iphoneHome) {
-    iphoneHome.innerHTML = `
-      <div class="widget mini">
-        <div class="wh" style="margin-bottom:6px"><span class="wb" style="font-size:11.5px"><img src="${p.icon}" style="width:13px;height:13px" alt="" width="13" height="13"/>${p.name}</span><span class="pill ${wp.st}">${wp.short}</span></div>
-        <div style="display:flex;flex-direction:column;gap:6px">
-          <div><div class="wh" style="font-size:10px;margin-bottom:2px"><span style="color:var(--w-muted)">Session</span><strong class="c-${sp.st}">${p.s.left}% · ${fmtClock(p.s.rst)}</strong></div>${barHtml(p.s.left, p.s.time, sp.st, 5)}</div>
-          <div><div class="wh" style="font-size:10px;margin-bottom:2px"><span style="color:var(--w-muted)">Weekly</span><strong class="c-${wp.st}">${p.w.left}% · ${fmtClock(p.w.rst)}</strong></div>${barHtml(p.w.left, p.w.time, wp.st, 5)}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  const iphoneTime = document.getElementById("iphone-time");
-  if (iphoneTime) iphoneTime.textContent = fmtClock("14:28");
-}
-
-function renderLab() {
-  const slLeft = document.getElementById("sl-left");
-  const slTime = document.getElementById("sl-time");
-  if (!slLeft || !slTime) return;
-  const left = +slLeft.value;
-  const time = +slTime.value;
-  document.getElementById("lbl-left").textContent = left + "%";
-  document.getElementById("lbl-time").textContent = time + "%";
-  const pi = paceInfo(left, time);
-  const daysLeft = Math.round((time / 100) * 7 * 10) / 10;
-  document.getElementById("lab-explain").innerHTML =
-    pi.st === "hot"
-      ? `<strong style="color:#f26c5d">Burning ${Math.abs(pi.delta)}% hot:</strong> ${left}% left with ${time}% of the week (~${daysLeft}d) remaining. The hatched zone shows your exact deficit.`
-      : pi.st === "good"
-      ? `<strong style="color:#34d399">${pi.delta}% under pace:</strong> Your quota bar extends past the vertical tick—you have plenty of headroom.`
-      : `<strong style="color:#60a5fa">Right on pace:</strong> Your remaining quota matches the time remaining in the window.`;
-
-  const preview = document.getElementById("lab-preview");
-  if (preview) {
-    preview.innerHTML = `
-      <div class="widget" style="height:auto;gap:12px">
-        <div class="wh"><span class="wb"><img src="assets/icon-codex.png" alt="" width="15" height="15"/>Codex</span><span class="pill ${pi.st}">${pi.long}</span></div>
-        <div style="display:flex;flex-direction:column;gap:5px">
-          <div class="wh"><span style="font-size:11.5px;color:var(--w-muted)">Weekly Remaining</span><strong class="c-${pi.st}" style="font-size:20px">${left}%</strong></div>
-          ${barHtml(left, time, pi.st, 8)}
-          <div class="wh" style="font-size:10.5px;color:var(--w-muted)"><span>Even-pace tick at ${time}%</span><span>~${daysLeft}d until reset</span></div>
-        </div>
-      </div>
-    `;
-  }
-}
+const $ = id => document.getElementById(id);
+const icon = name => `<svg aria-hidden="true"><use href="#${name}"/></svg>`;
 
 function bindSegmented(id, onSelect) {
   const group = document.getElementById(id);
@@ -252,37 +11,10 @@ function bindSegmented(id, onSelect) {
     if (!btn || !group.contains(btn)) return;
     group.querySelectorAll("button").forEach(b => {
       const active = b === btn;
-      b.classList.toggle("active", active);
       b.setAttribute("aria-pressed", active ? "true" : "false");
     });
     onSelect(btn);
   });
-}
-
-function initControls() {
-  bindSegmented("prov-seg", (btn) => {
-    activeProv = btn.dataset.p;
-    pulseStageSwap(renderStage);
-  });
-  bindSegmented("theme-seg", (btn) => {
-    pulseStageSwap(() => { document.body.dataset.wtheme = btn.dataset.t; });
-  });
-  bindSegmented("header-seg", (btn) => {
-    monoMode = btn.dataset.h === "mono";
-    pulseStageSwap(renderStage);
-  });
-  bindSegmented("labels-seg", (btn) => {
-    showPaceLabels = btn.dataset.l === "on";
-    pulseStageSwap(renderStage);
-  });
-  bindSegmented("clock-seg", (btn) => {
-    use24h = btn.dataset.c === "24";
-    renderStage();
-  });
-  const slLeft = document.getElementById("sl-left");
-  const slTime = document.getElementById("sl-time");
-  if (slLeft) slLeft.addEventListener("input", renderLab);
-  if (slTime) slTime.addEventListener("input", renderLab);
 }
 
 function initCopyButtons() {
@@ -311,14 +43,315 @@ function initCopyButtons() {
         document.body.removeChild(area);
       }
       const original = btn.textContent;
+      btn.disabled = true;
       btn.textContent = ok ? "Copied" : "Select & copy";
       if (status) status.textContent = ok ? "Copied to clipboard" : "Copy failed";
-      setTimeout(() => { btn.textContent = original; if (status) status.textContent = ""; }, 1800);
+      setTimeout(() => { btn.disabled = false; btn.textContent = original; if (status) status.textContent = ""; }, 1800);
     });
   });
 }
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+let preferred;
+try { preferred = localStorage.getItem("agentpace-theme"); } catch { /* Storage is optional. */ }
 
-initControls();
-initCopyButtons();
-renderStage();
+function setTheme(element, theme, button) {
+  element.dataset.theme = theme;
+  if (button) {
+    button.setAttribute("aria-pressed", theme === "dark");
+    button.innerHTML = icon(theme === "dark" ? "sun" : "moon");
+  }
+}
+
+function siteTheme() {
+  const theme = preferred || (systemTheme.matches ? "dark" : "light");
+  setTheme(document.documentElement, theme, $("site-theme"));
+  setTheme($("studio"), theme, $("studio-theme"));
+  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#151e24" : "#f7f8f8";
+}
+$("site-theme").onclick = () => {
+  preferred = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  try { localStorage.setItem("agentpace-theme", preferred); } catch { /* Private browsing. */ }
+  siteTheme();
+};
+$("studio-theme").onclick = () => {
+  setTheme($("studio"), $("studio").dataset.theme === "dark" ? "light" : "dark", $("studio-theme"));
+};
+systemTheme.addEventListener("change", () => { if (!preferred) siteTheme(); });
+
+function disclosure(toggle, content, mobile = false) {
+  function show(open) {
+    toggle.setAttribute("aria-expanded", open);
+    if (!mobile) content.hidden = !open;
+  }
+  const expanded = () => toggle.getAttribute("aria-expanded") === "true";
+  toggle.onclick = () => show(!expanded());
+  document.addEventListener("keydown", event => {
+    if (expanded() && event.key === "Escape") {
+      show(false);
+      toggle.focus();
+    }
+  });
+  const outside = event => {
+    if (!toggle.contains(event.target) && !content.contains(event.target)) show(false);
+  };
+  document.addEventListener("click", outside);
+  document.addEventListener("focusin", outside);
+  if (mobile) content.onclick = () => show(false);
+  else $("dismiss").onclick = () => { show(false); toggle.focus(); };
+}
+disclosure($("nav-toggle"), $("links"), true);
+disclosure($("readout"), $("popover"));
+
+// Sample clock: Wednesday 14:32. Each window is [quota left, minutes until reset].
+const sources = {
+  Codex: "App server", Claude: "Hook or OAuth", Antigravity: "agy CLI", Copilot: "GitHub API",
+  Gemini: "JSON hook", Cursor: "JSON hook", Windsurf: "JSON hook", OpenRouter: "JSON hook"
+};
+const accounts = [
+  ["Codex", "Personal", [76,186], [62,4980]],
+  ["Codex", "Work", [58,174], [47,4620]],
+  ["Claude", "Personal", [28,144], [32,5340]],
+  ["Antigravity", "Work", [64,189], [72,7065]],
+  ["Copilot", "Work", [86,216], [81,6570]],
+  ["Gemini", "Personal", [43,108], [51,4830]]
+];
+const previews = [...accounts, ["Cursor","Work",[91,246],[54,6450]],
+  ["Windsurf","Work",[95,264],[71,6550]], ["OpenRouter","Personal",[88,210],[68,6050]]];
+const primary = [accounts[0], accounts[2], accounts[3]];
+const providerIcons = Object.fromEntries([...$("prov-seg").querySelectorAll("button")]
+  .map(button => [button.dataset.p, button.querySelector("img").getAttribute("src")]));
+const logo = (name, size = 20) =>
+  `<img alt="" src="${providerIcons[name.toLowerCase()]}" width="${size}" height="${size}">`;
+const providers = [...new Set(accounts.map(a => a[0]))];
+const period = ["Session", "Weekly"];
+const lengths = [300, 10080];
+
+function duration(minutes) {
+  const n = Math.round(minutes), hours = Math.floor(n / 60);
+  if (hours >= 24) return `${Math.floor(hours/24)}d ${hours%24}h`;
+  return hours ? `${hours}h ${String(n%60).padStart(2,"0")}m` : `${n}m`;
+}
+
+function clock(minutes, use24h = true) {
+  const t = 872 + minutes, h = Math.floor(t/60)%24, m = String(t%60).padStart(2,"0");
+  const day = t < 1440 ? "" : ["Wed","Thu","Fri","Sat","Sun","Mon","Tue"][Math.floor(t/1440)%7]+" ";
+  return day + (use24h ? `${String(h).padStart(2,"0")}:${m}` : `${h%12 || 12}:${m}${h >= 12 ? "pm" : "am"}`);
+}
+
+function paceInfo(left, time) {
+  const delta = Math.round(left - time);
+  const status = delta > 5 ? "good" : delta < -5 ? "hot" : "pace";
+  const label = {good:"Under pace", pace:"On pace", hot:"Over pace"}[status];
+  return {left, time, delta, status, label};
+}
+
+function reading(account, windowIndex) {
+  const [left, minutes] = account[windowIndex+2];
+  return {...paceInfo(left, minutes / lengths[windowIndex] * 100), minutes, windowIndex};
+}
+
+const badge = m => `<span class="badge ${m.status}"><i class="pulse"></i>${m.label}</span>`;
+function meter(m, days = false) {
+  const gap = m.status === "hot" ? `<i class="hatch" style="left:${m.left}%;width:${m.time-m.left}%"></i>` : "";
+  return `<span class="meter ${m.status}" role="img" aria-label="${m.left}% left, even pace at ${Math.round(m.time)}%, ${m.label}">
+    <i class="fill" style="width:${m.left}%"></i>${gap}${days ? '<i class="days"></i>' : ""}
+    <i class="tick" style="left:${m.time}%"></i></span>`;
+}
+function spark(account, w) {
+  const patterns = [[0,0,2,2,6,6,7,10,10,10,14,14,15,17,17],
+    [0,2,3,6,9,9,12,16,16,16,17,21,21,24,24],
+    [0,1,2,2,3,4,10,10,13,20,20,22,29,30,31],
+    [0,4,4,4,6,7,9,9,10,14,16,16,18,19,20]];
+  const i = accounts.indexOf(account), id = "spark"+i+w, pts = patterns[(i+w)%4];
+  const path = pts.map((v,j) => (j ? "L" : "M") + (3+j*6.4)+","+(6+v)).join(" ");
+  const end = 6+pts.at(-1), future = end+pts.at(-1)*.28;
+  return `<svg class="spark" viewBox="0 0 126 52" preserveAspectRatio="none" aria-hidden="true">
+    <defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".28"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>
+    <path d="${path} V51H3Z" fill="url(#${id})"/><path d="M92.6 ${end} L123 ${future-6}v12Z" fill="currentColor" opacity=".14"/>
+    <path d="M92.6 3V50" opacity=".38" stroke-dasharray="2 3"/><path d="${path}" stroke-width="2.3"/>
+    <path d="M92.6 ${end}L123 ${future}" stroke-dasharray="3 3"/><circle cx="92.6" cy="${end}" r="3.6" fill="currentColor" stroke="var(--surface)"/></svg>`;
+}
+
+function card(account, w, detail) {
+  const m = reading(account,w);
+  const empty = (lengths[w]-m.minutes)*m.left/(100-m.left);
+  const lasts = empty >= m.minutes;
+  return `<article class="card panel ${m.status}">
+    <div class="row between"><div class="row">${logo(account[0],29)}
+      <div><b>${detail ? period[w] : account[0]}</b><small>${account[1]}</small></div></div>${badge(m)}</div>
+    <div class="figure row between"><div>${m.left}<span>%</span><small>left</small></div>${spark(account,w)}</div>
+    ${meter(m,w)}
+    <div class="reset row">${icon("clock")} Resets in <b>${duration(m.minutes)}</b><span>${clock(m.minutes)}</span></div>
+    <div class="forecast row">${icon(lasts ? (m.status === "pace" ? "lab" : "good") : "hot")}
+      ${lasts ? "Lasts until reset" : "Runs out in "+duration(empty)}</div>
+  </article>`;
+}
+
+let win = 0;
+let selected = "";
+function renderAccounts() {
+  const rows = accounts.filter(a => {
+    const filter = $("filter").value;
+    if (filter === "Over pace") return reading(a,win).status === "hot";
+    return filter === "All accounts" || a[1] === filter;
+  });
+  $("count").textContent = rows.length;
+  $("pace-column").textContent = "Pace · "+(win ? "7d" : "5h");
+  $("accounts").innerHTML = rows.map(a => {
+    const m = reading(a,win);
+    return `<tr><th scope="row"><span class="row">${logo(a[0])}<span>${a[0]} <small>${a[1]}</small></span></span></th>
+      ${[0,1].map(w => {
+        const value = reading(a,w);
+        return `<td><div class="row">${meter(value)}<b>${value.left}%</b></div></td>`;
+      }).join("")}
+      <td>${duration(a[2][1])}</td><td class="${m.status}"><span class="row">${icon(m.status === "pace" ? "lab" : m.status)}${m.label}</span></td></tr>`;
+  }).join("") || '<tr><td colspan="5">No accounts match this filter.</td></tr>';
+}
+
+function renderStudio() {
+  const active = accounts.filter(a => a[0] === selected);
+  $("overview").setAttribute("aria-pressed", !selected);
+  $("connected").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.value === selected));
+  $("mobile-provider").value = selected;
+  $("view-name").textContent = selected || "Overview";
+  $("cards").classList.toggle("detail", !!selected);
+  $("cards").innerHTML = selected
+    ? active.map(a => [win,1-win].map(w => card(a,w,true)).join("")).join("")
+    : primary.map(a => card(a,win,false)).join("");
+  renderAccounts();
+}
+
+$("sources").innerHTML = Object.entries(sources).map(([name, source]) =>
+  `<div>${logo(name,30)}<b>${name}</b><small>${source}</small></div>`).join("");
+$("connected").innerHTML = providers.map(name =>
+  `<button value="${name}">${logo(name,18)}${name}${name === "Codex" ? "<small>2</small>" : ""}</button>`).join("");
+providers.forEach(name => $("mobile-provider").add(new Option(name,name)));
+$("pop-accounts").innerHTML = accounts.map(a =>
+  `<button value="${a[0]}">${logo(a[0])}<span>${a[0]}<small>${a[1]}</small></span>
+    ${[0,1].map(w => `<span>${a[w+2][0]}% · ${w ? "7d" : "5h"}${meter(reading(a,w))}</span>`).join("")}</button>`).join("");
+function selectProvider(name) {
+  selected = name;
+  renderStudio();
+}
+$("overview").onclick = () => selectProvider("");
+$("mobile-provider").onchange = e => selectProvider(e.target.value);
+$("connected").querySelectorAll("button").forEach(b => b.onclick = () => selectProvider(b.value));
+$("pop-accounts").querySelectorAll("button").forEach(b => b.onclick = () => {
+  selectProvider(b.value);
+  $("dismiss").click();
+});
+$("filter").onchange = renderAccounts;
+bindSegmented("window-seg", b => { win = Number(b.value); renderStudio(); });
+
+// Extrapolate the average rate over the elapsed part of a seven-day window.
+function renderLab() {
+  const left = Number($("sl-left").value), time = Number($("sl-time").value);
+  const m = paceInfo(left,time);
+  $("lbl-left").textContent = left+"%";
+  $("lbl-time").textContent = time+"%";
+  $("sl-left").setAttribute("aria-valuetext", left+" percent");
+  $("sl-time").setAttribute("aria-valuetext", time+" percent");
+  $("lab-status").innerHTML = badge(m);
+  $("lab-meter").innerHTML = meter(m,true);
+  const elapsed = 100-time;
+  const rate = elapsed ? (100-left)/elapsed : 0;
+  const end = left-rate*time;
+  const forecast = !time ? "Reset due now" : !left ? "Quota depleted" :
+    !elapsed ? "Waiting for usage history" :
+    end < -.0001 ? "Runs out in "+duration(lengths[1]*left/rate/100) :
+    Math.round(end)+"% left at reset";
+  const explanation = m.status === "pace" ? "You’re within five points of even pace." :
+    m.delta > 0 ? `You have ${m.delta} points of quota in reserve.` :
+    `The hatched gap shows a deficit of ${-m.delta} points.`;
+  $("forecast").textContent = forecast;
+  $("lab-explain").textContent = explanation+" "+forecast+".";
+  const x = t => 44+t*5.25, y = q => 211-Math.max(0,q)*1.9;
+  const point = (t,q) => x(t)+","+y(q);
+  const now = point(elapsed,left);
+  const project = factor => point(rate ? Math.min(100,elapsed+left/(rate*factor)) : 100, left-rate*factor*time);
+  const history = [0,.07,.19,.25,.29,.45,.54,.56,.67,.75,.91,1]
+    .map((v,i) => point(elapsed*i/11,100-(100-left)*v)).join(" ");
+  const grid = [0,25,50,75,100].map(v =>
+    `<path d="M44 ${y(v)}H569" stroke="var(--line)"/><text x="36" y="${y(v)+5}" text-anchor="end">${v}%</text>`).join("");
+  $("lab-preview").parentElement.className = "projection " + m.status;
+  $("lab-preview").innerHTML = `<svg class="chart ${m.status}" viewBox="0 0 585 254" role="img" aria-label="Weekly quota projection. ${forecast}.">
+    <defs><linearGradient id="wash" x2="0" y2="1"><stop stop-color="var(--mint)" stop-opacity=".24"/><stop offset="1" stop-color="var(--mint)" stop-opacity=".02"/></linearGradient></defs>
+    ${grid}<path d="M44 21L569 211" stroke="var(--sub)" stroke-dasharray="4 5"/>
+    ${elapsed ? `<polygon points="44,211 ${history} ${x(elapsed)},211" fill="url(#wash)"/>
+      <polyline points="${history}" stroke="var(--mint)" stroke-width="3" fill="none"/>` : ""}
+    <path d="M${x(elapsed)} 21V211" stroke="var(--sub)" stroke-dasharray="3 4"/>
+    ${elapsed && time ? `<polygon points="${now} ${project(1.2)} 569,${y(left-rate*1.2*time)} ${project(.8)}" fill="var(--tone)" opacity=".23"/>
+      <path d="M${now}L${project(1)}" stroke="var(--tone)" stroke-width="3" stroke-dasharray="6 5"/>` : ""}
+    <circle cx="${x(elapsed)}" cy="${y(left)}" r="6" fill="var(--mint)" stroke="var(--surface)" stroke-width="2"/>
+    ${elapsed > 15 ? '<text x="44" y="239">Start</text>' : ""}
+    <text x="${x(elapsed)}" y="239" text-anchor="${elapsed < 8 ? "start" : elapsed > 92 ? "end" : "middle"}" fill="var(--ink)">Now</text>
+    ${time > 15 ? '<text x="569" y="239" text-anchor="end">Reset</text>' : ""}</svg>`;
+}
+$("sl-left").oninput = $("sl-time").oninput = renderLab;
+
+let activeProv = "codex", showPaceLabels = false, use24h = true;
+const layouts = ["Pace-Tick Bars", "Dual Split Tiles", "Native Twin Rings",
+  "Countdown Timeline", "3-in-1 Compact Stack", "All-in-One Overview"];
+function ring(m, title) {
+  const angle = m.time * Math.PI / 50;
+  return `<div class="ring ${m.status}">
+    <svg viewBox="0 0 84 84" aria-hidden="true">
+      <circle cx="42" cy="42" r="36" stroke="var(--rail)"/>
+      <circle cx="42" cy="42" r="36" stroke="var(--tone)" pathLength="100" stroke-dasharray="${m.left} 100" transform="rotate(-90 42 42)"/>
+      <circle cx="${42+36*Math.sin(angle)}" cy="${42-36*Math.cos(angle)}" r="4" fill="var(--ink)" stroke="var(--surface)" stroke-width="1.5"/>
+    </svg>
+    <div>${m.left}%<small>${title}</small></div></div>`;
+}
+
+function widget(kind, account) {
+  const head = `<div class="row between"><b class="row">${logo(account[0],18)}${account[0]} · ${account[1]}</b><small>Remaining</small></div>`;
+  const label = m => showPaceLabels ? `<small class="${m.status}">${m.label}</small>` : "";
+  const reset = m => `<small>${duration(m.minutes)} · ${clock(m.minutes,use24h)}</small>`;
+  const windows = a => [reading(a,0),reading(a,1)];
+  let body;
+  if (kind < 4) {
+    body = head + '<div class="values">' + windows(account).map((m,w) => {
+      const title = period[w] + (w ? " · 7d" : " · 5h");
+      if (kind === 1) return `<div><small>${title}</small><strong>${m.left}%</strong>${meter(m)}${reset(m)}${label(m)}</div>`;
+      if (kind === 2) return `<div>${ring(m,period[w])}${reset(m)}${label(m)}</div>`;
+      const first = kind === 0 ? `<b>${title}</b>${reset(m)}` :
+        `<strong>${duration(m.minutes)}</strong><small>${period[w]} · ${clock(m.minutes,use24h)}</small>`;
+      return `<div><div class="row between">${first}<strong>${m.left}%</strong></div>${meter(m,w)}${label(m)}</div>`;
+    }).join("") + "</div>";
+  } else {
+    const stack = kind === 4;
+    body = stack ? '<div class="matrix"><span></span><small>Session</small><small>Weekly</small></div>' : "";
+    body += primary.map(a => {
+      const name = `<b class="row">${logo(a[0],16)}${a[0]}</b>`;
+      return `<div class="matrix">${stack ? name : `<div class="row between">${name}<small>${a[1]}</small></div>`}
+        ${windows(a).map((m,w) => `<div>
+          <div class="row between">${stack ? `<b>${m.left}%</b><small>${duration(m.minutes)}</small>` :
+            `<small>${period[w]}</small><b>${m.left}%</b>`}</div>
+          ${meter(m)}${stack ? "" : reset(m)+label(m)}</div>`).join("")}</div>`;
+    }).join("");
+  }
+  return `<figure class="layout-${kind}"><div class="widget">${body}</div><figcaption>${layouts[kind]}</figcaption></figure>`;
+}
+function renderStage() {
+  const account = previews.find(a => a[0].toLowerCase() === activeProv);
+  $("hero-widgets").innerHTML = layouts.map((_,kind) => widget(kind,account)).join("");
+  $("iphone-time").textContent = clock(0,use24h);
+  const weekly = reading(account,1);
+  $("iphone-lock").innerHTML = `<div class="rect"><div class="row between"><b>${account[0]}</b>${showPaceLabels ? weekly.label : ""}</div>
+    ${[0,1].map(w => {
+      const m = reading(account,w);
+      return `<div class="row">${w ? "7d" : "5h"}${meter(m)}<b>${m.left}%</b></div>`;
+    }).join("")}</div>${ring(weekly,"")}`;
+}
+bindSegmented("prov-seg", b => { activeProv = b.dataset.p; renderStage(); });
+bindSegmented("theme-seg", b => setTheme($("gallery"),b.dataset.t));
+bindSegmented("header-seg", b => $("gallery").classList.toggle("mono",b.dataset.h === "mono"));
+bindSegmented("labels-seg", b => { showPaceLabels = b.dataset.l === "on"; renderStage(); });
+bindSegmented("clock-seg", b => { use24h = b.dataset.c === "24"; renderStage(); });
+
+$("gallery").dataset.theme = "dark";
+siteTheme();
+renderStudio();
 renderLab();
+renderStage();
+initCopyButtons();

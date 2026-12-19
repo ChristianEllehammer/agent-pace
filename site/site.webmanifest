@@ -1,11 +1,11 @@
 {
   "name": "AgentPace",
   "short_name": "AgentPace",
-  "description": "Clean macOS & iPhone quota widgets for AI coding tools.",
+  "description": "Quota widgets and pace tracking for AI coding tools on macOS and iPhone.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#0b1118",
-  "theme_color": "#0b1118",
+  "background_color": "#f2f0ea",
+  "theme_color": "#f2f0ea",
   "icons": [
     { "src": "assets/app-icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
   ]
