@@ -103,7 +103,7 @@ disclosure($("readout"), $("popover"));
 // Sample clock: Wednesday 14:32. Each window is [quota left, minutes until reset].
 const sources = {
   Codex: "App server", Claude: "Hook or OAuth", Antigravity: "agy CLI", Copilot: "GitHub API",
-  Gemini: "JSON hook", Cursor: "JSON hook", Windsurf: "JSON hook", OpenRouter: "JSON hook"
+  Gemini: "In-app", Cursor: "In-app", Windsurf: "In-app", OpenRouter: "OAuth / API"
 };
 const accounts = [
   ["Codex", "Personal", [76,186], [62,4980]],

@@ -26,6 +26,7 @@
 <link rel="manifest" href="site.webmanifest" />
 <link rel="preload" as="font" type="font/woff2" href="assets/fonts/geist-latin.woff2" crossorigin />
 <link rel="preload" as="font" type="font/woff2" href="assets/fonts/mona-sans-latin.woff2" crossorigin />
+<link rel="preload" as="font" type="font/woff2" href="assets/fonts/geist-mono-latin.woff2" crossorigin />
 <link rel="preload" as="image" href="assets/app-icon-64.png" />
 <link rel="stylesheet" href="assets/styles.css" />
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"AgentPace","applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 14+, iOS 17+","url":"https://christianellehammer.github.io/agent-pace/","downloadUrl":"https://github.com/ChristianEllehammer/agent-pace","license":"https://opensource.org/licenses/MIT","description":"Free, open-source macOS Notification Center and iPhone widgets showing remaining quotas, reset countdowns, and even-pace ticks for AI coding tools.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Person","name":"Christian Ellehammer","url":"https://github.com/ChristianEllehammer"},"isAccessibleForFree":true}</script>
@@ -67,7 +68,7 @@
     <div class="wrap hero-inner">
       <div class="hero-eyebrow"><span class="pulse" aria-hidden="true"></span>Free &amp; open source for macOS and iPhone</div>
       <h1>Never run out of AI quota<br><span>mid-task.</span></h1>
-      <p class="lede">AgentPace shows what’s left, when it resets, and whether your pace will last — in native Mac, menu bar and iPhone widgets for eight AI coding tools.</p>
+      <p class="lede">See what’s left, when it resets, and whether your quota will last in Mac, menu bar, and iPhone widgets for eight AI coding tools.</p>
       <div class="actions">
         <a class="btn primary" href="#install"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>Install Free</a>
         <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace"><svg aria-hidden="true"><use href="#github"/></svg>View Source</a>
@@ -89,10 +90,7 @@
       </div>
       <div class="overview">
         <div class="row heading">
-          <div>
-            <span class="overview-kicker">Studio preview</span>
-            <h2 id="view-name">Overview</h2>
-          </div>
+          <h2 id="view-name">Overview</h2>
           <div class="tools row">
             <button class="theme" id="studio-theme" aria-label="Toggle Studio preview theme" aria-pressed="true"></button>
             <button id="readout" aria-expanded="false" aria-controls="popover"><svg aria-hidden="true"><use href="#menu"/></svg>Menu bar</button>
@@ -119,15 +117,15 @@
             <tbody id="accounts"></tbody>
           </table>
         </div>
-        <div class="key row"><span><i class="tick-key"></i>Even pace</span><span><i class="hatch"></i>Deficit</span><a href="#pacing-lab">Explore Pacing Lab →</a></div>
+        <div class="key row"><span><i class="tick-key"></i>Even pace</span><span><i class="hatch"></i>Deficit</span><a href="#pacing-lab">Open Pacing Lab →</a></div>
       </div>
     </section>
   </header>
 
   <section class="wrap providers" id="providers" aria-labelledby="providers-title">
     <div class="providers-head">
-      <h2 id="providers-title">Eight providers. No CodexBar required.</h2>
-      <p>Reads quota from command-line tools, provider APIs or local JSON files. <a href="https://github.com/ChristianEllehammer/agent-pace#works-100-standalone-without-codexbar">See all sources ↗</a></p>
+      <h2 id="providers-title">Eight providers, built in.</h2>
+      <p>Reads quota from official CLIs, provider APIs, or in-app usage entry. <a href="https://github.com/ChristianEllehammer/agent-pace#standalone-provider-sources">See all sources ↗</a></p>
     </div>
     <div id="sources"></div>
   </section>
@@ -136,9 +134,9 @@
     <div class="section-top">
       <div>
         <span class="label">Pacing Lab</span>
-        <h2 id="lab-title">Know if it will last.</h2>
+        <h2 id="lab-title">See if your quota will last.</h2>
       </div>
-      <p>One bar shows what’s left. One tick shows how much time is left. Move either slider to see whether you’re ahead of reset — or burning out early.</p>
+      <p>The bar shows remaining quota and the tick marks remaining time. Drag either slider to see if you’re ahead of reset or on track to run out early.</p>
     </div>
     <div class="panel lab">
       <div class="sliders">
@@ -163,9 +161,9 @@
     <div class="section-top">
       <div>
         <span class="label">Widgets Studio</span>
-        <h2 id="widgets-title">Six native widgets. One clean system.</h2>
+        <h2 id="widgets-title">Six macOS and iPhone widgets.</h2>
       </div>
-      <p>Every layout is a real WidgetKit surface for macOS and iPhone. Pick a provider for the single-account previews, then tune theme, palette, labels and clock.</p>
+      <p>All six layouts run in WidgetKit on macOS and iPhone. Switch providers, themes, palettes, labels, and clock format below.</p>
     </div>
     <div class="stage-controls">
       <div class="seg" id="prov-seg" role="group" aria-label="Preview provider">
@@ -219,13 +217,13 @@
         <span class="label">AgentPace Studio</span>
         <h2 id="features-title">Work and personal quotas, kept apart.</h2>
       </div>
-      <p>A native Mac app that stays out of your way until you need it. Pin your readout, set thresholds, test a pace — without changing your live readings.</p>
+      <p>Configure widgets, pin a menu bar readout, set alert thresholds, and test burn rates without changing live data.</p>
     </div>
     <div class="bento">
       <article class="bento-card span-7">
         <div class="bento-copy">
           <h3>Every account in one view</h3>
-          <p>Track up to eight accounts per provider. Give each its own local quota file or separate config folders for Codex, Claude and Copilot.</p>
+          <p>Track up to eight accounts per provider, with separate sign-ins, usage entries, or config folders for Codex, Claude, and Copilot.</p>
         </div>
         <div class="bento-visual mini-accounts" aria-hidden="true">
           <div class="mini-row">
@@ -252,8 +250,8 @@
       </article>
       <article class="bento-card span-5">
         <div class="bento-copy">
-          <h3>A menu bar that tells the truth</h3>
-          <p>Pin a stacked readout, a single line or just an icon. Open the popover to see which account runs out first.</p>
+          <h3>Menu bar readout</h3>
+          <p>Show a stacked readout, a single line, or an icon in the menu bar. Click it to check all accounts and reset times.</p>
         </div>
         <div class="bento-visual menubar-mock" aria-hidden="true">
           <div class="mb-item"><img src="assets/icon-codex.png" alt="" width="15" height="15"><span class="mb-track"><i style="width:76%"></i><u style="left:62%"></u></span><b>76%</b></div>
@@ -267,8 +265,8 @@
       </article>
       <article class="bento-card span-4" id="alerts">
         <div class="bento-copy">
-          <h3>Timely alerts</h3>
-          <p>Set warning and critical thresholds per window. Get a Mac notification when you cross one, run out or reset.</p>
+          <h3>Quota alerts</h3>
+          <p>Set warning and critical thresholds per window. Get a macOS notification when you cross a limit, run out, or reset.</p>
         </div>
         <div class="bento-visual notif-mock" aria-hidden="true">
           <img src="assets/app-icon-64.png" alt="" width="28" height="28">
@@ -281,7 +279,7 @@
       <article class="bento-card span-4">
         <div class="bento-copy">
           <h3>Workday pacing</h3>
-          <p>Spread your weekly budget across seven days or Monday to Friday. Test a new pace in Pacing Lab without touching live readings.</p>
+          <p>Calculate weekly pace over seven days or Monday to Friday, and test scenarios in Pacing Lab without changing live data.</p>
         </div>
         <div class="bento-visual week-mock" aria-hidden="true">
           <div class="week-days"><i class="on">M</i><i class="on">T</i><i class="on">W</i><i class="on">T</i><i class="on">F</i><i>S</i><i>S</i></div>
@@ -308,7 +306,7 @@
       <div class="security-lead">
         <span class="label">Security</span>
         <h2 id="security-title">Your logins stay local.</h2>
-        <p>No browser scraping, no network access in widgets, and no tracking anywhere. Inspect the entire MIT-licensed app.</p>
+        <p>No browser cookie access, no network entitlement in macOS widgets, and no telemetry. The entire app is MIT-licensed.</p>
         <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace/blob/main/SECURITY.md">Read the security model ↗</a>
       </div>
       <div class="security-list">
@@ -322,7 +320,7 @@
         </article>
         <article>
           <svg aria-hidden="true"><use href="#code"/></svg>
-          <div><h3>Open source, without tracking</h3><p>Inspect every line of the MIT-licensed app. It has no third-party dependencies and no telemetry. This site uses no cookies or analytics, and its content security policy blocks data connections.</p></div>
+          <div><h3>Open source, no tracking</h3><p>The app is MIT-licensed with no third-party dependencies and no telemetry. This site uses no cookies or analytics, and its content security policy blocks outbound requests.</p></div>
         </article>
       </div>
     </div>
@@ -332,7 +330,7 @@
     <div class="section-top">
       <div>
         <span class="label">Install</span>
-        <h2 id="install-title">Get AgentPace for free.</h2>
+        <h2 id="install-title">Install AgentPace.</h2>
       </div>
       <p>Check <a href="https://github.com/ChristianEllehammer/agent-pace/releases">GitHub Releases ↗</a> for downloads, or build from source on a Mac with Xcode.</p>
     </div>
@@ -367,15 +365,15 @@ cd agent-pace
         <span class="label">FAQ</span>
         <h2 id="faq-title">Common questions</h2>
       </div>
-      <p>Private by default, free forever, and fully inspectable source.</p>
+      <p>Answers to common setup and privacy questions.</p>
     </div>
     <div class="faq-grid">
       <details><summary>What does the tick mean?</summary><p>It marks the quota you’d have left at an even pace. Within five percentage points counts as on pace. Farther past the tick means you’re under pace. A hatched gap means you’re over pace.</p></details>
-      <details><summary>Do I need CodexBar or an AgentPace account?</summary><p>No. AgentPace runs independently and uses your existing provider tools and logins. The app is free under the MIT license. Your providers’ own plans still apply.</p></details>
-      <details><summary>How do I connect a provider?</summary><p>Codex and Antigravity can use their official command-line tools. Claude supports a local status line hook or OAuth. Copilot uses GitHub CLI authentication. For Gemini, Cursor, Windsurf and OpenRouter, supply a local file at <code>~/.config/agentpace/providers/&lt;provider&gt;.json</code>.</p></details>
+      <details><summary>Do I need CodexBar or an AgentPace account?</summary><p>No. AgentPace runs standalone and uses your existing provider tools and logins. The app is MIT-licensed; your providers’ own plans still apply.</p></details>
+      <details><summary>How do I connect a provider?</summary><p>Codex and Antigravity use their official CLIs, Claude uses a statusLine hook or OAuth, Copilot uses GitHub CLI, and OpenRouter uses browser sign-in or an API key stored in Keychain. Gemini, Cursor, and Windsurf use in-app sliders and reset pickers.</p></details>
       <details><summary>How often does my quota refresh?</summary><p>The Mac installer sets up a three-minute sync. Studio offers one, three, five and fifteen-minute intervals. To force a refresh in Terminal, run <code>/Applications/AgentPace.app/Contents/MacOS/AgentPace --sync-once --force</code>.</p></details>
       <details><summary>Does the iPhone app require a Mac or sync server?</summary><p>No. The iPhone app signs in directly to Codex, Claude and Antigravity on the phone. Its widgets fetch quotas directly over TLS 1.3, while snapshots shared with the widgets omit credentials, emails and provider account IDs.</p></details>
-      <details><summary>Is it really free?</summary><p>Yes. MIT licensed, no subscriptions, no accounts, no analytics, no telemetry and no ads. Build from source in Xcode with a free Apple ID for iPhone widgets.</p></details>
+      <details><summary>Is it really free?</summary><p>Yes. AgentPace is MIT-licensed with no subscriptions, accounts, ads, or telemetry. You can also build the iPhone app in Xcode with a free Apple ID.</p></details>
     </div>
   </section>
 </main>
