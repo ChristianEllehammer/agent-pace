@@ -6,7 +6,8 @@
   "workspaces": [
     "core",
     "ui",
-    "web"
+    "web",
+    "desktop"
   ],
   "scripts": {
     "test:core": "npm run test --workspace @agentpace/core",

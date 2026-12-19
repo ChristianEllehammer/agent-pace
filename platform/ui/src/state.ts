@@ -16,6 +16,7 @@ export interface AppState {
   settings: WidgetDisplaySettings;
   accounts: ProviderAccount[];
   inAppUsage: Record<string, InAppUsageEntry>;
+  allowClaudeOAuth: boolean;
   theme: "dark" | "light";
   lastQuotas: ProviderQuota[];
   lastGeneratedAt: number | null;
@@ -27,6 +28,7 @@ export function defaultAppState(): AppState {
     settings: defaultSettings(),
     accounts: defaultAccounts(),
     inAppUsage: {},
+    allowClaudeOAuth: false,
     theme: "dark",
     lastQuotas: [],
     lastGeneratedAt: null,
@@ -44,6 +46,7 @@ export async function loadAppState(_host: HostAdapter): Promise<AppState> {
       settings: decodeSettings(parsed.settings),
       accounts: loadAccounts(parsed.accounts),
       inAppUsage: parsed.inAppUsage && typeof parsed.inAppUsage === "object" ? parsed.inAppUsage : {},
+      allowClaudeOAuth: parsed.allowClaudeOAuth === true,
       theme: parsed.theme === "light" ? "light" : "dark",
       lastQuotas: Array.isArray(parsed.lastQuotas) ? parsed.lastQuotas : [],
       lastGeneratedAt: typeof parsed.lastGeneratedAt === "number" ? parsed.lastGeneratedAt : null,

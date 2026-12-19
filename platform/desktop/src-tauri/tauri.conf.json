@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AgentPace",
+  "version": "0.1.0",
+  "identifier": "com.christian.agentpace",
+  "build": {
+    "beforeDevCommand": "npm --prefix .. run dev --workspace @agentpace/ui",
+    "devUrl": "http://127.0.0.1:5180",
+    "beforeBuildCommand": "npm --prefix .. run build --workspace @agentpace/ui",
+    "frontendDist": "../../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "AgentPace Studio",
+        "url": "index.html",
+        "width": 1240,
+        "height": 840,
+        "minWidth": 900,
+        "minHeight": 620,
+        "resizable": true,
+        "center": true
+      },
+      {
+        "label": "tray",
+        "title": "AgentPace",
+        "url": "index.html?surface=tray",
+        "width": 392,
+        "height": 540,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true,
+        "shadow": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:5180"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Quota pace widgets for AI coding tools",
+    "longDescription": "AgentPace shows remaining 5-hour session and 7-day weekly quotas, reset countdowns, and even-pace progress for Codex, Claude, Antigravity, Copilot, Gemini, Cursor, Windsurf, and OpenRouter.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

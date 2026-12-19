@@ -261,7 +261,10 @@ export function App() {
       setRefreshError(null);
       try {
         const now = Date.now();
-        const preferences: FetchPreferences = { allowClaudeKeychainOAuth: true, credentialUseAllowed: true };
+        const preferences: FetchPreferences = {
+          allowClaudeKeychainOAuth: source.allowClaudeOAuth === true,
+          credentialUseAllowed: true,
+        };
         const { results, quotas } = await fetchAllAccounts({
           accounts: source.accounts,
           host,
@@ -1053,6 +1056,19 @@ function ProvidersPage({
                 </div>
               </div>
               <p className="provider-hint">{PROVIDER_HINTS[provider]}</p>
+              {provider === "claude" && (
+                <div className="provider-option">
+                  <Toggle
+                    checked={state.allowClaudeOAuth}
+                    onChange={(v) => {
+                      setState((prev) => (prev ? { ...prev, allowClaudeOAuth: v } : prev));
+                      showToast(v ? "Claude OAuth API enabled — refresh to fetch" : "Claude OAuth API disabled");
+                    }}
+                    label="Claude OAuth usage API"
+                    description="Off by default. When enabled, AgentPace reads ~/.claude/.credentials.json (or the macOS Keychain item) and calls Anthropic's usage endpoint. Local statusline cache still works without this."
+                  />
+                </div>
+              )}
 
               <div className="account-list">
                 {accounts.map((account) => {
@@ -1685,7 +1701,7 @@ export function TrayPopover() {
     const { results, quotas } = await fetchAllAccounts({
       accounts: state.accounts,
       host,
-      preferences: { allowClaudeKeychainOAuth: true, credentialUseAllowed: true },
+      preferences: { allowClaudeKeychainOAuth: state.allowClaudeOAuth === true, credentialUseAllowed: true },
       inAppUsage: state.inAppUsage,
       nowMs: now,
       previous: state.lastQuotas,

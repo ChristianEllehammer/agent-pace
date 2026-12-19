@@ -1,0 +1,74 @@
+name: Platform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'platform/**'
+      - '.github/workflows/platform.yml'
+  pull_request:
+    paths:
+      - 'platform/**'
+      - '.github/workflows/platform.yml'
+  workflow_dispatch:
+
+jobs:
+  core-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+      - run: npm ci --prefix platform
+      - run: npm run test:core --prefix platform
+      - run: npm run typecheck --prefix platform
+      - run: npx --prefix platform tsc --noEmit -p platform/ui
+      - run: npm run build --prefix platform
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentpace-web-pwa
+          path: platform/web/dist
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+            artifact: agentpace-windows
+          - os: ubuntu-22.04
+            bundles: deb
+            artifact: agentpace-linux
+          - os: macos-latest
+            bundles: app
+            artifact: agentpace-macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf build-essential
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: platform/desktop/src-tauri
+      - run: npm ci --prefix platform
+      - run: npm run build --prefix platform/desktop -- --ci --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            platform/desktop/src-tauri/target/release/bundle/**
+            platform/desktop/src-tauri/target/release/AgentPace*
+          if-no-files-found: warn

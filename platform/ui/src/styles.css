@@ -1234,6 +1234,13 @@ code,
   line-height: 1.5;
 }
 
+.provider-option {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 2px 10px;
+}
+
 .account-list {
   display: flex;
   flex-direction: column;
@@ -1977,6 +1984,11 @@ code,
 }
 
 /* Tray popover */
+html.surface-tray,
+body.surface-tray {
+  background: transparent;
+}
+
 body.surface-tray {
   background: transparent;
 }
@@ -2121,6 +2133,7 @@ body.surface-tray #app {
 }
 
 /* Floating widget window */
+html.surface-widget,
 body.surface-widget {
   background: transparent;
   overflow: hidden;
