@@ -13,6 +13,7 @@
 		AA0100040000000000000001 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100040000000000000001 /* WidgetViews.swift */; };
 		AA0100090000000000000001 /* StandaloneFetchers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100130000000000000001 /* StandaloneFetchers.swift */; };
 		AA0100160000000000000001 /* AgentPaceServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100250000000000000001 /* AgentPaceServices.swift */; };
+		AA0100180000000000000001 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100280000000000000001 /* Onboarding.swift */; };
 		AA0100050000000000000001 /* AgentPaceWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0200020000000000000001 /* AgentPaceWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0100060000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0100070000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
@@ -111,6 +112,7 @@
 /* Begin PBXFileReference section */
 		BB0100010000000000000001 /* AgentPaceApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceApp.swift; sourceTree = "<group>"; };
 		BB0100250000000000000001 /* AgentPaceServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceServices.swift; sourceTree = "<group>"; };
+		BB0100280000000000000001 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Onboarding.swift; sourceTree = "<group>"; };
 		BB0100020000000000000001 /* SnapshotModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SnapshotModel.swift; sourceTree = "<group>"; };
 		BB0100030000000000000001 /* SnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SnapshotStore.swift; sourceTree = "<group>"; };
 		BB0100040000000000000001 /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/WidgetViews.swift; sourceTree = "<group>"; };
@@ -154,6 +156,7 @@
 			children = (
 				BB0100010000000000000001 /* AgentPaceApp.swift */,
 				BB0100250000000000000001 /* AgentPaceServices.swift */,
+				BB0100280000000000000001 /* Onboarding.swift */,
 				BB0100060000000000000001 /* App/Info.plist */,
 				BB0100070000000000000001 /* App/AgentPace.entitlements */,
 				BB0100020000000000000001 /* SnapshotModel.swift */,
@@ -369,6 +372,7 @@
 				AA0100040000000000000001 /* WidgetViews.swift in Sources */,
 				AA0100090000000000000001 /* StandaloneFetchers.swift in Sources */,
 				AA0100160000000000000001 /* AgentPaceServices.swift in Sources */,
+				AA0100180000000000000001 /* Onboarding.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

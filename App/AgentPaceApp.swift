@@ -485,6 +485,8 @@ final class StudioViewModel: ObservableObject {
     @Published var menuBarPrefs: MenuBarPreferences = MenuBarPreferences.loadFromDefaults()
     @Published var notificationPrefs: NotificationPreferences = NotificationPreferences.loadFromDefaults()
     @Published var generalPrefs: GeneralPreferences = GeneralPreferences.loadFromDefaults()
+    @Published var onboarding: OnboardingProgress = .loadFromDefaults()
+    @Published var isOnboardingPresented: Bool = false
 
     @Published var httpServerRunning: Bool = false
     @Published var httpServerToken: String = LocalSnapshotHTTPServer.shared.currentToken()
@@ -977,7 +979,7 @@ enum StudioTheme {
     )
 }
 
-private func studioAppIcon() -> NSImage? {
+func studioAppIcon() -> NSImage? {
     Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap(NSImage.init(contentsOf:)) ?? NSApp.applicationIconImage
 }
 
@@ -1147,6 +1149,10 @@ struct StudioSidebarView: View {
                 .padding(.bottom, 14)
             }
             .scrollIndicators(.never)
+
+            if model.showsOnboardingResume {
+                onboardingResumeCard
+            }
 
             Divider().opacity(0.5)
             sidebarFooter
@@ -1337,6 +1343,51 @@ struct StudioSidebarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredID = $0 ? dest.id : (hoveredID == dest.id ? nil : hoveredID) }
+    }
+
+    private var onboardingResumeCard: some View {
+        Button {
+            model.presentOnboarding()
+        } label: {
+            HStack(spacing: 9) {
+                ZStack {
+                    Circle()
+                        .fill(StudioTheme.accentBlue.opacity(0.14))
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(StudioTheme.accentBlue)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.onboarding.status == .skipped ? "Resume setup guide" : "Continue setup guide")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(StudioTheme.ink)
+                    Text("Step \(model.onboardingStepNumber) of \(model.onboardingTotalSteps) · \(model.onboarding.step.title)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(StudioTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(StudioTheme.muted)
+            }
+            .padding(9)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(StudioTheme.cardFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(StudioTheme.selectionBorder, lineWidth: 0.9)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+        .help("Resume the setup guide where you left off")
+        .accessibilityIdentifier("onboarding-resume")
     }
 
     private var sidebarFooter: some View {
@@ -1758,6 +1809,16 @@ struct StudioRootView: View {
         }
         .frame(minWidth: 960, minHeight: 700)
         .animation(.easeOut(duration: 0.18), value: model.toastMessage)
+        .overlay {
+            if model.isOnboardingPresented {
+                OnboardingOverlay(model: model)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: model.isOnboardingPresented)
+        .onAppear {
+            model.prepareOnboardingIfNeeded()
+        }
         .sheet(item: $model.inspectedWidget) { kind in
             WidgetInspectorSheet(
                 kind: kind,
@@ -3355,6 +3416,35 @@ struct GeneralSettingsPane: View {
                     subtitle: "Startup behavior, background refresh cadence, dotfiles export, and CLI setup."
                 )
 
+                SettingsCard("Setup Guide") {
+                    HStack(alignment: .center, spacing: 12) {
+                        StudioIconTile(
+                            systemImage: "sparkles",
+                            gradient: [StudioTheme.accentBlue, StudioTheme.accentIndigo],
+                            size: 30,
+                            radius: 8
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(generalOnboardingTitle)
+                                .font(.callout.weight(.medium))
+                            Text(model.onboardingStatusSummary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 12)
+                        Button(generalOnboardingActionTitle) {
+                            if model.onboarding.status == .completed {
+                                model.replayOnboarding()
+                            } else {
+                                model.presentOnboarding()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("onboarding-general-action")
+                    }
+                }
+
                 SettingsCard("System & Refreshing") {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("Start AgentPace at login", isOn: Binding(
@@ -3455,6 +3545,23 @@ struct GeneralSettingsPane: View {
         }
         .onChange(of: model.generalPrefs) { _, _ in
             model.saveGeneralPrefs()
+        }
+    }
+
+    private var generalOnboardingTitle: String {
+        switch model.onboarding.status {
+        case .notStarted: return "Guided setup"
+        case .inProgress: return "Guided setup in progress"
+        case .skipped: return "Guided setup skipped"
+        case .completed: return "Guided setup complete"
+        }
+    }
+
+    private var generalOnboardingActionTitle: String {
+        switch model.onboarding.status {
+        case .notStarted: return "Start Guide"
+        case .inProgress, .skipped: return "Resume Guide"
+        case .completed: return "Replay Guide"
         }
     }
 }
