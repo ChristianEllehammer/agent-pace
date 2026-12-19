@@ -645,7 +645,7 @@ public struct CompactAllWidgetView: View {
         let s = snapshot.settings
         let p = PacePalette(colorScheme: colorScheme, theme: s.colorTheme)
         let list = Array(snapshot.orderedProviders.prefix(3))
-        let subtitle = snapshot.isStale(at: now) ? "Stale · open app" : "\(list.count) providers · \(s.showUsedPercent ? "used" : "left")"
+        let subtitle = snapshot.isStale(at: now) ? "Stale · open app" : ""
 
         VStack(alignment: .leading, spacing: 0) {
             ProviderHeaderView(
@@ -658,12 +658,12 @@ public struct CompactAllWidgetView: View {
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 10) {
-                Text("PROVIDER")
-                    .frame(width: 88, alignment: .leading)
-                Text("SESSION (5H)")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("WEEKLY (7D)")
+            HStack(spacing: 8) {
+                Color.clear
+                    .frame(width: 82, height: 1)
+                Text("SESSION")
+                    .frame(width: 92, alignment: .leading)
+                Text("WEEKLY")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.system(size: 9, weight: .semibold))
@@ -673,20 +673,23 @@ public struct CompactAllWidgetView: View {
 
             VStack(spacing: 7) {
                 ForEach(list) { item in
-                    HStack(spacing: 10) {
-                        HStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
                             if s.showProviderIcons {
-                                ProviderIconView(provider: item.provider, size: 13.5)
+                                ProviderIconView(provider: item.provider, size: 13)
                             }
                             Text(item.provider.displayName)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11.2, weight: .semibold))
                                 .foregroundStyle(p.ink)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.9)
                         }
-                        .frame(width: 88, alignment: .leading)
+                        .frame(width: 82, alignment: .leading)
 
                         compactCell(item.session, provider: item.provider, settings: s, palette: p)
+                            .frame(width: 92)
                         compactCell(item.weekly, provider: item.provider, settings: s, palette: p)
+                            .frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -697,20 +700,21 @@ public struct CompactAllWidgetView: View {
 
     private func compactCell(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
         VStack(spacing: 1.5) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
                     .font(.system(size: 11, weight: .bold).monospacedDigit())
                     .foregroundStyle(p.foreground(for: w.status, provider: provider))
+                    .fixedSize()
                 Spacer(minLength: 2)
-                Text(s.resetTimeStyle == .countdownOnly ? w.countdownString(from: now) : w.resetShortDayOrTime(from: now, use24Hour: s.use24HourClock))
-                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                Text(s.resetTimeStyle == .countdownOnly ? w.countdownString(from: now) : w.resetClockString(from: now, use24Hour: s.use24HourClock))
+                    .font(.system(size: 9.2, weight: .medium).monospacedDigit())
                     .foregroundStyle(p.muted)
+                    .minimumScaleFactor(0.82)
             }
             .lineLimit(1)
 
             PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, height: 5)
         }
-        .frame(maxWidth: .infinity)
     }
 }
 

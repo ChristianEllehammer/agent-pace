@@ -904,7 +904,11 @@ struct CustomizeWidgetsSheet: View {
                     }
                     .pickerStyle(.menu)
 
-                    Toggle("Use 24-hour clock (18:42 vs 6:42pm)", isOn: $model.displaySettings.use24HourClock)
+                    Picker("Time Format", selection: $model.displaySettings.use24HourClock) {
+                        Text("24-hour (15:02)").tag(true)
+                        Text("12-hour (3:02pm)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
                 }
                 .padding(6)
             }

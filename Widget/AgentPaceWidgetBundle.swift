@@ -36,12 +36,51 @@ enum ProviderChoice: String, AppEnum {
     }
 }
 
+enum TimeFormatChoice: String, AppEnum {
+    case appDefault
+    case h24
+    case h12
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation {
+        TypeDisplayRepresentation(name: "Time Format")
+    }
+
+    static var caseDisplayRepresentations: [TimeFormatChoice: DisplayRepresentation] {
+        [
+            .appDefault: DisplayRepresentation(title: "App Default"),
+            .h24: DisplayRepresentation(title: "24-hour (15:02)"),
+            .h12: DisplayRepresentation(title: "12-hour (3:02pm)"),
+        ]
+    }
+
+    func apply(to settings: WidgetDisplaySettings) -> WidgetDisplaySettings {
+        var copy = settings
+        switch self {
+        case .appDefault: break
+        case .h24: copy.use24HourClock = true
+        case .h12: copy.use24HourClock = false
+        }
+        return copy
+    }
+}
+
 struct SelectProviderIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource { "Select Provider" }
-    static var description: IntentDescription { "Choose which AI provider quota to display." }
+    static var title: LocalizedStringResource { "Widget Settings" }
+    static var description: IntentDescription { "Choose provider and time format." }
 
     @Parameter(title: "Provider", default: .codex)
     var provider: ProviderChoice
+
+    @Parameter(title: "Time Format", default: .appDefault)
+    var timeFormat: TimeFormatChoice
+}
+
+struct AllProvidersConfigIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource { "Widget Settings" }
+    static var description: IntentDescription { "Choose 12-hour or 24-hour reset times." }
+
+    @Parameter(title: "Time Format", default: .appDefault)
+    var timeFormat: TimeFormatChoice
 }
 
 // MARK: - Timeline Entries & Single-Read Projected Providers
@@ -73,7 +112,8 @@ struct SingleProviderTimelineProvider: AppIntentTimelineProvider {
         let now = Date()
         let tracked = configuration.provider.tracked
         let snap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
-        return SingleProviderEntry(date: now, provider: tracked, quota: snap.quota(for: tracked), settings: snap.settings)
+        let settings = configuration.timeFormat.apply(to: snap.settings)
+        return SingleProviderEntry(date: now, provider: tracked, quota: snap.quota(for: tracked), settings: settings)
     }
 
     func timeline(for configuration: SelectProviderIntent, in context: Context) async -> Timeline<SingleProviderEntry> {
@@ -81,34 +121,36 @@ struct SingleProviderTimelineProvider: AppIntentTimelineProvider {
         let tracked = configuration.provider.tracked
         let baseSnap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
         let baseQuota = baseSnap.quota(for: tracked)
+        let settings = configuration.timeFormat.apply(to: baseSnap.settings)
 
         var entries: [SingleProviderEntry] = []
         entries.reserveCapacity(15)
         for step in 0..<15 {
             let entryDate = now.addingTimeInterval(Double(step) * 120)
             let projected = (step == 0) ? baseQuota : baseQuota.projected(at: entryDate)
-            entries.append(SingleProviderEntry(date: entryDate, provider: tracked, quota: projected, settings: baseSnap.settings))
+            entries.append(SingleProviderEntry(date: entryDate, provider: tracked, quota: projected, settings: settings))
         }
 
         return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
     }
 }
 
-struct AllProvidersTimelineProvider: TimelineProvider {
+struct AllProvidersTimelineProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> AllProvidersEntry {
         let now = Date()
         return AllProvidersEntry(date: now, snapshot: PaceSnapshot.placeholder(now: now))
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (AllProvidersEntry) -> Void) {
+    func snapshot(for configuration: AllProvidersConfigIntent, in context: Context) async -> AllProvidersEntry {
         let now = Date()
         let snap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
-        completion(AllProvidersEntry(date: now, snapshot: snap))
+        return AllProvidersEntry(date: now, snapshot: snap.withSettings(configuration.timeFormat.apply(to: snap.settings)))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<AllProvidersEntry>) -> Void) {
+    func timeline(for configuration: AllProvidersConfigIntent, in context: Context) async -> Timeline<AllProvidersEntry> {
         let now = Date()
-        let baseSnap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
+        let rawSnap = SnapshotStore.loadSnapshot(now: now) ?? PaceSnapshot.placeholder(now: now)
+        let baseSnap = rawSnap.withSettings(configuration.timeFormat.apply(to: rawSnap.settings))
 
         var entries: [AllProvidersEntry] = []
         entries.reserveCapacity(15)
@@ -118,7 +160,7 @@ struct AllProvidersTimelineProvider: TimelineProvider {
             entries.append(AllProvidersEntry(date: entryDate, snapshot: projected))
         }
 
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60))))
+        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
     }
 }
 
@@ -188,7 +230,7 @@ struct CompactAllWidget: Widget {
     let kind = "AgentPace.CompactAll"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: AllProvidersTimelineProvider()) { entry in
+        AppIntentConfiguration(kind: kind, intent: AllProvidersConfigIntent.self, provider: AllProvidersTimelineProvider()) { entry in
             CompactAllWidgetView(snapshot: entry.snapshot, now: entry.date)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
@@ -203,7 +245,7 @@ struct LargeAllWidget: Widget {
     let kind = "AgentPace.LargeAll"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: AllProvidersTimelineProvider()) { entry in
+        AppIntentConfiguration(kind: kind, intent: AllProvidersConfigIntent.self, provider: AllProvidersTimelineProvider()) { entry in
             LargeAllWidgetView(snapshot: entry.snapshot, now: entry.date)
                 .containerBackground(.fill.tertiary, for: .widget)
         }

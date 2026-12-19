@@ -283,6 +283,10 @@
         <button class="active" data-l="off">Clean (No Labels)</button>
         <button data-l="on">Pace Labels</button>
       </div>
+      <div class="seg" id="clock-seg">
+        <button class="active" data-c="24">24h</button>
+        <button data-c="12">12h</button>
+      </div>
     </div>
 
     <div class="device-stage" id="widgets">
@@ -453,6 +457,17 @@ function ringHtml(left, time, st) {
 
 let activeProv = "codex";
 let showPaceLabels = false;
+let use24h = true;
+
+function fmtClock(str) {
+  if (use24h) return str;
+  return str.replace(/(\d{1,2}):(\d{2})/, (_, h, m) => {
+    const hr = parseInt(h, 10);
+    const suf = hr >= 12 ? "pm" : "am";
+    const h12 = hr % 12 || 12;
+    return `${h12}:${m}${suf}`;
+  });
+}
 
 function renderStage() {
   const p = DATA[activeProv];
@@ -466,7 +481,7 @@ function renderStage() {
         <div style="display:flex;flex-direction:column;gap:3px">
           <div class="wh"><span style="font-size:11px;font-weight:600;color:var(--w-muted)">${lbl} <strong class="c-${pi.st}" style="font-size:15px;margin-left:3px">${d.left}%</strong></span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.long}</span>` : ""}</div>
           ${barHtml(d.left, d.time, pi.st)}
-          <div style="font-size:10px;color:var(--w-muted)">Resets in <strong style="color:var(--w-ink)">${d.inT}</strong> · ${d.rst}</div>
+          <div style="font-size:10px;color:var(--w-muted)">Resets in <strong style="color:var(--w-ink)">${d.inT}</strong> · ${fmtClock(d.rst)}</div>
         </div>`).join("")}
     </div>
   </div>`;
@@ -480,7 +495,7 @@ function renderStage() {
           <div class="wh"><span style="font-size:10.5px;font-weight:600;color:var(--w-muted)">${lbl}</span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.short}</span>` : `<span style="font-size:9.5px;font-weight:600;color:var(--w-faint)">${win}</span>`}</div>
           <div class="c-${pi.st}" style="font-size:26px;font-weight:750;letter-spacing:-0.03em;line-height:1">${d.left}<span style="font-size:12px;opacity:.65">%</span></div>
           ${barHtml(d.left, d.time, pi.st, 5.5)}
-          <div class="wh" style="font-size:9.5px;color:var(--w-muted)"><span>${d.inT}</span><span>${d.rst}</span></div>
+          <div class="wh" style="font-size:9.5px;color:var(--w-muted)"><span>${d.inT}</span><span>${fmtClock(d.rst)}</span></div>
         </div>`).join("")}
     </div>
   </div>`;
@@ -495,7 +510,7 @@ function renderStage() {
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
             <span style="font-size:11px;font-weight:650">${lbl}</span>
             ${showPaceLabels ? `<span class="pill ${pi.st}" style="align-self:flex-start">${pi.short}</span>` : ""}
-            <span style="font-size:9.5px;color:var(--w-muted);line-height:1.25">${d.inT}<br/>${d.rst}</span>
+            <span style="font-size:9.5px;color:var(--w-muted);line-height:1.25">${d.inT}<br/>${fmtClock(d.rst)}</span>
           </div>
         </div>`).join("")}
     </div>
@@ -504,17 +519,17 @@ function renderStage() {
   // 09 3-in-1 Compact Stack
   const all = [DATA.codex, DATA.claude, DATA.antigravity];
   const w09 = `<div class="widget">
-    <div class="wh"><span class="wb">AgentPace</span><span class="ws">09 · All 3 Providers</span></div>
+    <div class="wh"><span class="wb">AgentPace</span></div>
     <div style="display:flex;flex-direction:column;gap:7px;margin-top:4px">
-      <div style="display:grid;grid-template-columns:86px 1fr 1fr;gap:8px;font-size:8.8px;font-weight:650;color:var(--w-faint);text-transform:uppercase">
-        <span>Provider</span><span>Session</span><span>Weekly</span>
+      <div style="display:grid;grid-template-columns:80px 88px 1fr;gap:8px;font-size:8.8px;font-weight:650;color:var(--w-faint);text-transform:uppercase">
+        <span></span><span>Session</span><span>Weekly</span>
       </div>
       ${all.map(item => {
         const spi = paceInfo(item.s.left, item.s.time), wpi = paceInfo(item.w.left, item.w.time);
-        return `<div style="display:grid;grid-template-columns:86px 1fr 1fr;gap:8px;align-items:center">
+        return `<div style="display:grid;grid-template-columns:80px 88px 1fr;gap:8px;align-items:center">
           <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650"><img src="${item.icon}" style="width:13px;height:13px" alt=""/>${item.name}</span>
-          <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${spi.st}">${item.s.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${item.s.rst}</span></div>${barHtml(item.s.left, item.s.time, spi.st, 4.5)}</div>
-          <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${wpi.st}">${item.w.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${item.w.rst.split(" ")[0]}</span></div>${barHtml(item.w.left, item.w.time, wpi.st, 4.5)}</div>
+          <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${spi.st}">${item.s.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${fmtClock(item.s.rst)}</span></div>${barHtml(item.s.left, item.s.time, spi.st, 4.5)}</div>
+          <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${wpi.st}">${item.w.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${fmtClock(item.w.rst)}</span></div>${barHtml(item.w.left, item.w.time, wpi.st, 4.5)}</div>
         </div>`;
       }).join("")}
     </div>
@@ -590,6 +605,12 @@ document.getElementById("labels-seg").addEventListener("click", (e) => {
   const btn = e.target.closest("button"); if (!btn) return;
   showPaceLabels = btn.dataset.l === "on";
   document.querySelectorAll("#labels-seg button").forEach(b => b.classList.toggle("active", b === btn));
+  renderStage();
+});
+document.getElementById("clock-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  use24h = btn.dataset.c === "24";
+  document.querySelectorAll("#clock-seg button").forEach(b => b.classList.toggle("active", b === btn));
   renderStage();
 });
 document.getElementById("sl-left").addEventListener("input", renderLab);

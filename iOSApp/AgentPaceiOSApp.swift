@@ -240,7 +240,11 @@ struct MobileSyncView: View {
                     Toggle("Show \"over / on / under pace\" labels", isOn: $model.displaySettings.showPaceLabels)
                     Toggle("Show even-pace target tick", isOn: $model.displaySettings.showPaceTick)
                     Toggle("Show used % instead of left %", isOn: $model.displaySettings.showUsedPercent)
-                    Toggle("24-hour clock", isOn: $model.displaySettings.use24HourClock)
+                    Picker("Time Format", selection: $model.displaySettings.use24HourClock) {
+                        Text("24h (15:02)").tag(true)
+                        Text("12h (3:02pm)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
                     Toggle("Show provider icons", isOn: $model.displaySettings.showProviderIcons)
                     Picker("Reset Format", selection: $model.displaySettings.resetTimeStyle) {
                         ForEach(ResetTimeStyle.allCases) { style in
