@@ -304,7 +304,7 @@
 				AA0100130000000000000001 /* icon-cursor.png in Resources */,
 				AA0100140000000000000001 /* icon-windsurf.png in Resources */,
 				AA0100150000000000000001 /* icon-openrouter.png in Resources */,
-				AA01001000000000000001 /* AppIcon.icns in Resources */,
+				AA0100100000000000000001 /* AppIcon.icns in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

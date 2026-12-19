@@ -1,6 +1,12 @@
-# AgentPace
+<p align="center">
+  <img src="docs/app-icon.png" width="92" alt="AgentPace App Icon" />
+</p>
 
-**Website:** https://christianellehammer.github.io/agent-pace/
+<h1 align="center">AgentPace</h1>
+
+<p align="center">
+  <strong>Website:</strong> <a href="https://christianellehammer.github.io/agent-pace/">christianellehammer.github.io/agent-pace</a>
+</p>
 
 Clean, standalone **macOS Notification Center**, **Menu Bar**, & **free iPhone** widgets for **Codex**, **Claude**, **Antigravity**, **Copilot**, **Gemini**, **Cursor**, **Windsurf**, and **OpenRouter** — showing what's remaining for your **5-hour session** and **7-day weekly** quotas, **when each resets**, and **how you're pacing** at a single glance.
 

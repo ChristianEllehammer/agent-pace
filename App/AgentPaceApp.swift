@@ -2056,12 +2056,11 @@ struct AboutPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(spacing: 10) {
-                    if let icon = NSApp.applicationIconImage {
+                    if let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap(NSImage.init(contentsOf:)) ?? NSApp.applicationIconImage {
                         Image(nsImage: icon)
                             .resizable()
-                            .frame(width: 72, height: 72)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
+                            .interpolation(.high)
+                            .frame(width: 84, height: 84)
                     }
                     Text("AgentPace")
                         .font(.title2.bold())
@@ -2670,7 +2669,13 @@ enum ShowcaseExporter {
         let view = ZStack {
             backdrop.gradient
             VStack(alignment: .leading, spacing: 20) {
-                HStack {
+                HStack(spacing: 14) {
+                    if let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap(NSImage.init(contentsOf:)) ?? NSApp.applicationIconImage {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 52, height: 52)
+                    }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("AgentPace")
                             .font(.system(size: 26, weight: .bold))

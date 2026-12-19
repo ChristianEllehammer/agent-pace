@@ -48,8 +48,9 @@
   .nav-inner {
     height: 62px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
-  .brand img { width: 28px; height: 28px; border-radius: 7px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 16.5px; letter-spacing: -0.025em; }
+  .brand img { width: 30px; height: 30px; border-radius: 7px; }
+  .brand .pace-accent { color: var(--accent); }
   .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13.5px; color: var(--muted); }
   .nav-links a:hover { color: var(--ink); }
   .btn {
@@ -251,7 +252,7 @@
   <div class="container nav-inner">
     <a class="brand" href="#">
       <img src="assets/app-icon.png" alt="AgentPace icon" />
-      <span>AgentPace</span>
+      <span>Agent<span class="pace-accent">Pace</span></span>
     </a>
     <div class="nav-links">
       <a href="#widgets">Widgets</a>
