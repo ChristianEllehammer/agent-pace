@@ -236,16 +236,47 @@ struct MobileSyncView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Customize Widgets") {
-                    Toggle("Show \"over / on / under pace\" labels", isOn: $model.displaySettings.showPaceLabels)
-                    Toggle("Show even-pace target tick", isOn: $model.displaySettings.showPaceTick)
+                Section("Presets") {
+                    HStack(spacing: 8) {
+                        Button("Minimal") {
+                            model.displaySettings = .minimalPreset
+                            model.applyDisplaySettings()
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Ultra-Zen") {
+                            model.displaySettings = .ultraZenPreset
+                            model.applyDisplaySettings()
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Detailed") {
+                            model.displaySettings = .detailedPreset
+                            model.applyDisplaySettings()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+
+                Section("Text & Labels") {
+                    Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
+                    Toggle("Header subtitle", isOn: $model.displaySettings.showHeaderSubtitle)
+                    Toggle("Section / column headers", isOn: $model.displaySettings.showColumnHeaders)
+                    Toggle("Window durations (5h / 7d)", isOn: $model.displaySettings.showWindowDurations)
+                    Toggle("Provider names", isOn: $model.displaySettings.showProviderNames)
+                    Toggle("Percentage numbers", isOn: $model.displaySettings.showPercentageText)
+                    Toggle("Reset times", isOn: $model.displaySettings.showResetTime)
+                    Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
+                }
+
+                Section("Visuals & Format") {
+                    Toggle("Provider icons", isOn: $model.displaySettings.showProviderIcons)
+                    Toggle("Even-pace target tick", isOn: $model.displaySettings.showPaceTick)
+                    Toggle("Deficit hatch strip", isOn: $model.displaySettings.showDeficitHatch)
                     Toggle("Show used % instead of left %", isOn: $model.displaySettings.showUsedPercent)
                     Picker("Time Format", selection: $model.displaySettings.use24HourClock) {
                         Text("24h (15:02)").tag(true)
                         Text("12h (3:02pm)").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Show provider icons", isOn: $model.displaySettings.showProviderIcons)
                     Picker("Reset Format", selection: $model.displaySettings.resetTimeStyle) {
                         ForEach(ResetTimeStyle.allCases) { style in
                             Text(style.rawValue).tag(style)

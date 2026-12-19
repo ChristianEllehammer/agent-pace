@@ -66,12 +66,10 @@ AgentPace fetches all three providers **in parallel** using official first-party
 
 Launch `/Applications/AgentPace.app` to open **AgentPace Studio**:
 - Live per-provider data source & fetch latency telemetry (`ms`)
-- **Customize Widgets** panel (applied live to all macOS & iPhone widgets):
-  - Toggle `"over / on / under pace"` text pills (off by default for maximum minimalism)
-  - Toggle even-pace vertical tick & hatched deficit strip
-  - Switch **Remaining %** vs. **Used %**
-  - Choose reset format (**Countdown + Clock**, **Countdown only**, or **Clock only**) & **24h / 12h** clock
-  - Switch color palette (**Traffic Light**, **Provider Brand**, or **Monochrome**) & provider icons
+- **Customize Widgets** panel (one-click **Minimal / Ultra-Zen / Detailed** presets + granular toggles applied live to all macOS & iPhone widgets):
+  - **Text & Labels:** Toggle header title, header subtitle, section/column headers, window durations (`5h`/`7d`), provider names, percentage numbers, reset times, and `"over / on / under pace"` pills
+  - **Visual Elements:** Toggle provider icons, even-pace vertical tick/dot, deficit hatch strip, and color palette (**Traffic Light**, **Provider Brand**, **Monochrome**)
+  - **Numbers & Time:** Switch **Remaining %** vs. **Used %**, reset format (**Countdown + Clock**, **Countdown only**, **Clock only**), and **24h / 12h** clock (also editable per-widget via **Edit Widget**)
 - Preview all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes
 - Click any widget to open the **Interactive Pacing Lab** (Light vs. Dark side-by-side + live What-If sliders)
 - Toggle data sources, inspect security guarantees, install/disable background auto-sync, or export `@2x` Retina PNGs

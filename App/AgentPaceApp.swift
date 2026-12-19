@@ -839,82 +839,132 @@ struct WidgetKindRouter: View {
 struct CustomizeWidgetsSheet: View {
     @ObservedObject var model: StudioViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var previewKind: ShowcaseWidgetKind = .compactAll
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let snap = model.activeSnapshot
+        let quota = snap.quota(for: model.selectedProvider)
+
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label("Customize Widgets", systemImage: "slider.horizontal.3")
                     .font(.title3.bold())
                 Spacer()
-                Button("Reset Defaults") {
-                    model.displaySettings = WidgetDisplaySettings()
-                    model.applyDisplaySettings()
+                HStack(spacing: 6) {
+                    Button("Minimal") {
+                        model.displaySettings = .minimalPreset
+                        model.applyDisplaySettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Ultra-Zen") {
+                        model.displaySettings = .ultraZenPreset
+                        model.applyDisplaySettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Detailed") {
+                        model.displaySettings = .detailedPreset
+                        model.applyDisplaySettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.link)
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
 
-            // Live mini preview of #01 reflecting every toggle immediately
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(model.backdrop.gradient)
-                PaceTickBarsWidgetView(
-                    quota: model.activeSnapshot.quota(for: model.selectedProvider),
-                    now: model.clockNow,
-                    settings: model.displaySettings
-                )
-                .frame(width: 338, height: 158)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
-                .padding(12)
-            }
-
-            GroupBox("Pace & Visuals") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Show \"over / on / under pace\" labels", isOn: $model.displaySettings.showPaceLabels)
-                    Toggle("Show even-pace target tick & deficit hatch", isOn: $model.displaySettings.showPaceTick)
-                    Toggle("Show provider brand icons", isOn: $model.displaySettings.showProviderIcons)
-
-                    Divider()
-
-                    Picker("Color Palette", selection: $model.displaySettings.colorTheme) {
-                        ForEach(PaceColorTheme.allCases) { theme in
-                            Text(theme.rawValue).tag(theme)
-                        }
+            // Live preview switcher + rendered widget
+            VStack(spacing: 8) {
+                Picker("Preview Widget", selection: $previewKind) {
+                    ForEach(ShowcaseWidgetKind.allCases.filter { $0 != .largeAll }) { kind in
+                        Text(kind.rawValue).tag(kind)
                     }
-                    .pickerStyle(.segmented)
                 }
-                .padding(6)
-            }
+                .pickerStyle(.segmented)
+                .labelsHidden()
 
-            GroupBox("Numbers & Reset Clocks") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker("Percentage Mode", selection: $model.displaySettings.showUsedPercent) {
-                        Text("Remaining % (left)").tag(false)
-                        Text("Used % (consumed)").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("Reset Format", selection: $model.displaySettings.resetTimeStyle) {
-                        ForEach(ResetTimeStyle.allCases) { style in
-                            Text(style.rawValue).tag(style)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Picker("Time Format", selection: $model.displaySettings.use24HourClock) {
-                        Text("24-hour (15:02)").tag(true)
-                        Text("12-hour (3:02pm)").tag(false)
-                    }
-                    .pickerStyle(.segmented)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(model.backdrop.gradient)
+                    WidgetKindRouter(kind: previewKind, snapshot: snap, quota: quota, now: model.clockNow)
+                        .frame(width: 338, height: 158)
+                        .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                        .padding(12)
                 }
-                .padding(6)
             }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    GroupBox("Text & Labels") {
+                        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
+                            Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
+                            Toggle("Header subtitle", isOn: $model.displaySettings.showHeaderSubtitle)
+                            Toggle("Section / column headers", isOn: $model.displaySettings.showColumnHeaders)
+                            Toggle("Window durations (5h / 7d)", isOn: $model.displaySettings.showWindowDurations)
+                            Toggle("Provider names", isOn: $model.displaySettings.showProviderNames)
+                            Toggle("Percentage numbers", isOn: $model.displaySettings.showPercentageText)
+                            Toggle("Reset times", isOn: $model.displaySettings.showResetTime)
+                            Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox("Visual Elements") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 18) {
+                                Toggle("Provider icons", isOn: $model.displaySettings.showProviderIcons)
+                                Toggle("Pace tick / dot", isOn: $model.displaySettings.showPaceTick)
+                                Toggle("Deficit hatch", isOn: $model.displaySettings.showDeficitHatch)
+                            }
+                            Divider()
+                            Picker("Color Palette", selection: $model.displaySettings.colorTheme) {
+                                ForEach(PaceColorTheme.allCases) { theme in
+                                    Text(theme.rawValue).tag(theme)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox("Numbers & Time Format") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Picker("Percentage Mode", selection: $model.displaySettings.showUsedPercent) {
+                                Text("Remaining % (left)").tag(false)
+                                Text("Used % (consumed)").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+
+                            HStack(spacing: 12) {
+                                Picker("Reset Format", selection: $model.displaySettings.resetTimeStyle) {
+                                    ForEach(ResetTimeStyle.allCases) { style in
+                                        Text(style.rawValue).tag(style)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+
+                                Picker("Time Format", selection: $model.displaySettings.use24HourClock) {
+                                    Text("24h (15:02)").tag(true)
+                                    Text("12h (3:02pm)").tag(false)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 175)
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+            }
+            .frame(maxHeight: 330)
         }
-        .padding(22)
-        .frame(width: 470)
+        .padding(20)
+        .frame(width: 540)
         .onChange(of: model.displaySettings) { _, _ in
             model.applyDisplaySettings()
         }

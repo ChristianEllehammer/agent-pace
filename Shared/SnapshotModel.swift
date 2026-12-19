@@ -66,30 +66,115 @@ public enum PaceColorTheme: String, CaseIterable, Codable, Sendable, Identifiabl
 }
 
 public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
+    // Text & Labels visibility
+    public var showHeaderTitle: Bool
+    public var showHeaderSubtitle: Bool
+    public var showColumnHeaders: Bool
+    public var showWindowDurations: Bool
+    public var showProviderNames: Bool
+    public var showPercentageText: Bool
+    public var showResetTime: Bool
     public var showPaceLabels: Bool
+
+    // Visual elements visibility
+    public var showProviderIcons: Bool
     public var showPaceTick: Bool
+    public var showDeficitHatch: Bool
+
+    // Format & Palette
     public var showUsedPercent: Bool
     public var resetTimeStyle: ResetTimeStyle
     public var use24HourClock: Bool
     public var colorTheme: PaceColorTheme
-    public var showProviderIcons: Bool
 
     public init(
+        showHeaderTitle: Bool = true,
+        showHeaderSubtitle: Bool = false,
+        showColumnHeaders: Bool = true,
+        showWindowDurations: Bool = false,
+        showProviderNames: Bool = true,
+        showPercentageText: Bool = true,
+        showResetTime: Bool = true,
         showPaceLabels: Bool = false,
+        showProviderIcons: Bool = true,
         showPaceTick: Bool = true,
+        showDeficitHatch: Bool = true,
         showUsedPercent: Bool = false,
         resetTimeStyle: ResetTimeStyle = .both,
         use24HourClock: Bool = true,
-        colorTheme: PaceColorTheme = .semantic,
-        showProviderIcons: Bool = true
+        colorTheme: PaceColorTheme = .semantic
     ) {
+        self.showHeaderTitle = showHeaderTitle
+        self.showHeaderSubtitle = showHeaderSubtitle
+        self.showColumnHeaders = showColumnHeaders
+        self.showWindowDurations = showWindowDurations
+        self.showProviderNames = showProviderNames
+        self.showPercentageText = showPercentageText
+        self.showResetTime = showResetTime
         self.showPaceLabels = showPaceLabels
+        self.showProviderIcons = showProviderIcons
         self.showPaceTick = showPaceTick
+        self.showDeficitHatch = showDeficitHatch
         self.showUsedPercent = showUsedPercent
         self.resetTimeStyle = resetTimeStyle
         self.use24HourClock = use24HourClock
         self.colorTheme = colorTheme
-        self.showProviderIcons = showProviderIcons
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        showHeaderTitle = try c.decodeIfPresent(Bool.self, forKey: .showHeaderTitle) ?? true
+        showHeaderSubtitle = try c.decodeIfPresent(Bool.self, forKey: .showHeaderSubtitle) ?? false
+        showColumnHeaders = try c.decodeIfPresent(Bool.self, forKey: .showColumnHeaders) ?? true
+        showWindowDurations = try c.decodeIfPresent(Bool.self, forKey: .showWindowDurations) ?? false
+        showProviderNames = try c.decodeIfPresent(Bool.self, forKey: .showProviderNames) ?? true
+        showPercentageText = try c.decodeIfPresent(Bool.self, forKey: .showPercentageText) ?? true
+        showResetTime = try c.decodeIfPresent(Bool.self, forKey: .showResetTime) ?? true
+        showPaceLabels = try c.decodeIfPresent(Bool.self, forKey: .showPaceLabels) ?? false
+        showProviderIcons = try c.decodeIfPresent(Bool.self, forKey: .showProviderIcons) ?? true
+        showPaceTick = try c.decodeIfPresent(Bool.self, forKey: .showPaceTick) ?? true
+        showDeficitHatch = try c.decodeIfPresent(Bool.self, forKey: .showDeficitHatch) ?? true
+        showUsedPercent = try c.decodeIfPresent(Bool.self, forKey: .showUsedPercent) ?? false
+        resetTimeStyle = try c.decodeIfPresent(ResetTimeStyle.self, forKey: .resetTimeStyle) ?? .both
+        use24HourClock = try c.decodeIfPresent(Bool.self, forKey: .use24HourClock) ?? true
+        colorTheme = try c.decodeIfPresent(PaceColorTheme.self, forKey: .colorTheme) ?? .semantic
+    }
+
+    // One-click curated presets
+    public static var minimalPreset: WidgetDisplaySettings {
+        WidgetDisplaySettings()
+    }
+
+    public static var ultraZenPreset: WidgetDisplaySettings {
+        WidgetDisplaySettings(
+            showHeaderTitle: false,
+            showHeaderSubtitle: false,
+            showColumnHeaders: false,
+            showWindowDurations: false,
+            showProviderNames: false,
+            showPercentageText: true,
+            showResetTime: true,
+            showPaceLabels: false,
+            showProviderIcons: true,
+            showPaceTick: true,
+            showDeficitHatch: true
+        )
+    }
+
+    public static var detailedPreset: WidgetDisplaySettings {
+        WidgetDisplaySettings(
+            showHeaderTitle: true,
+            showHeaderSubtitle: true,
+            showColumnHeaders: true,
+            showWindowDurations: true,
+            showProviderNames: true,
+            showPercentageText: true,
+            showResetTime: true,
+            showPaceLabels: true,
+            showProviderIcons: true,
+            showPaceTick: true,
+            showDeficitHatch: true
+        )
     }
 
     public static let defaultsKey = "agentpace.displaySettings.v1"
