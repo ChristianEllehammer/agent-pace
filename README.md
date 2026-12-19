@@ -2,7 +2,7 @@
 
 **Website:** https://christianellehammer.github.io/agent-pace/
 
-Clean, standalone **macOS Notification Center** & **free iPhone** widgets for **Codex**, **Claude**, and **Antigravity** — showing what's remaining for your **5-hour session** and **7-day weekly** quotas, **when each resets**, and **how you're pacing** at a single glance.
+Clean, standalone **macOS Notification Center**, **Menu Bar**, & **free iPhone** widgets for **Codex**, **Claude**, **Antigravity**, **Copilot**, **Gemini**, **Cursor**, **Windsurf**, and **OpenRouter** — showing what's remaining for your **5-hour session** and **7-day weekly** quotas, **when each resets**, and **how you're pacing** at a single glance.
 
 **No CodexBar required. No browser cookie scraping. Zero third-party dependencies. 100% Free & MIT Open Source.**
 
@@ -62,17 +62,19 @@ AgentPace fetches all three providers **in parallel** using official first-party
 
 ---
 
-## AgentPace Studio App
+## AgentPace Studio & Menu Bar App
 
-Launch `/Applications/AgentPace.app` to open **AgentPace Studio**:
-- Live per-provider data source & fetch latency telemetry (`ms`)
-- **Customize Widgets** panel (one-click **Minimal / Ultra-Zen / Detailed** presets + granular toggles applied live to all macOS & iPhone widgets):
-  - **Text & Labels:** Toggle header title, header subtitle, section/column headers, window durations (`5h`/`7d`), provider names, percentage numbers, reset times, and `"over / on / under pace"` pills
-  - **Visual Elements:** Toggle provider icons, even-pace vertical tick/dot, deficit hatch strip, and color palette (**Traffic Light**, **Provider Brand**, **Monochrome**)
-  - **Numbers & Time:** Switch **Remaining %** vs. **Used %**, reset format (**Countdown + Clock**, **Countdown only**, **Clock only**), and **24h / 12h** clock (also editable per-widget via **Edit Widget**)
-- Preview all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes
-- Click any widget to open the **Interactive Pacing Lab** (Light vs. Dark side-by-side + live What-If sliders)
-- Toggle data sources, inspect security guarantees, install/disable background auto-sync, or export `@2x` Retina PNGs
+Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS System Settings-style sidebar + optional Menu Bar live readout):
+
+- **Menu Bar Live Indicator & Forecast Popover:** Optional stacked 2-line Retina readout (`99% ▮+31%` / `14% ▮-24%`), compact single-line, or icon-only mode, with a clean provider-switching popover showing workday boundary ticks, warning markers, and live depletion forecasts (`31% in reserve · Lasts until reset · 1.5× headroom` / `24% in deficit · Runs out in 2d 3h`).
+- **Widgets Studio & Interactive Pacing Lab:** Live per-provider data source & fetch latency telemetry (`ms`), preview all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes, click any widget for side-by-side Light vs. Dark + What-If sliders, or export `@2x` Retina PNGs.
+- **Customize Widgets (Live Applied to macOS & iPhone):** One-click **Minimal / Ultra-Zen / Detailed** presets plus 18 granular toggles:
+  - **Text & Labels:** Toggle header title, header subtitle, section/column headers, window durations (`5h`/`7d`), provider names, percentage numbers, reset times, `"over / on / under pace"` pills, and depletion forecast text
+  - **Visual Elements:** Toggle provider icons, even-pace vertical tick/dot, deficit hatch strip, subtle **weekly workday ticks**, **warning threshold markers**, and color palette (**Traffic Light**, **Provider Brand**, **Monochrome**)
+  - **Pacing Schedule & Time:** Switch **7 calendar days** vs. **5 workdays (Mon–Fri)**, **Remaining %** vs. **Used %**, reset format (**Countdown + Clock**, **Countdown only**, **Clock only**), and **24h / 12h** clock (also editable per-widget via **Edit Widget**)
+- **Per-Provider Detail Panes:** Enable/disable individual providers, inspect live sources & latency, customize brand accent colors, and set per-provider alert overrides (**Global / Custom / Off**).
+- **Transition-Based macOS Alerts:** Native notifications for quota depleted/restored, customizable Session & Weekly warning/critical thresholds, pace risk warnings, and window resets.
+- **General, Privacy & Localhost iPhone Sync:** Start at login (`SMAppService`), configurable refresh interval (`1m / 3m / 5m / 15m`), Low Power Mode throttle, dotfiles-safe **Export / Import Preferences** JSON (zero credentials), **Install `agentpace` CLI**, **Disable Keychain access** privacy kill-switch, and an opt-in **127.0.0.1 Bearer-token HTTP snapshot server** ready for `tailscale serve` → iPhone sync.
 
 ---
 

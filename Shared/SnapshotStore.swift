@@ -227,8 +227,8 @@ public enum SnapshotStore {
         return parsed
     }
 
-    /// Optional TLS 1.3 HTTPS pull for iPhone syncing from a user-hosted private snapshot URL (e.g. Tailscale/LAN or private endpoint).
-    public static func syncFromHTTPS(url: URL, now: Date = Date()) async throws -> PaceSnapshot {
+    /// Optional TLS 1.3 HTTPS pull for iPhone syncing from a user-hosted private snapshot URL (e.g. Tailscale Serve or private HTTPS endpoint).
+    public static func syncFromHTTPS(url: URL, bearerToken: String? = nil, now: Date = Date()) async throws -> PaceSnapshot {
         guard url.scheme?.lowercased() == "https" else {
             throw NSError(domain: "AgentPace.Security", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: "Only HTTPS snapshot URLs are allowed."
@@ -243,7 +243,12 @@ public enum SnapshotStore {
 
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(from: url)
+        var req = URLRequest(url: url)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw NSError(domain: "AgentPace.Network", code: 5, userInfo: [
                 NSLocalizedDescriptionKey: "Snapshot endpoint returned non-200 status."
@@ -290,8 +295,9 @@ public enum SnapshotStore {
     #if os(macOS)
     // MARK: - Standalone LaunchAgent Management (Works With or Without CodexBar)
 
-    public static func installLaunchAgent() throws {
+    public static func installLaunchAgent(intervalSeconds: Int = 180) throws {
         let executablePath = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
+        let clampedInterval = max(60, min(3600, intervalSeconds))
 
         var watchPaths: [String] = []
         if let codexBarURL = SnapshotPaths.codexBarSnapshotURL {
@@ -305,7 +311,7 @@ public enum SnapshotStore {
         var plist: [String: Any] = [
             "Label": SnapshotPaths.launchAgentLabel,
             "ProgramArguments": [executablePath, "--sync-once"],
-            "StartInterval": 180,
+            "StartInterval": clampedInterval,
             "RunAtLoad": true,
             "ThrottleInterval": 10,
             "ProcessType": "Background",

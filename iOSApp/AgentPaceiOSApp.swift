@@ -21,6 +21,7 @@ final class MobileStudioViewModel: ObservableObject {
     @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
     @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
     @Published var syncURLString: String = UserDefaults.standard.string(forKey: "agentpace.syncURL") ?? ""
+    @Published var syncBearerToken: String = UserDefaults.standard.string(forKey: "agentpace.syncBearerToken") ?? ""
     @Published var statusMessage: String?
     @Published var isSyncing: Bool = false
 
@@ -41,7 +42,9 @@ final class MobileStudioViewModel: ObservableObject {
 
     func syncFromURL() async {
         let trimmed = syncURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = syncBearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
         UserDefaults.standard.set(trimmed, forKey: "agentpace.syncURL")
+        UserDefaults.standard.set(token, forKey: "agentpace.syncBearerToken")
         guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
             statusMessage = "Enter a valid https:// snapshot URL."
             return
@@ -50,7 +53,7 @@ final class MobileStudioViewModel: ObservableObject {
         defer { isSyncing = false }
 
         do {
-            let loaded = try await SnapshotStore.syncFromHTTPS(url: url)
+            let loaded = try await SnapshotStore.syncFromHTTPS(url: url, bearerToken: token.isEmpty ? nil : token)
             snapshot = loaded
             demoMode = false
             WidgetCenter.shared.reloadAllTimelines()
@@ -239,17 +242,17 @@ struct MobileSyncView: View {
                 Section("Presets") {
                     HStack(spacing: 8) {
                         Button("Minimal") {
-                            model.displaySettings = .minimalPreset
+                            model.displaySettings = model.displaySettings.applyingPreset(.minimalPreset)
                             model.applyDisplaySettings()
                         }
                         .buttonStyle(.bordered)
                         Button("Ultra-Zen") {
-                            model.displaySettings = .ultraZenPreset
+                            model.displaySettings = model.displaySettings.applyingPreset(.ultraZenPreset)
                             model.applyDisplaySettings()
                         }
                         .buttonStyle(.bordered)
                         Button("Detailed") {
-                            model.displaySettings = .detailedPreset
+                            model.displaySettings = model.displaySettings.applyingPreset(.detailedPreset)
                             model.applyDisplaySettings()
                         }
                         .buttonStyle(.bordered)
@@ -265,13 +268,22 @@ struct MobileSyncView: View {
                     Toggle("Percentage numbers", isOn: $model.displaySettings.showPercentageText)
                     Toggle("Reset times", isOn: $model.displaySettings.showResetTime)
                     Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
+                    Toggle("Depletion forecast text", isOn: $model.displaySettings.showForecastText)
                 }
 
                 Section("Visuals & Format") {
                     Toggle("Provider icons", isOn: $model.displaySettings.showProviderIcons)
                     Toggle("Even-pace target tick", isOn: $model.displaySettings.showPaceTick)
                     Toggle("Deficit hatch strip", isOn: $model.displaySettings.showDeficitHatch)
+                    Toggle("Weekly workday ticks", isOn: $model.displaySettings.showWorkdayTicks)
+                    Toggle("Warning threshold markers", isOn: $model.displaySettings.showWarningMarkers)
                     Toggle("Show used % instead of left %", isOn: $model.displaySettings.showUsedPercent)
+                    Picker("Weekly Pace Schedule", selection: $model.displaySettings.paceSchedule) {
+                        ForEach(PaceScheduleMode.allCases) { mode in
+                            Text(mode.shortLabel).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                     Picker("Time Format", selection: $model.displaySettings.use24HourClock) {
                         Text("24h (15:02)").tag(true)
                         Text("12h (3:02pm)").tag(false)
@@ -304,10 +316,13 @@ struct MobileSyncView: View {
                 }
 
                 Section {
-                    TextField("https://your-private-endpoint/agentpace.json", text: $model.syncURLString)
+                    TextField("https://your-mac.ts.net/snapshot.json", text: $model.syncURLString)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                    SecureField("Bearer token (optional)", text: $model.syncBearerToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     Button {
                         Task { await model.syncFromURL() }
                     } label: {
@@ -321,7 +336,7 @@ struct MobileSyncView: View {
                 } header: {
                     Text("Private Mac → iPhone Sync")
                 } footer: {
-                    Text("Your Mac writes a 380-byte zero-PII JSON snapshot with only remaining % and reset timestamps. Host it privately (e.g. Tailscale Serve or private HTTPS URL) or paste via Universal Clipboard below.")
+                    Text("Enable AgentPace's localhost HTTP server on macOS + Tailscale Serve, then paste your HTTPS URL and Bearer token here, or use Universal Clipboard below.")
                 }
 
                 Section("Universal Clipboard Import") {

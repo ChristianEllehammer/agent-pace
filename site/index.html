@@ -258,9 +258,9 @@
 
 <main class="container">
   <div class="hero">
-    <div class="badge">Free &amp; Open Source · macOS 14+ &amp; iOS 17+ · Zero CodexBar Needed</div>
+    <div class="badge">Free &amp; Open Source · macOS 14+ Menu Bar &amp; Widgets · Free iOS 17+ App · Zero CodexBar Needed</div>
     <h1>Know your AI quota pace <span class="grad-text">at a single glance.</span></h1>
-    <p>Six crisp native Notification Center &amp; iPhone widgets for <strong>Codex</strong>, <strong>Claude</strong>, <strong>Antigravity</strong>, <strong>Copilot</strong>, <strong>Gemini</strong>, <strong>Cursor</strong>, <strong>Windsurf</strong> &amp; <strong>OpenRouter</strong>. Remaining %, exact reset countdowns, and one intuitive pace tick—with zero browser cookie scraping.</p>
+    <p>Six crisp native Notification Center &amp; iPhone widgets plus a stacked macOS Menu Bar readout for <strong>Codex</strong>, <strong>Claude</strong>, <strong>Antigravity</strong>, <strong>Copilot</strong>, <strong>Gemini</strong>, <strong>Cursor</strong>, <strong>Windsurf</strong> &amp; <strong>OpenRouter</strong>. Remaining %, exact reset countdowns, workday pacing &amp; depletion forecasts—with zero browser cookie scraping.</p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#install">Install Free on Mac &amp; iPhone</a>
       <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace" target="_blank" rel="noopener">View Source on GitHub</a>
@@ -332,27 +332,27 @@
     <div class="feat-grid">
       <div class="feat">
         <h3>⚡ Works Without CodexBar</h3>
-        <p>Fetches Codex via official <code>codex app-server</code> JSON-RPC, Antigravity via <code>agy usage --json</code>, and Claude via local statusLine hook or opt-in TLS 1.3 OAuth—all in parallel.</p>
+        <p>Fetches Codex via official <code>codex app-server</code> JSON-RPC, Antigravity via <code>agy usage --json</code>, Copilot via <code>gh auth token</code>, and Claude via local hook or opt-in TLS 1.3 OAuth—all in parallel.</p>
+      </div>
+      <div class="feat">
+        <h3>📊 Menu Bar + Depletion Forecasts</h3>
+        <p>Optional stacked 2-line Retina menu bar readout (<code>99% ▮+31%</code> / <code>14% ▮-24%</code>) and forecast popover with 5-workday pacing, workday ticks, and smart macOS alerts.</p>
       </div>
       <div class="feat">
         <h3>🍪 Zero Browser Cookies</h3>
-        <p>Never touches Chrome, Safari, Arc, or Firefox cookie databases. Never asks for Full Disk Access.</p>
+        <p>Never touches Chrome, Safari, Arc, or Firefox cookie databases. Includes a one-click <strong>Disable Keychain access</strong> privacy kill-switch.</p>
       </div>
       <div class="feat">
         <h3>🔒 Zero-Network Sandboxed Widgets</h3>
-        <p>Both macOS and iPhone WidgetKit extensions run in App Sandbox with zero network entitlements—they only read a 380-byte sanitized JSON file.</p>
+        <p>Both macOS and iPhone WidgetKit extensions run in App Sandbox with zero network entitlements—they only read a minimal 0600 zero-PII JSON snapshot.</p>
       </div>
       <div class="feat">
-        <h3>🛡️ Hardened Runtime &amp; No Shell</h3>
-        <p>No <code>/bin/sh -c</code> calls. CLI binaries are resolved from trusted directories with owner and non-world-writable verification plus strict timeouts.</p>
-      </div>
-      <div class="feat">
-        <h3>🧹 Minimal 0600 Zero-PII State</h3>
-        <p>Stored snapshots contain only percentages, window durations, and reset timestamps—zero account IDs, emails, tokens, or spend history.</p>
+        <h3>🛡️ Hardened Runtime &amp; Loopback Sync</h3>
+        <p>No <code>/bin/sh -c</code> calls, ownership-verified CLIs, dotfiles-safe preference export, and an opt-in <code>127.0.0.1</code> Bearer-token server ready for <code>tailscale serve</code> → iPhone sync.</p>
       </div>
       <div class="feat">
         <h3>📱 Free macOS &amp; iPhone Apps</h3>
-        <p>Includes AgentPace Studio for macOS + a free native iPhone app with all 6 Home Screen widgets and 2 Lock Screen widgets. MIT licensed.</p>
+        <p>Native Settings-sidebar macOS Studio + a free native iPhone app with 6 Home Screen widgets, 2 Lock Screen widgets, and 18 live visibility toggles. MIT licensed.</p>
       </div>
     </div>
   </section>

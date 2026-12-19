@@ -1,0 +1,697 @@
+import AppKit
+import Foundation
+import Network
+import Security
+import ServiceManagement
+import SwiftUI
+import UserNotifications
+
+// MARK: - Menu Bar Preferences (Inspired by CodexBar)
+
+public enum MenuBarDisplayStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case stackedTwoLine = "Stacked (Session + Weekly)"
+    case singleLine = "Compact Single Line"
+    case iconOnly = "Icon Only"
+
+    public var id: String { rawValue }
+}
+
+public struct MenuBarPreferences: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var style: MenuBarDisplayStyle
+    public var showPaceDelta: Bool
+    public var colorPaceIndicator: Bool
+    public var reserveIsPositive: Bool
+    public var refreshWhenMenuOpens: Bool
+    public var selectedProviderRaw: String
+
+    public init(
+        enabled: Bool = true,
+        style: MenuBarDisplayStyle = .stackedTwoLine,
+        showPaceDelta: Bool = true,
+        colorPaceIndicator: Bool = true,
+        reserveIsPositive: Bool = true,
+        refreshWhenMenuOpens: Bool = true,
+        selectedProviderRaw: String = TrackedProvider.codex.rawValue
+    ) {
+        self.enabled = enabled
+        self.style = style
+        self.showPaceDelta = showPaceDelta
+        self.colorPaceIndicator = colorPaceIndicator
+        self.reserveIsPositive = reserveIsPositive
+        self.refreshWhenMenuOpens = refreshWhenMenuOpens
+        self.selectedProviderRaw = selectedProviderRaw
+    }
+
+    public var selectedProvider: TrackedProvider {
+        get { TrackedProvider(rawValue: selectedProviderRaw) ?? .codex }
+        set { selectedProviderRaw = newValue.rawValue }
+    }
+
+    public static let defaultsKey = "agentpace.menuBarPrefs.v1"
+
+    public static func loadFromDefaults() -> MenuBarPreferences {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(MenuBarPreferences.self, from: data) else {
+            return MenuBarPreferences()
+        }
+        return decoded
+    }
+
+    public func saveToDefaults() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+// MARK: - Notification Preferences
+
+public struct NotificationPreferences: Codable, Sendable, Equatable {
+    public var quotaDepletedAndRestored: Bool
+    public var thresholdWarnings: Bool
+    public var paceWarnings: Bool
+    public var resetNotifications: Bool
+    public var playSound: Bool
+
+    public init(
+        quotaDepletedAndRestored: Bool = true,
+        thresholdWarnings: Bool = true,
+        paceWarnings: Bool = true,
+        resetNotifications: Bool = false,
+        playSound: Bool = true
+    ) {
+        self.quotaDepletedAndRestored = quotaDepletedAndRestored
+        self.thresholdWarnings = thresholdWarnings
+        self.paceWarnings = paceWarnings
+        self.resetNotifications = resetNotifications
+        self.playSound = playSound
+    }
+
+    public static let defaultsKey = "agentpace.notificationPrefs.v1"
+
+    public static func loadFromDefaults() -> NotificationPreferences {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(NotificationPreferences.self, from: data) else {
+            return NotificationPreferences()
+        }
+        return decoded
+    }
+
+    public func saveToDefaults() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+// MARK: - General & Sync Preferences
+
+public enum RefreshIntervalOption: Int, CaseIterable, Codable, Sendable, Identifiable {
+    case oneMinute = 60
+    case threeMinutes = 180
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+
+    public var id: Int { rawValue }
+
+    public var label: String {
+        switch self {
+        case .oneMinute: return "1 min"
+        case .threeMinutes: return "3 min"
+        case .fiveMinutes: return "5 min"
+        case .fifteenMinutes: return "15 min"
+        }
+    }
+}
+
+public struct GeneralPreferences: Codable, Sendable, Equatable {
+    public var refreshInterval: RefreshIntervalOption
+    public var lowPowerModeThrottle: Bool
+    public var httpServerEnabled: Bool
+    public var httpServerPort: Int
+
+    public init(
+        refreshInterval: RefreshIntervalOption = .threeMinutes,
+        lowPowerModeThrottle: Bool = true,
+        httpServerEnabled: Bool = false,
+        httpServerPort: Int = 8765
+    ) {
+        self.refreshInterval = refreshInterval
+        self.lowPowerModeThrottle = lowPowerModeThrottle
+        self.httpServerEnabled = httpServerEnabled
+        self.httpServerPort = max(1024, min(65535, httpServerPort))
+    }
+
+    public static let defaultsKey = "agentpace.generalPrefs.v1"
+
+    public static func loadFromDefaults() -> GeneralPreferences {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(GeneralPreferences.self, from: data) else {
+            return GeneralPreferences()
+        }
+        return decoded
+    }
+
+    public func saveToDefaults() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+// MARK: - Dotfiles-Safe Portable Preferences (Strictly Zero Credentials / Tokens / Paths)
+
+public struct PortablePreferencesEnvelope: Codable, Sendable {
+    public let schemaVersion: Int
+    public let exportedAt: Date
+    public let displaySettings: WidgetDisplaySettings
+    public let menuBar: MenuBarPreferences
+    public let notifications: NotificationPreferences
+    public let refreshInterval: RefreshIntervalOption
+    public let lowPowerModeThrottle: Bool
+
+    public init(
+        displaySettings: WidgetDisplaySettings,
+        menuBar: MenuBarPreferences,
+        notifications: NotificationPreferences,
+        general: GeneralPreferences
+    ) {
+        self.schemaVersion = 1
+        self.exportedAt = Date()
+        self.displaySettings = displaySettings
+        self.menuBar = menuBar
+        self.notifications = notifications
+        self.refreshInterval = general.refreshInterval
+        self.lowPowerModeThrottle = general.lowPowerModeThrottle
+    }
+}
+
+// MARK: - Retina Menu Bar Image Renderer (Pixel-Perfect 22pt Stacked Readout)
+
+enum MenuBarLabelRenderer {
+    /// Renders a crisp 2x/3x Retina NSImage suitable for macOS's 22pt menu bar height.
+    static func render(
+        quota: ProviderQuota,
+        prefs: MenuBarPreferences,
+        displaySettings: WidgetDisplaySettings,
+        now: Date = Date(),
+        forDarkBackground: Bool? = nil
+    ) -> NSImage {
+        let iconImg = ProviderIconCache.shared.nsImage(for: quota.provider)
+        let isDark: Bool = {
+            if let forced = forDarkBackground { return forced }
+            let match = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            return match == .darkAqua
+        }()
+
+        let primaryColor: NSColor = isDark ? .white : NSColor(white: 0.1, alpha: 1)
+        let secondaryColor: NSColor = isDark ? NSColor(white: 0.88, alpha: 1) : NSColor(white: 0.18, alpha: 1)
+        let goodBarColor = NSColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1)
+        let hotBarColor = NSColor(red: 0.95, green: 0.31, blue: 0.25, alpha: 1)
+        let paceBarColor = NSColor(red: 0.32, green: 0.60, blue: 1.0, alpha: 1)
+
+        func barColor(for status: PaceStatus) -> NSColor {
+            guard prefs.colorPaceIndicator else { return primaryColor.withAlphaComponent(0.65) }
+            switch status {
+            case .good: return goodBarColor
+            case .pace: return paceBarColor
+            case .hot: return hotBarColor
+            }
+        }
+
+        let barHeight: CGFloat = 22
+        let iconSize: CGFloat = 15
+
+        if prefs.style == .iconOnly {
+            let size = NSSize(width: 20, height: barHeight)
+            let image = NSImage(size: size, flipped: false) { _ in
+                iconImg?.draw(in: NSRect(x: 2, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
+                return true
+            }
+            image.isTemplate = false
+            return image
+        }
+
+        let showUsed = displaySettings.showUsedPercent
+        let schedule = displaySettings.paceSchedule
+        let sPct = "\(quota.session.displayedRoundedPercent(showUsed: showUsed))%"
+        let wPct = "\(quota.weekly.displayedRoundedPercent(showUsed: showUsed))%"
+        let sDelta = quota.session.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: now, schedule: schedule)
+        let wDelta = quota.weekly.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: now, schedule: schedule)
+        let sStatus = quota.session.status(at: now, schedule: schedule)
+        let wStatus = quota.weekly.status(at: now, schedule: schedule)
+
+        if prefs.style == .singleLine {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primaryColor]
+            let text = prefs.showPaceDelta ? "\(sPct) · \(wPct) \(wDelta)" : "\(sPct) · \(wPct)"
+            let attrStr = NSAttributedString(string: text, attributes: attrs)
+            let textSize = attrStr.size()
+            let totalWidth = ceil(iconSize + 5 + textSize.width + 4)
+
+            let image = NSImage(size: NSSize(width: totalWidth, height: barHeight), flipped: false) { _ in
+                iconImg?.draw(in: NSRect(x: 1, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
+                attrStr.draw(at: NSPoint(x: iconSize + 5, y: (barHeight - textSize.height) / 2))
+                return true
+            }
+            image.isTemplate = false
+            return image
+        }
+
+        // Stacked 2-line style (inspired by CodexBar screenshot #24)
+        let lineFont = NSFont.monospacedDigitSystemFont(ofSize: 9.4, weight: .semibold)
+        let pctAttrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: primaryColor]
+        let deltaAttrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: secondaryColor]
+
+        let sPctStr = NSAttributedString(string: sPct, attributes: pctAttrs)
+        let wPctStr = NSAttributedString(string: wPct, attributes: pctAttrs)
+        let sDeltaStr = NSAttributedString(string: sDelta, attributes: deltaAttrs)
+        let wDeltaStr = NSAttributedString(string: wDelta, attributes: deltaAttrs)
+
+        let maxPctW = max(sPctStr.size().width, wPctStr.size().width)
+        let pillW: CGFloat = prefs.showPaceDelta ? 4.5 : 0
+        let maxDeltaW: CGFloat = prefs.showPaceDelta ? max(sDeltaStr.size().width, wDeltaStr.size().width) : 0
+        let textX: CGFloat = iconSize + 5
+        let totalWidth = ceil(textX + maxPctW + (prefs.showPaceDelta ? (2.5 + pillW + 2.5 + maxDeltaW) : 0) + 2)
+
+        let image = NSImage(size: NSSize(width: totalWidth, height: barHeight), flipped: false) { _ in
+            iconImg?.draw(in: NSRect(x: 0.5, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
+
+            // Line 1 (top = Session)
+            let topY: CGFloat = 11.0
+            sPctStr.draw(at: NSPoint(x: textX, y: topY))
+            if prefs.showPaceDelta {
+                let pillX = textX + maxPctW + 2.5
+                let pillRect = NSRect(x: pillX, y: topY + 2.0, width: 3.0, height: 7.5)
+                barColor(for: sStatus).setFill()
+                NSBezierPath(roundedRect: pillRect, xRadius: 1.2, yRadius: 1.2).fill()
+                sDeltaStr.draw(at: NSPoint(x: pillX + 5.0, y: topY))
+            }
+
+            // Line 2 (bottom = Weekly)
+            let botY: CGFloat = 0.5
+            wPctStr.draw(at: NSPoint(x: textX, y: botY))
+            if prefs.showPaceDelta {
+                let pillX = textX + maxPctW + 2.5
+                let pillRect = NSRect(x: pillX, y: botY + 2.0, width: 3.0, height: 7.5)
+                barColor(for: wStatus).setFill()
+                NSBezierPath(roundedRect: pillRect, xRadius: 1.2, yRadius: 1.2).fill()
+                wDeltaStr.draw(at: NSPoint(x: pillX + 5.0, y: botY))
+            }
+
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+}
+
+// MARK: - Smart Quota Notification Engine (Zero Spam, Transition-Based)
+
+final class QuotaNotificationManager: @unchecked Sendable {
+    static let shared = QuotaNotificationManager()
+
+    private struct ProviderAlertState: Codable {
+        var sessionLeft: Int
+        var weeklyLeft: Int
+        var sessionPaceAlerted: Bool
+        var weeklyPaceAlerted: Bool
+    }
+
+    private let stateKey = "agentpace.alertState.v1"
+
+    func requestAuthorizationIfNeeded() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func evaluate(
+        snapshot: PaceSnapshot,
+        notifPrefs: NotificationPreferences,
+        displaySettings: WidgetDisplaySettings,
+        now: Date = Date()
+    ) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        var state = loadState()
+
+        for (provider, quota) in snapshot.providers {
+            guard displaySettings.isProviderEnabled(provider) else { continue }
+
+            let sLeft = quota.session.roundedLeft
+            let wLeft = quota.weekly.roundedLeft
+            let prev = state[provider.rawValue]
+            let thresholds = displaySettings.effectiveThresholds(for: provider)
+
+            if let prev {
+                // 1. Depleted & Restored
+                if notifPrefs.quotaDepletedAndRestored {
+                    if prev.sessionLeft > 0 && sLeft == 0 {
+                        post(
+                            title: "\(provider.displayName) Session Depleted",
+                            body: "Session quota reached 0%. Resets in \(quota.session.countdownString(from: now)).",
+                            sound: notifPrefs.playSound
+                        )
+                    } else if prev.sessionLeft == 0 && sLeft > 0 {
+                        post(
+                            title: "\(provider.displayName) Session Restored",
+                            body: "Session quota is available again (\(sLeft)% left).",
+                            sound: notifPrefs.playSound
+                        )
+                    }
+                }
+
+                // 2. Threshold Crossings (Warning & Critical)
+                if notifPrefs.thresholdWarnings, let thr = thresholds {
+                    if prev.sessionLeft > thr.sessionCritical && sLeft <= thr.sessionCritical && sLeft > 0 {
+                        post(
+                            title: "\(provider.displayName) Session Critical (\(sLeft)% left)",
+                            body: "Crossed \(thr.sessionCritical)% critical threshold · Resets in \(quota.session.countdownString(from: now)).",
+                            sound: notifPrefs.playSound
+                        )
+                    } else if prev.sessionLeft > thr.sessionWarning && sLeft <= thr.sessionWarning && sLeft > thr.sessionCritical {
+                        post(
+                            title: "\(provider.displayName) Session Low (\(sLeft)% left)",
+                            body: "Crossed \(thr.sessionWarning)% warning threshold · Resets in \(quota.session.countdownString(from: now)).",
+                            sound: notifPrefs.playSound
+                        )
+                    }
+
+                    if prev.weeklyLeft > thr.weeklyCritical && wLeft <= thr.weeklyCritical && wLeft > 0 {
+                        post(
+                            title: "\(provider.displayName) Weekly Critical (\(wLeft)% left)",
+                            body: "Crossed \(thr.weeklyCritical)% critical threshold · Resets in \(quota.weekly.countdownString(from: now)).",
+                            sound: notifPrefs.playSound
+                        )
+                    } else if prev.weeklyLeft > thr.weeklyWarning && wLeft <= thr.weeklyWarning && wLeft > thr.weeklyCritical {
+                        post(
+                            title: "\(provider.displayName) Weekly Low (\(wLeft)% left)",
+                            body: "Crossed \(thr.weeklyWarning)% warning threshold · Resets in \(quota.weekly.countdownString(from: now)).",
+                            sound: notifPrefs.playSound
+                        )
+                    }
+                }
+
+                // 3. Reset Notifications
+                if notifPrefs.resetNotifications {
+                    if sLeft - prev.sessionLeft >= 30 {
+                        post(
+                            title: "\(provider.displayName) Session Reset",
+                            body: "Session quota refreshed to \(sLeft)% left.",
+                            sound: notifPrefs.playSound
+                        )
+                    }
+                    if wLeft - prev.weeklyLeft >= 30 {
+                        post(
+                            title: "\(provider.displayName) Weekly Reset",
+                            body: "Weekly quota refreshed to \(wLeft)% left.",
+                            sound: notifPrefs.playSound
+                        )
+                    }
+                }
+            }
+
+            // 4. Pace Warnings (alert once until back on pace)
+            let sPaceHot = quota.session.willRunOutBeforeReset(at: now, schedule: displaySettings.paceSchedule)
+            let wPaceHot = quota.weekly.willRunOutBeforeReset(at: now, schedule: displaySettings.paceSchedule)
+            var sAlerted = prev?.sessionPaceAlerted ?? false
+            var wAlerted = prev?.weeklyPaceAlerted ?? false
+
+            if notifPrefs.paceWarnings {
+                if sPaceHot && !sAlerted && prev != nil {
+                    post(
+                        title: "\(provider.displayName) Session Running Hot",
+                        body: quota.session.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
+                        sound: notifPrefs.playSound
+                    )
+                    sAlerted = true
+                } else if !sPaceHot {
+                    sAlerted = false
+                }
+
+                if wPaceHot && !wAlerted && prev != nil {
+                    post(
+                        title: "\(provider.displayName) Weekly Running Hot",
+                        body: quota.weekly.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
+                        sound: notifPrefs.playSound
+                    )
+                    wAlerted = true
+                } else if !wPaceHot {
+                    wAlerted = false
+                }
+            }
+
+            state[provider.rawValue] = ProviderAlertState(
+                sessionLeft: sLeft,
+                weeklyLeft: wLeft,
+                sessionPaceAlerted: sAlerted,
+                weeklyPaceAlerted: wAlerted
+            )
+        }
+
+        saveState(state)
+    }
+
+    func sendTestNotification(playSound: Bool) {
+        requestAuthorizationIfNeeded()
+        post(
+            title: "AgentPace Alerts Ready",
+            body: "Threshold, pace, and reset alerts are active for your enabled AI providers.",
+            sound: playSound
+        )
+    }
+
+    private func post(title: String, body: String, sound: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        if sound {
+            content.sound = .default
+        }
+        let req = UNNotificationRequest(identifier: "agentpace-\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    private func loadState() -> [String: ProviderAlertState] {
+        guard let data = UserDefaults.standard.data(forKey: stateKey),
+              let decoded = try? JSONDecoder().decode([String: ProviderAlertState].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func saveState(_ state: [String: ProviderAlertState]) {
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: stateKey)
+        }
+    }
+}
+
+// MARK: - Secure Localhost-Only HTTP Sync Server (127.0.0.1 + Bearer Token, Zero Dependencies)
+
+final class LocalSnapshotHTTPServer: @unchecked Sendable {
+    static let shared = LocalSnapshotHTTPServer()
+
+    private let queue = DispatchQueue(label: "com.christian.agentpace.httpserver", qos: .utility)
+    private var listener: NWListener?
+    private var currentPort: UInt16 = 8765
+    private var snapshotProvider: () -> Data? = {
+        guard let snap = SnapshotStore.loadSnapshot() else { return nil }
+        return try? SnapshotStore.encodeNormalized(snap)
+    }
+
+    private(set) var isRunning: Bool = false
+    private(set) var lastError: String?
+
+    private var tokenFileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("AgentPace", isDirectory: true).appendingPathComponent(".server-token")
+    }
+
+    func currentToken() -> String {
+        if let existing = try? String(contentsOf: tokenFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           existing.count >= 32 {
+            return existing
+        }
+        return regenerateToken()
+    }
+
+    @discardableResult
+    func regenerateToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        let dir = tokenFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        FileManager.default.createFile(atPath: tokenFileURL.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFileURL.path)
+        return token
+    }
+
+    func start(port: Int, snapshotProvider: @escaping () -> Data?) {
+        stop()
+        self.snapshotProvider = snapshotProvider
+        let clampedPort = UInt16(max(1024, min(65535, port)))
+        self.currentPort = clampedPort
+        let expectedToken = currentToken()
+
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: clampedPort)!)
+            let newListener = try NWListener(using: params)
+
+            newListener.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    self?.isRunning = true
+                    self?.lastError = nil
+                case .failed(let err):
+                    self?.isRunning = false
+                    self?.lastError = err.localizedDescription
+                case .cancelled:
+                    self?.isRunning = false
+                default:
+                    break
+                }
+            }
+
+            newListener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn, expectedToken: expectedToken)
+            }
+
+            listener = newListener
+            newListener.start(queue: queue)
+            isRunning = true
+            lastError = nil
+        } catch {
+            isRunning = false
+            lastError = error.localizedDescription
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+        isRunning = false
+    }
+
+    private func handleConnection(_ connection: NWConnection, expectedToken: String) {
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
+            guard let self, let data, let reqText = String(data: data, encoding: .utf8) else {
+                connection.cancel()
+                return
+            }
+
+            let lines = reqText.components(separatedBy: "\r\n")
+            let requestLine = lines.first ?? ""
+            let parts = requestLine.split(separator: " ")
+            let method = parts.count > 0 ? String(parts[0]) : ""
+            let path = parts.count > 1 ? String(parts[1]) : ""
+
+            guard method == "GET" else {
+                self.sendHTTP(connection, status: "405 Method Not Allowed", body: Data("{\"error\":\"method_not_allowed\"}".utf8))
+                return
+            }
+
+            // Constant-time Bearer token check
+            var authHeader = ""
+            for line in lines.dropFirst() {
+                if line.lowercased().hasPrefix("authorization:") {
+                    authHeader = line.dropFirst("authorization:".count).trimmingCharacters(in: .whitespaces)
+                    break
+                }
+            }
+            let expectedHeader = "Bearer \(expectedToken)"
+            guard Self.constantTimeEquals(authHeader, expectedHeader) else {
+                self.sendHTTP(connection, status: "401 Unauthorized", body: Data("{\"error\":\"unauthorized\"}".utf8))
+                return
+            }
+
+            if path == "/health" {
+                self.sendHTTP(connection, status: "200 OK", body: Data("{\"status\":\"ok\",\"bind\":\"127.0.0.1\"}".utf8))
+                return
+            }
+
+            if path == "/snapshot.json" || path == "/" {
+                if let json = self.snapshotProvider() {
+                    self.sendHTTP(connection, status: "200 OK", body: json)
+                } else {
+                    self.sendHTTP(connection, status: "503 Service Unavailable", body: Data("{\"error\":\"no_snapshot\"}".utf8))
+                }
+                return
+            }
+
+            self.sendHTTP(connection, status: "404 Not Found", body: Data("{\"error\":\"not_found\"}".utf8))
+        }
+    }
+
+    private func sendHTTP(_ connection: NWConnection, status: String, body: Data) {
+        let header =
+            "HTTP/1.1 \(status)\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: \(body.count)\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Connection: close\r\n\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+        connection.send(content: payload, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8)
+        let bb = Array(b.utf8)
+        guard ab.count == bb.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<ab.count {
+            diff |= ab[i] ^ bb[i]
+        }
+        return diff == 0
+    }
+}
+
+// MARK: - macOS System Integration (Login Item & CLI Symlink)
+
+enum SystemIntegrationHelper {
+    static var isLaunchAtLoginEnabled: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    static func setLaunchAtLogin(_ enabled: Bool) throws {
+        if enabled {
+            try SMAppService.mainApp.register()
+        } else {
+            try SMAppService.mainApp.unregister()
+        }
+    }
+
+    static func installCLISymlink() throws -> String {
+        let executable = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
+        let candidates = [
+            "/opt/homebrew/bin/agentpace",
+            "/usr/local/bin/agentpace",
+            (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/agentpace"),
+        ]
+        let fm = FileManager.default
+        for dest in candidates {
+            let parent = (dest as NSString).deletingLastPathComponent
+            if !fm.fileExists(atPath: parent) {
+                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            }
+            guard fm.isWritableFile(atPath: parent) else { continue }
+            if fm.fileExists(atPath: dest) || (try? fm.attributesOfItem(atPath: dest)) != nil {
+                try? fm.removeItem(atPath: dest)
+            }
+            try fm.createSymbolicLink(atPath: dest, withDestinationPath: executable)
+            return dest
+        }
+        throw NSError(domain: "AgentPace.CLI", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "No writable bin directory found (/opt/homebrew/bin, /usr/local/bin, or ~/.local/bin)."
+        ])
+    }
+}

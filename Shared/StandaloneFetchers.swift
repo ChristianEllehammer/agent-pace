@@ -31,23 +31,39 @@ public struct ProviderFetchResult: Sendable {
 public struct FetchPreferences: Sendable {
     public var allowClaudeKeychainOAuth: Bool
     public var allowCodexBarFallback: Bool
+    public var disableKeychainAccess: Bool
 
-    public init(allowClaudeKeychainOAuth: Bool = true, allowCodexBarFallback: Bool = true) {
+    public init(
+        allowClaudeKeychainOAuth: Bool = true,
+        allowCodexBarFallback: Bool = true,
+        disableKeychainAccess: Bool = false
+    ) {
         self.allowClaudeKeychainOAuth = allowClaudeKeychainOAuth
         self.allowCodexBarFallback = allowCodexBarFallback
+        self.disableKeychainAccess = disableKeychainAccess
+    }
+
+    public var effectiveClaudeKeychainOAuth: Bool {
+        allowClaudeKeychainOAuth && !disableKeychainAccess
     }
 
     public static func loadFromDefaults() -> FetchPreferences {
         let d = UserDefaults.standard
         let claude = d.object(forKey: "allowClaudeKeychainOAuth") as? Bool ?? true
         let fallback = d.object(forKey: "allowCodexBarFallback") as? Bool ?? true
-        return FetchPreferences(allowClaudeKeychainOAuth: claude, allowCodexBarFallback: fallback)
+        let disableKC = d.object(forKey: "disableKeychainAccess") as? Bool ?? false
+        return FetchPreferences(
+            allowClaudeKeychainOAuth: claude,
+            allowCodexBarFallback: fallback,
+            disableKeychainAccess: disableKC
+        )
     }
 
     public func saveToDefaults() {
         let d = UserDefaults.standard
         d.set(allowClaudeKeychainOAuth, forKey: "allowClaudeKeychainOAuth")
         d.set(allowCodexBarFallback, forKey: "allowCodexBarFallback")
+        d.set(disableKeychainAccess, forKey: "disableKeychainAccess")
     }
 }
 
@@ -231,7 +247,7 @@ public enum StandaloneQuotaFetcher {
         now: Date = Date()
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
         async let codexTask = fetchCodex(now: now)
-        async let claudeTask = fetchClaude(allowKeychainOAuth: preferences.allowClaudeKeychainOAuth, now: now)
+        async let claudeTask = fetchClaude(allowKeychainOAuth: preferences.effectiveClaudeKeychainOAuth, now: now)
         async let agyTask = fetchAntigravity(now: now)
         async let copilotTask = fetchCopilot(now: now)
         async let dropInsTask = fetchDropInProviders(now: now)

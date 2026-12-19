@@ -41,6 +41,62 @@ public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiab
         case .openrouter: return Color(red: 0.388, green: 0.400, blue: 0.945)
         }
     }
+
+    public var defaultAccentHex: String {
+        switch self {
+        case .codex: return "#4F5EF7"
+        case .claude: return "#D97757"
+        case .antigravity: return "#4185F4"
+        case .gemini: return "#4285F4"
+        case .copilot: return "#8B5CF6"
+        case .cursor: return "#14B8A6"
+        case .windsurf: return "#06B6D4"
+        case .openrouter: return "#6366F1"
+        }
+    }
+
+    public func resolvedAccentColor(settings: WidgetDisplaySettings) -> Color {
+        if let hex = settings.customAccentHex[rawValue], let custom = Color(agentPaceHex: hex) {
+            return custom
+        }
+        return accentColor
+    }
+
+    public var statusPageURL: URL? {
+        switch self {
+        case .codex: return URL(string: "https://status.openai.com")
+        case .claude: return URL(string: "https://status.anthropic.com")
+        case .antigravity, .gemini: return URL(string: "https://status.cloud.google.com")
+        case .copilot: return URL(string: "https://www.githubstatus.com")
+        case .cursor: return URL(string: "https://status.cursor.com")
+        case .windsurf: return URL(string: "https://status.windsurf.com")
+        case .openrouter: return URL(string: "https://status.openrouter.ai")
+        }
+    }
+
+    public var usageDashboardURL: URL? {
+        switch self {
+        case .codex: return URL(string: "https://chatgpt.com/codex/settings/usage")
+        case .claude: return URL(string: "https://claude.ai/settings/usage")
+        case .antigravity: return URL(string: "https://aistudio.google.com")
+        case .gemini: return URL(string: "https://aistudio.google.com")
+        case .copilot: return URL(string: "https://github.com/settings/copilot")
+        case .cursor: return URL(string: "https://www.cursor.com/settings")
+        case .windsurf: return URL(string: "https://windsurf.com/subscription")
+        case .openrouter: return URL(string: "https://openrouter.ai/credits")
+        }
+    }
+}
+
+public extension Color {
+    init?(agentPaceHex hex: String) {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+        guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else { return nil }
+        let r = Double((val >> 16) & 0xFF) / 255.0
+        let g = Double((val >> 8) & 0xFF) / 255.0
+        let b = Double(val & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b)
+    }
 }
 
 public enum PaceStatus: String, Sendable {
@@ -65,6 +121,57 @@ public enum PaceColorTheme: String, CaseIterable, Codable, Sendable, Identifiabl
     public var id: String { rawValue }
 }
 
+public enum PaceScheduleMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case calendar7 = "7 Calendar Days"
+    case workdays5 = "5 Workdays (Mon–Fri)"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .calendar7: return "7 days"
+        case .workdays5: return "5 workdays"
+        }
+    }
+}
+
+public struct QuotaWarningThresholds: Codable, Sendable, Equatable {
+    public var sessionWarning: Int
+    public var sessionCritical: Int
+    public var weeklyWarning: Int
+    public var weeklyCritical: Int
+
+    public init(
+        sessionWarning: Int = 50,
+        sessionCritical: Int = 20,
+        weeklyWarning: Int = 25,
+        weeklyCritical: Int = 10
+    ) {
+        self.sessionWarning = max(1, min(99, sessionWarning))
+        self.sessionCritical = max(1, min(99, sessionCritical))
+        self.weeklyWarning = max(1, min(99, weeklyWarning))
+        self.weeklyCritical = max(1, min(99, weeklyCritical))
+    }
+}
+
+public enum ProviderWarningOverrideMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case global = "Global"
+    case custom = "Custom"
+    case off = "Off"
+
+    public var id: String { rawValue }
+}
+
+public struct ProviderWarningOverride: Codable, Sendable, Equatable {
+    public var mode: ProviderWarningOverrideMode
+    public var thresholds: QuotaWarningThresholds
+
+    public init(mode: ProviderWarningOverrideMode = .global, thresholds: QuotaWarningThresholds = QuotaWarningThresholds()) {
+        self.mode = mode
+        self.thresholds = thresholds
+    }
+}
+
 public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     // Text & Labels visibility
     public var showHeaderTitle: Bool
@@ -75,17 +182,27 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     public var showPercentageText: Bool
     public var showResetTime: Bool
     public var showPaceLabels: Bool
+    public var showForecastText: Bool
 
     // Visual elements visibility
     public var showProviderIcons: Bool
     public var showPaceTick: Bool
     public var showDeficitHatch: Bool
+    public var showWorkdayTicks: Bool
+    public var showWarningMarkers: Bool
 
-    // Format & Palette
+    // Format, Schedule & Palette
     public var showUsedPercent: Bool
     public var resetTimeStyle: ResetTimeStyle
     public var use24HourClock: Bool
     public var colorTheme: PaceColorTheme
+    public var paceSchedule: PaceScheduleMode
+
+    // Provider Visibility, Accent Colors & Thresholds
+    public var disabledProviders: [String]
+    public var customAccentHex: [String: String]
+    public var warningThresholds: QuotaWarningThresholds
+    public var providerWarningOverrides: [String: ProviderWarningOverride]
 
     public init(
         showHeaderTitle: Bool = true,
@@ -96,13 +213,21 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         showPercentageText: Bool = true,
         showResetTime: Bool = true,
         showPaceLabels: Bool = false,
+        showForecastText: Bool = false,
         showProviderIcons: Bool = true,
         showPaceTick: Bool = true,
         showDeficitHatch: Bool = true,
+        showWorkdayTicks: Bool = false,
+        showWarningMarkers: Bool = false,
         showUsedPercent: Bool = false,
         resetTimeStyle: ResetTimeStyle = .both,
         use24HourClock: Bool = true,
-        colorTheme: PaceColorTheme = .semantic
+        colorTheme: PaceColorTheme = .semantic,
+        paceSchedule: PaceScheduleMode = .calendar7,
+        disabledProviders: [String] = [],
+        customAccentHex: [String: String] = [:],
+        warningThresholds: QuotaWarningThresholds = QuotaWarningThresholds(),
+        providerWarningOverrides: [String: ProviderWarningOverride] = [:]
     ) {
         self.showHeaderTitle = showHeaderTitle
         self.showHeaderSubtitle = showHeaderSubtitle
@@ -112,13 +237,21 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         self.showPercentageText = showPercentageText
         self.showResetTime = showResetTime
         self.showPaceLabels = showPaceLabels
+        self.showForecastText = showForecastText
         self.showProviderIcons = showProviderIcons
         self.showPaceTick = showPaceTick
         self.showDeficitHatch = showDeficitHatch
+        self.showWorkdayTicks = showWorkdayTicks
+        self.showWarningMarkers = showWarningMarkers
         self.showUsedPercent = showUsedPercent
         self.resetTimeStyle = resetTimeStyle
         self.use24HourClock = use24HourClock
         self.colorTheme = colorTheme
+        self.paceSchedule = paceSchedule
+        self.disabledProviders = disabledProviders
+        self.customAccentHex = customAccentHex
+        self.warningThresholds = warningThresholds
+        self.providerWarningOverrides = providerWarningOverrides
     }
 
     public init(from decoder: Decoder) throws {
@@ -131,16 +264,46 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         showPercentageText = try c.decodeIfPresent(Bool.self, forKey: .showPercentageText) ?? true
         showResetTime = try c.decodeIfPresent(Bool.self, forKey: .showResetTime) ?? true
         showPaceLabels = try c.decodeIfPresent(Bool.self, forKey: .showPaceLabels) ?? false
+        showForecastText = try c.decodeIfPresent(Bool.self, forKey: .showForecastText) ?? false
         showProviderIcons = try c.decodeIfPresent(Bool.self, forKey: .showProviderIcons) ?? true
         showPaceTick = try c.decodeIfPresent(Bool.self, forKey: .showPaceTick) ?? true
         showDeficitHatch = try c.decodeIfPresent(Bool.self, forKey: .showDeficitHatch) ?? true
+        showWorkdayTicks = try c.decodeIfPresent(Bool.self, forKey: .showWorkdayTicks) ?? false
+        showWarningMarkers = try c.decodeIfPresent(Bool.self, forKey: .showWarningMarkers) ?? false
         showUsedPercent = try c.decodeIfPresent(Bool.self, forKey: .showUsedPercent) ?? false
         resetTimeStyle = try c.decodeIfPresent(ResetTimeStyle.self, forKey: .resetTimeStyle) ?? .both
         use24HourClock = try c.decodeIfPresent(Bool.self, forKey: .use24HourClock) ?? true
         colorTheme = try c.decodeIfPresent(PaceColorTheme.self, forKey: .colorTheme) ?? .semantic
+        paceSchedule = try c.decodeIfPresent(PaceScheduleMode.self, forKey: .paceSchedule) ?? .calendar7
+        disabledProviders = try c.decodeIfPresent([String].self, forKey: .disabledProviders) ?? []
+        customAccentHex = try c.decodeIfPresent([String: String].self, forKey: .customAccentHex) ?? [:]
+        warningThresholds = try c.decodeIfPresent(QuotaWarningThresholds.self, forKey: .warningThresholds) ?? QuotaWarningThresholds()
+        providerWarningOverrides = try c.decodeIfPresent([String: ProviderWarningOverride].self, forKey: .providerWarningOverrides) ?? [:]
     }
 
-    // One-click curated presets
+    public func isProviderEnabled(_ provider: TrackedProvider) -> Bool {
+        !disabledProviders.contains(provider.rawValue)
+    }
+
+    public mutating func setProvider(_ provider: TrackedProvider, enabled: Bool) {
+        disabledProviders.removeAll { $0 == provider.rawValue }
+        if !enabled {
+            disabledProviders.append(provider.rawValue)
+        }
+    }
+
+    public func effectiveThresholds(for provider: TrackedProvider) -> QuotaWarningThresholds? {
+        if let ov = providerWarningOverrides[provider.rawValue] {
+            switch ov.mode {
+            case .global: return warningThresholds
+            case .custom: return ov.thresholds
+            case .off: return nil
+            }
+        }
+        return warningThresholds
+    }
+
+    // One-click curated presets (preserve user's provider enablement & custom colors)
     public static var minimalPreset: WidgetDisplaySettings {
         WidgetDisplaySettings()
     }
@@ -155,9 +318,12 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
             showPercentageText: true,
             showResetTime: true,
             showPaceLabels: false,
+            showForecastText: false,
             showProviderIcons: true,
             showPaceTick: true,
-            showDeficitHatch: true
+            showDeficitHatch: true,
+            showWorkdayTicks: false,
+            showWarningMarkers: false
         )
     }
 
@@ -171,10 +337,24 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
             showPercentageText: true,
             showResetTime: true,
             showPaceLabels: true,
+            showForecastText: true,
             showProviderIcons: true,
             showPaceTick: true,
-            showDeficitHatch: true
+            showDeficitHatch: true,
+            showWorkdayTicks: true,
+            showWarningMarkers: true
         )
+    }
+
+    public func applyingPreset(_ preset: WidgetDisplaySettings) -> WidgetDisplaySettings {
+        var copy = preset
+        copy.disabledProviders = disabledProviders
+        copy.customAccentHex = customAccentHex
+        copy.warningThresholds = warningThresholds
+        copy.providerWarningOverrides = providerWarningOverrides
+        copy.use24HourClock = use24HourClock
+        copy.paceSchedule = paceSchedule
+        return copy
     }
 
     public static let defaultsKey = "agentpace.displaySettings.v1"
@@ -320,37 +500,165 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         showUsed ? max(0, min(100, 100.0 - leftPercent)) : leftPercent
     }
 
-    public func displayedTargetPercent(showUsed: Bool) -> Double {
-        showUsed ? max(0, min(100, 100.0 - timeLeftPercent)) : timeLeftPercent
+    public func displayedTargetPercent(showUsed: Bool, schedule: PaceScheduleMode = .calendar7, now: Date = Date()) -> Double {
+        let targetLeft = effectiveTimeLeftPercent(at: now, schedule: schedule)
+        return showUsed ? max(0, min(100, 100.0 - targetLeft)) : targetLeft
     }
 
     public func displayedRoundedPercent(showUsed: Bool) -> Int {
         Int(displayedPercent(showUsed: showUsed).rounded())
     }
 
+    public var isWeeklyWindow: Bool {
+        windowMinutes >= 7200 // >= 5 days
+    }
+
+    /// Computes remaining time % under either 7 calendar days or 5 workdays (Mon–Fri) for weekly windows.
+    public func effectiveTimeLeftPercent(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> Double {
+        guard schedule == .workdays5, isWeeklyWindow, let resetsAt else {
+            return timeLeftPercent
+        }
+        let totalSeconds = Double(max(1, windowMinutes)) * 60.0
+        let windowStart = resetsAt.addingTimeInterval(-totalSeconds)
+        let totalWork = Self.workdaySeconds(from: windowStart, to: resetsAt)
+        guard totalWork > 60 else { return timeLeftPercent }
+        let remWork = Self.workdaySeconds(from: now, to: resetsAt)
+        return max(0, min(100, (remWork / totalWork) * 100.0))
+    }
+
+    private static func workdaySeconds(from start: Date, to end: Date) -> TimeInterval {
+        guard end > start else { return 0 }
+        let cal = Calendar.current
+        var cursor = start
+        var total: TimeInterval = 0
+        // Iterate day-by-day (at most ~32 iterations for monthly, ~8 for weekly)
+        var safety = 0
+        while cursor < end && safety < 40 {
+            safety += 1
+            let nextDay = cal.nextDate(after: cursor, matching: DateComponents(hour: 0, minute: 0, second: 0), matchingPolicy: .nextTime) ?? end
+            let segEnd = min(nextDay, end)
+            let weekday = cal.component(.weekday, from: cursor) // 1=Sun, 7=Sat
+            if weekday != 1 && weekday != 7 {
+                total += segEnd.timeIntervalSince(cursor)
+            }
+            cursor = segEnd
+        }
+        return total
+    }
+
+    /// Subtle day/workday boundary ticks (0...1 along the bar) for weekly windows.
+    public func workdayTickFractions(schedule: PaceScheduleMode) -> [Double] {
+        guard isWeeklyWindow else { return [] }
+        let count = (schedule == .workdays5) ? 5 : 7
+        return (1..<count).map { Double($0) / Double(count) }
+    }
+
     public var paceDelta: Int {
         Int((leftPercent - timeLeftPercent).rounded())
     }
 
+    public func paceDelta(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> Int {
+        Int((leftPercent - effectiveTimeLeftPercent(at: now, schedule: schedule)).rounded())
+    }
+
     public var status: PaceStatus {
-        let d = paceDelta
+        status(forDelta: paceDelta)
+    }
+
+    public func status(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> PaceStatus {
+        status(forDelta: paceDelta(at: now, schedule: schedule))
+    }
+
+    private func status(forDelta d: Int) -> PaceStatus {
         if d < -5 { return .hot }
         if d > 5 { return .good }
         return .pace
     }
 
-    public var paceBadgeLong: String {
-        let d = paceDelta
+    public func paceBadgeLong(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> String {
+        let d = paceDelta(at: now, schedule: schedule)
         if d < -5 { return "\(abs(d))% over pace" }
         if d > 5 { return "\(d)% under pace" }
         return "On pace"
     }
 
-    public var paceBadgeShort: String {
-        let d = paceDelta
+    public var paceBadgeLong: String {
+        paceBadgeLong(at: Date(), schedule: .calendar7)
+    }
+
+    public func paceBadgeShort(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> String {
+        let d = paceDelta(at: now, schedule: schedule)
         if d < -5 { return "−\(abs(d))% hot" }
         if d > 5 { return "Under pace" }
         return "On pace"
+    }
+
+    public var paceBadgeShort: String {
+        paceBadgeShort(at: Date(), schedule: .calendar7)
+    }
+
+    /// Signed delta string for menu bar & inspector (e.g. "+31%" or "-24%").
+    public func signedPaceDeltaString(reserveIsPositive: Bool = true, at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> String {
+        let d = paceDelta(at: now, schedule: schedule)
+        let signed = reserveIsPositive ? d : -d
+        if signed > 0 { return "+\(signed)%" }
+        if signed < 0 { return "\(signed)%" }
+        return "0%"
+    }
+
+    /// CodexBar-inspired depletion & headroom forecast computed purely from local burn rate.
+    public func forecastSummary(from now: Date, schedule: PaceScheduleMode = .calendar7, compact: Bool = false) -> String {
+        let targetLeft = effectiveTimeLeftPercent(at: now, schedule: schedule)
+        let d = Int((leftPercent - targetLeft).rounded())
+        let usedPct = max(0, 100.0 - leftPercent)
+        let elapsedPct = max(0, 100.0 - targetLeft)
+
+        if leftPercent <= 0.5 {
+            return compact ? "Depleted" : "Quota depleted · Resets in \(countdownString(from: now))"
+        }
+        if usedPct < 0.5 {
+            return compact ? "Full · Lasts until reset" : "\(max(0, d))% in reserve · Lasts until reset"
+        }
+
+        let totalSeconds = Double(max(1, windowMinutes)) * 60.0
+        let remainingSeconds = resetsAt.map { max(0, $0.timeIntervalSince(now)) } ?? (totalSeconds * (timeLeftPercent / 100.0))
+
+        // Estimate time until depletion at current burn rate
+        let burnRatio = elapsedPct > 1.5 ? (usedPct / elapsedPct) : 1.0
+        if d < -3 && burnRatio > 1.02 {
+            let elapsedSeconds = max(60, totalSeconds - remainingSeconds)
+            let pctPerSecond = usedPct / elapsedSeconds
+            let secsUntilEmpty = pctPerSecond > 0 ? (leftPercent / pctPerSecond) : remainingSeconds
+            let runsOutStr = Self.formatDuration(secsUntilEmpty)
+            if compact {
+                return "\(abs(d))% deficit · Runs out in \(runsOutStr)"
+            }
+            return "\(abs(d))% in deficit · Runs out in \(runsOutStr)"
+        } else if d > 3 {
+            let headroom = burnRatio > 0.05 ? min(9.9, 1.0 / burnRatio) : 9.9
+            let headStr = headroom >= 1.15 && headroom < 9.5 ? String(format: " · %.1f× headroom", headroom) : ""
+            if compact {
+                return "\(d)% reserve · Lasts until reset"
+            }
+            return "\(d)% in reserve · Lasts until reset\(headStr)"
+        } else {
+            return compact ? "On pace · Lasts until reset" : "On pace · Lasts until reset"
+        }
+    }
+
+    public func willRunOutBeforeReset(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> Bool {
+        paceDelta(at: now, schedule: schedule) < -10 && leftPercent < 60
+    }
+
+    private static func formatDuration(_ seconds: TimeInterval) -> String {
+        let clamped = max(60, seconds)
+        let totalMinutes = Int(clamped / 60)
+        let days = totalMinutes / 1440
+        let hours = (totalMinutes % 1440) / 60
+        let mins = totalMinutes % 60
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(mins)m" }
+        return "\(max(1, mins))m"
     }
 
     public func countdownString(from now: Date) -> String {
@@ -461,8 +769,13 @@ public struct PaceSnapshot: Sendable, Equatable {
 
     /// Shows actual enabled providers present in the snapshot, preserving canonical order.
     public var orderedProviders: [ProviderQuota] {
-        let present = TrackedProvider.allCases.compactMap { providers[$0] }
-        return present.isEmpty ? TrackedProvider.primaryThree.map { Self.placeholderQuota(for: $0) } : present
+        let present = TrackedProvider.allCases.compactMap { prov -> ProviderQuota? in
+            guard settings.isProviderEnabled(prov) else { return nil }
+            return providers[prov]
+        }
+        if !present.isEmpty { return present }
+        let anyPresent = TrackedProvider.allCases.compactMap { providers[$0] }
+        return anyPresent.isEmpty ? TrackedProvider.primaryThree.map { Self.placeholderQuota(for: $0) } : anyPresent
     }
 
     public func isStale(at now: Date, threshold: TimeInterval = 45 * 60) -> Bool {
