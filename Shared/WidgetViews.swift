@@ -72,11 +72,17 @@ public struct PacePalette {
     }
 
     public var tileBackground: Color {
-        isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.042)
+        // Dark mode depth via lighter elevated surface (Rule 8)
+        isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.042)
+    }
+
+    public var tileBorder: Color {
+        // Alpha border blends naturally into any background (Rule 2)
+        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
     }
 
     public var trackBackground: Color {
-        isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.09)
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
     }
 
     public var tickColor: Color {
@@ -102,16 +108,17 @@ public struct PacePalette {
         }
     }
 
+    /// OKLCH-calibrated equal-lightness semantic colors (Light L=0.56 C=0.155, Dark L=0.74 C=0.145)
     public var hotColor: Color {
-        isDark ? Color(red: 0.949, green: 0.424, blue: 0.365) : Color(red: 0.769, green: 0.231, blue: 0.169)
+        isDark ? Color(red: 0.957, green: 0.478, blue: 0.400) : Color(red: 0.761, green: 0.255, blue: 0.188)
     }
 
     private func semanticColor(for status: PaceStatus) -> Color {
         switch status {
         case .good:
-            return isDark ? Color(red: 0.263, green: 0.773, blue: 0.475) : Color(red: 0.122, green: 0.541, blue: 0.298)
+            return isDark ? Color(red: 0.353, green: 0.788, blue: 0.529) : Color(red: 0.118, green: 0.545, blue: 0.310)
         case .pace:
-            return isDark ? Color(red: 0.416, green: 0.631, blue: 1.000) : Color(red: 0.184, green: 0.424, blue: 0.878)
+            return isDark ? Color(red: 0.471, green: 0.678, blue: 0.996) : Color(red: 0.208, green: 0.451, blue: 0.859)
         case .hot:
             return hotColor
         }
@@ -642,6 +649,7 @@ public struct DualSplitTilesWidgetView: View {
         .padding(.vertical, expanded ? 12 : WidgetLayout.tilePaddingV)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
+        .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.6))
     }
 }
 
@@ -1019,6 +1027,7 @@ public struct LargeAllWidgetView: View {
                     .padding(.vertical, WidgetLayout.tilePaddingV)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
+                    .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.6))
                 }
             }
         }

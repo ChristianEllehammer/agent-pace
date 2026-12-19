@@ -8,24 +8,26 @@
 <link rel="icon" type="image/png" href="assets/app-icon.png" />
 <style>
   :root {
-    --bg: #080c12;
-    --bg-soft: #0e1420;
-    --card: rgba(255, 255, 255, 0.04);
-    --card-border: rgba(255, 255, 255, 0.09);
-    --ink: #f3f6fb;
-    --muted: #9aa5b8;
-    --faint: #6c778c;
-    --accent: #34d399;
-    --accent-2: #60a5fa;
-    --hot: #f26c5d;
+    /* OKLCH dark-mode elevated surface ladder (Rule 3 & Rule 8) */
+    --bg: oklch(0.145 0.015 255);
+    --bg-soft: oklch(0.195 0.016 255);
+    --card: oklch(0.225 0.016 255 / 0.72);
+    --card-border: rgb(255 255 255 / 0.11);
+    --ink: oklch(0.965 0.006 255);
+    --muted: oklch(0.72 0.018 255);
+    --faint: oklch(0.57 0.018 255);
+    --accent: oklch(0.76 0.145 156);
+    --accent-2: oklch(0.76 0.145 255);
+    --hot: oklch(0.74 0.155 28);
   }
   *, *::before, *::after { box-sizing: border-box; }
   html { scroll-behavior: smooth; }
   body {
     margin: 0;
+    min-height: 100dvh; /* Rule 9: 100dvh instead of 100vh for Safari */
     background:
-      radial-gradient(900px 520px at 15% -5%, rgba(16, 185, 129, 0.14), transparent 60%),
-      radial-gradient(820px 480px at 85% 5%, rgba(99, 102, 241, 0.16), transparent 60%),
+      radial-gradient(900px 520px at 15% -5%, oklch(0.62 0.15 160 / 0.16), transparent 60%),
+      radial-gradient(820px 480px at 85% 5%, oklch(0.60 0.16 265 / 0.18), transparent 60%),
       var(--bg);
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
@@ -58,8 +60,8 @@
   }
   .btn:hover { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.18); transform: translateY(-1px); }
   .btn-primary {
-    background: linear-gradient(135deg, #10b981, #2563eb); border: 0; color: #fff;
-    box-shadow: 0 8px 24px rgba(16, 185, 129, 0.25);
+    background: linear-gradient(135deg in oklch, oklch(0.68 0.16 158), oklch(0.58 0.19 258)); border: 0; color: #fff;
+    box-shadow: 0 8px 24px oklch(0.65 0.16 165 / 0.25);
   }
   .btn-primary:hover { filter: brightness(1.07); }
 
@@ -68,15 +70,15 @@
   .badge {
     display: inline-flex; align-items: center; gap: 8px;
     padding: 5px 12px; border-radius: 99px; font-size: 12px; font-weight: 600;
-    background: rgba(52, 211, 153, 0.1); color: #6ee7b7;
-    border: 1px solid rgba(52, 211, 153, 0.24); margin-bottom: 18px;
+    background: oklch(0.76 0.14 156 / 0.12); color: oklch(0.84 0.13 156);
+    border: 1px solid oklch(0.76 0.14 156 / 0.24); margin-bottom: 18px;
   }
   h1 {
     margin: 0 auto 14px; max-width: 780px;
     font-size: clamp(34px, 5.2vw, 56px); font-weight: 800; line-height: 1.07; letter-spacing: -0.035em;
   }
   .grad-text {
-    background: linear-gradient(95deg, #6ee7b7 0%, #60a5fa 55%, #a78bfa 100%);
+    background: linear-gradient(95deg in oklch, oklch(0.84 0.14 158) 0%, oklch(0.74 0.15 248) 55%, oklch(0.74 0.17 296) 100%);
     -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   }
   .hero p {
@@ -100,26 +102,29 @@
   .seg button.active { background: rgba(255,255,255,0.14); color: #fff; }
 
   .device-stage {
-    border-radius: 28px; padding: 28px;
+    /* Concentric outer shell: 24px widget + 20px padding = 44px */
+    border-radius: 44px; padding: 20px;
     background:
-      radial-gradient(80% 90% at 15% 15%, rgba(34, 94, 66, 0.55), transparent 60%),
-      radial-gradient(80% 90% at 88% 85%, rgba(38, 59, 108, 0.6), transparent 60%),
-      linear-gradient(145deg, #1b2f26 0%, #111f24 52%, #131c2e 100%);
-    border: 1px solid rgba(255,255,255,0.12);
-    box-shadow: 0 28px 70px rgba(0,0,0,0.55);
-    display: grid; grid-template-columns: 1fr auto; gap: 26px; align-items: center; text-align: left;
+      radial-gradient(80% 90% at 15% 15%, oklch(0.42 0.08 158 / 0.55), transparent 60%),
+      radial-gradient(80% 90% at 88% 85%, oklch(0.36 0.09 258 / 0.6), transparent 60%),
+      linear-gradient(145deg in oklch, oklch(0.26 0.04 162) 0%, oklch(0.20 0.03 215) 52%, oklch(0.21 0.04 258) 100%);
+    border: 1px solid rgb(255 255 255 / 0.12);
+    box-shadow: 0 28px 70px rgb(0 0 0 / 0.45);
+    display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center; text-align: left;
+    transition: opacity 0.18s ease, filter 0.18s ease;
   }
+  .device-stage.swapping { opacity: 0.72; filter: blur(3px); }
   @media (max-width: 860px) {
     .device-stage { grid-template-columns: 1fr; justify-items: center; }
   }
   .mac-col { display: grid; grid-template-columns: repeat(2, minmax(0, 338px)); gap: 16px; justify-content: center; }
   @media (max-width: 760px) { .mac-col { grid-template-columns: minmax(0, 338px); } }
 
-  /* Realistic iPhone frame */
+  /* Realistic iPhone frame (concentric: 36px outer - 12px padding = 24px inner) */
   .iphone {
-    width: 244px; border-radius: 38px; padding: 14px 12px 16px;
-    background: linear-gradient(160deg, #14222c, #0f1629 60%, #1d1630);
-    border: 5px solid #2b313d; box-shadow: 0 20px 48px rgba(0,0,0,0.55);
+    width: 244px; border-radius: 36px; padding: 12px;
+    background: linear-gradient(160deg in oklch, oklch(0.23 0.04 225), oklch(0.18 0.04 260) 60%, oklch(0.21 0.06 295));
+    border: 4px solid rgb(255 255 255 / 0.16); box-shadow: 0 20px 48px rgb(0 0 0 / 0.48);
     display: flex; flex-direction: column; gap: 10px; position: relative;
   }
   .notch { width: 68px; height: 18px; border-radius: 99px; background: #000; margin: 0 auto 2px; }
@@ -136,40 +141,42 @@
     display: grid; place-items: center; position: relative; flex-shrink: 0;
   }
 
-  /* Native Widget Card Styling (4pt grid · concentric R_inner = 24 - 12 = 12px) */
+  /* Native Widget Card Styling (4pt grid · concentric R_inner = 24 - 12 = 12px · OKLCH palette) */
   .widget {
     width: 100%; max-width: 338px; height: 158px; border-radius: 24px; padding: 12px;
     display: flex; flex-direction: column; justify-content: space-between;
     font-variant-numeric: tabular-nums; position: relative; overflow: hidden;
-    --w-bg: rgba(252, 252, 254, 0.95);
-    --w-sub: rgba(15, 23, 42, 0.045);
-    --w-track: rgba(15, 23, 42, 0.09);
-    --w-ink: #14171c;
-    --w-muted: #646b77;
-    --w-faint: #8b93a0;
-    --w-tick: #1e2430;
-    --w-good: #1f8a4c; --w-good-bg: rgba(31,138,76,0.12);
-    --w-pace: #2f6ce0; --w-pace-bg: rgba(47,108,224,0.12);
-    --w-hot: #c43b2b;  --w-hot-bg: rgba(196,59,43,0.12);
+    --w-bg: rgb(252 252 254 / 0.96);
+    --w-sub: rgb(0 0 0 / 0.042);
+    --w-sub-border: rgb(0 0 0 / 0.065);
+    --w-track: rgb(0 0 0 / 0.09);
+    --w-ink: oklch(0.20 0.014 255);
+    --w-muted: oklch(0.51 0.018 255);
+    --w-faint: oklch(0.64 0.016 255);
+    --w-tick: oklch(0.24 0.02 255);
+    --w-good: oklch(0.56 0.155 152); --w-good-bg: oklch(0.56 0.155 152 / 0.12);
+    --w-pace: oklch(0.56 0.155 256); --w-pace-bg: oklch(0.56 0.155 256 / 0.12);
+    --w-hot:  oklch(0.56 0.155 28);  --w-hot-bg:  oklch(0.56 0.155 28 / 0.12);
     background: var(--w-bg); color: var(--w-ink);
-    border: 1px solid rgba(255,255,255,0.72);
-    box-shadow: 0 12px 28px rgba(0,0,0,0.28);
+    border: 1px solid rgb(0 0 0 / 0.08);
+    box-shadow: 0 12px 28px rgb(0 0 0 / 0.24);
   }
   body[data-wtheme="dark"] .widget {
-    --w-bg: rgba(30, 32, 38, 0.94);
-    --w-sub: rgba(255, 255, 255, 0.065);
-    --w-track: rgba(255, 255, 255, 0.13);
-    --w-ink: #f3f5f8;
-    --w-muted: #a1a8b5;
-    --w-faint: #7b8290;
+    --w-bg: oklch(0.22 0.014 255 / 0.95);
+    --w-sub: rgb(255 255 255 / 0.085); /* Rule 8: lighter surface for depth */
+    --w-sub-border: rgb(255 255 255 / 0.10);
+    --w-track: rgb(255 255 255 / 0.14);
+    --w-ink: oklch(0.96 0.006 255);
+    --w-muted: oklch(0.72 0.016 255);
+    --w-faint: oklch(0.59 0.016 255);
     --w-tick: #ffffff;
-    --w-good: #43c579; --w-good-bg: rgba(67,197,121,0.17);
-    --w-pace: #6aa1ff; --w-pace-bg: rgba(106,161,255,0.17);
-    --w-hot: #f26c5d;  --w-hot-bg: rgba(242,108,93,0.17);
-    border-color: rgba(255,255,255,0.14);
+    --w-good: oklch(0.74 0.145 152); --w-good-bg: oklch(0.74 0.145 152 / 0.17);
+    --w-pace: oklch(0.74 0.145 256); --w-pace-bg: oklch(0.74 0.145 256 / 0.17);
+    --w-hot:  oklch(0.74 0.145 28);  --w-hot-bg:  oklch(0.74 0.145 28 / 0.17);
+    border-color: rgb(255 255 255 / 0.14);
   }
   .widget.large { height: 328px; }
-  .widget.mini { height: auto; padding: 10px 11px; border-radius: 17px; }
+  .widget.mini { height: auto; padding: 12px; border-radius: 24px; }
 
   .wh { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .wb { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; }
@@ -278,6 +285,10 @@
       <div class="seg" id="theme-seg">
         <button class="active" data-t="light">Light</button>
         <button data-t="dark">Dark</button>
+      </div>
+      <div class="seg" id="header-seg">
+        <button class="active" data-h="full">Icon + Name</button>
+        <button data-h="icon">Icon Only</button>
       </div>
       <div class="seg" id="labels-seg">
         <button class="active" data-l="off">Clean (No Labels)</button>
@@ -457,7 +468,14 @@ function ringHtml(left, time, st) {
 
 let activeProv = "codex";
 let showPaceLabels = false;
+let iconOnlyHeader = false;
 let use24h = true;
+
+function pulseStageSwap(fn) {
+  const el = document.getElementById("widgets");
+  el.classList.add("swapping");
+  setTimeout(() => { fn(); el.classList.remove("swapping"); }, 90);
+}
 
 function fmtClock(str) {
   if (use24h) return str;
@@ -475,42 +493,42 @@ function renderStage() {
 
   // 01 Pace-Tick Bars
   const w01 = `<div class="widget">
-    <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">01 · Pace-Tick Bars</span></div>
-    <div style="display:flex;flex-direction:column;gap:9px">
-      ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
-        <div style="display:flex;flex-direction:column;gap:3px">
-          <div class="wh"><span style="font-size:11px;font-weight:600;color:var(--w-muted)">${lbl} <strong class="c-${pi.st}" style="font-size:15px;margin-left:3px">${d.left}%</strong></span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.long}</span>` : ""}</div>
+    ${iconOnlyHeader ? "" : `<div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">01 · Pace-Tick Bars</span></div>`}
+    <div style="display:flex;flex-direction:column;gap:${iconOnlyHeader ? "14px" : "10px"};margin:auto 0">
+      ${[["Session", p.s, sp, true], ["Weekly", p.w, wp, false]].map(([lbl, d, pi, first]) => `
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <div class="wh"><span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--w-muted)">${iconOnlyHeader && first ? `<img src="${p.icon}" style="width:15px;height:15px" alt=""/>` : ""}${lbl} <strong class="c-${pi.st}" style="font-size:15.5px;margin-left:2px">${d.left}%</strong></span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.long}</span>` : ""}</div>
           ${barHtml(d.left, d.time, pi.st)}
           <div style="font-size:10px;color:var(--w-muted)">Resets in <strong style="color:var(--w-ink)">${d.inT}</strong> · ${fmtClock(d.rst)}</div>
         </div>`).join("")}
     </div>
   </div>`;
 
-  // 02 Dual Split Tiles
+  // 02 Dual Split Tiles (Concentric 12px tiles · 8px gutter · zero-waste Icon-Only mode)
   const w02 = `<div class="widget">
-    <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">02 · Dual Split</span></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1;margin-top:8px">
-      ${[["Session", p.s, sp, "5h"], ["Weekly", p.w, wp, "7d"]].map(([lbl, d, pi, win]) => `
-        <div style="background:var(--w-sub);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;justify-content:space-between">
-          <div class="wh"><span style="font-size:10.5px;font-weight:600;color:var(--w-muted)">${lbl}</span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.short}</span>` : `<span style="font-size:9.5px;font-weight:600;color:var(--w-faint)">${win}</span>`}</div>
-          <div class="c-${pi.st}" style="font-size:26px;font-weight:750;letter-spacing:-0.03em;line-height:1">${d.left}<span style="font-size:12px;opacity:.65">%</span></div>
+    ${iconOnlyHeader ? "" : `<div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">02 · Dual Split</span></div>`}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1;margin-top:${iconOnlyHeader ? "0" : "8px"}">
+      ${[["Session", p.s, sp, "5h", true], ["Weekly", p.w, wp, "7d", false]].map(([lbl, d, pi, win, first]) => `
+        <div style="background:var(--w-sub);border:1px solid var(--w-sub-border);border-radius:12px;padding:${iconOnlyHeader ? "12px" : "10px 12px"};display:flex;flex-direction:column;justify-content:space-between">
+          <div class="wh"><span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:var(--w-muted)">${iconOnlyHeader && first ? `<img src="${p.icon}" style="width:15px;height:15px" alt=""/>` : ""}${lbl}</span>${showPaceLabels ? `<span class="pill ${pi.st}">${pi.short}</span>` : `<span style="font-size:9.5px;font-weight:600;color:var(--w-faint)">${win}</span>`}</div>
+          <div class="c-${pi.st}" style="font-size:${iconOnlyHeader ? "30px" : "26px"};font-weight:750;letter-spacing:-0.03em;line-height:1">${d.left}<span style="font-size:${iconOnlyHeader ? "14px" : "12px"};opacity:.65">%</span></div>
           ${barHtml(d.left, d.time, pi.st, 5.5)}
-          <div class="wh" style="font-size:9.5px;color:var(--w-muted)"><span>${d.inT}</span><span>${fmtClock(d.rst)}</span></div>
+          <div class="wh" style="font-size:9.8px;color:var(--w-muted)"><span>${d.inT}</span><span>${fmtClock(d.rst)}</span></div>
         </div>`).join("")}
     </div>
   </div>`;
 
   // 03 Native Twin Rings
   const w03 = `<div class="widget">
-    <div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">03 · Twin Rings</span></div>
+    ${iconOnlyHeader ? "" : `<div class="wh"><span class="wb"><img src="${p.icon}" alt=""/>${p.name}</span><span class="ws">03 · Twin Rings</span></div>`}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;flex:1">
-      ${[["Session", p.s, sp], ["Weekly", p.w, wp]].map(([lbl, d, pi]) => `
+      ${[["Session", p.s, sp, true], ["Weekly", p.w, wp, false]].map(([lbl, d, pi, first]) => `
         <div style="display:flex;align-items:center;gap:8px">
           ${ringHtml(d.left, d.time, pi.st)}
           <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
-            <span style="font-size:11px;font-weight:650">${lbl}</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:650">${iconOnlyHeader && first ? `<img src="${p.icon}" style="width:14px;height:14px" alt=""/>` : ""}${lbl}</span>
             ${showPaceLabels ? `<span class="pill ${pi.st}" style="align-self:flex-start">${pi.short}</span>` : ""}
-            <span style="font-size:9.5px;color:var(--w-muted);line-height:1.25">${d.inT}<br/>${fmtClock(d.rst)}</span>
+            <span style="font-size:9.8px;color:var(--w-muted);line-height:1.25">${d.inT}<br/>${fmtClock(d.rst)}</span>
           </div>
         </div>`).join("")}
     </div>
@@ -518,16 +536,17 @@ function renderStage() {
 
   // 09 3-in-1 Compact Stack
   const all = [DATA.codex, DATA.claude, DATA.antigravity];
+  const cols09 = iconOnlyHeader ? "20px 1fr 1fr" : "80px 88px 1fr";
   const w09 = `<div class="widget">
-    <div class="wh"><span class="wb">AgentPace</span></div>
-    <div style="display:flex;flex-direction:column;gap:7px;margin-top:4px">
-      <div style="display:grid;grid-template-columns:80px 88px 1fr;gap:8px;font-size:8.8px;font-weight:650;color:var(--w-faint);text-transform:uppercase">
+    ${iconOnlyHeader ? "" : `<div class="wh"><span class="wb">AgentPace</span></div>`}
+    <div style="display:flex;flex-direction:column;gap:8px;margin:auto 0">
+      <div style="display:grid;grid-template-columns:${cols09};gap:8px;font-size:8.8px;font-weight:650;color:var(--w-faint);text-transform:uppercase">
         <span></span><span>Session</span><span>Weekly</span>
       </div>
       ${all.map(item => {
         const spi = paceInfo(item.s.left, item.s.time), wpi = paceInfo(item.w.left, item.w.time);
-        return `<div style="display:grid;grid-template-columns:80px 88px 1fr;gap:8px;align-items:center">
-          <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650"><img src="${item.icon}" style="width:13px;height:13px" alt=""/>${item.name}</span>
+        return `<div style="display:grid;grid-template-columns:${cols09};gap:8px;align-items:center">
+          <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650"><img src="${item.icon}" style="width:${iconOnlyHeader ? "16px" : "13px"};height:${iconOnlyHeader ? "16px" : "13px"}" alt=""/>${iconOnlyHeader ? "" : item.name}</span>
           <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${spi.st}">${item.s.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${fmtClock(item.s.rst)}</span></div>${barHtml(item.s.left, item.s.time, spi.st, 4.5)}</div>
           <div><div class="wh" style="font-size:10.5px;margin-bottom:2px"><strong class="c-${wpi.st}">${item.w.left}%</strong><span style="font-size:9px;color:var(--w-muted)">${fmtClock(item.w.rst)}</span></div>${barHtml(item.w.left, item.w.time, wpi.st, 4.5)}</div>
         </div>`;
@@ -594,18 +613,24 @@ document.getElementById("prov-seg").addEventListener("click", (e) => {
   const btn = e.target.closest("button"); if (!btn) return;
   activeProv = btn.dataset.p;
   document.querySelectorAll("#prov-seg button").forEach(b => b.classList.toggle("active", b === btn));
-  renderStage();
+  pulseStageSwap(renderStage);
 });
 document.getElementById("theme-seg").addEventListener("click", (e) => {
   const btn = e.target.closest("button"); if (!btn) return;
-  document.body.dataset.wtheme = btn.dataset.t;
   document.querySelectorAll("#theme-seg button").forEach(b => b.classList.toggle("active", b === btn));
+  pulseStageSwap(() => { document.body.dataset.wtheme = btn.dataset.t; });
+});
+document.getElementById("header-seg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  iconOnlyHeader = btn.dataset.h === "icon";
+  document.querySelectorAll("#header-seg button").forEach(b => b.classList.toggle("active", b === btn));
+  pulseStageSwap(renderStage);
 });
 document.getElementById("labels-seg").addEventListener("click", (e) => {
   const btn = e.target.closest("button"); if (!btn) return;
   showPaceLabels = btn.dataset.l === "on";
   document.querySelectorAll("#labels-seg button").forEach(b => b.classList.toggle("active", b === btn));
-  renderStage();
+  pulseStageSwap(renderStage);
 });
 document.getElementById("clock-seg").addEventListener("click", (e) => {
   const btn = e.target.closest("button"); if (!btn) return;

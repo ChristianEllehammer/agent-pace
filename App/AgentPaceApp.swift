@@ -670,7 +670,7 @@ struct MenuBarPopoverView: View {
         let result = model.fetchResults.first(where: { $0.provider == activeProv })
 
         VStack(alignment: .leading, spacing: 12) {
-            // Provider Switcher Strip
+            // Provider Switcher Strip (with subtle horizontal edge fade mask)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(enabledList) { prov in
@@ -691,14 +691,31 @@ struct MenuBarPopoverView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(selected ? 0.14 : 0.06), lineWidth: 0.6)
                             )
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 2)
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.04),
+                        .init(color: .black, location: 0.94),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
 
             // Provider Header
             HStack(alignment: .center) {
@@ -821,10 +838,11 @@ struct MenuBarPopoverView: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: systemImage)
+                    .font(.system(size: 12.5, weight: .regular))
                     .frame(width: 15)
                     .foregroundStyle(.secondary)
                 Text(title)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12.5, weight: .regular))
                 Spacer()
                 if let shortcut {
                     Text(shortcut)
@@ -926,11 +944,17 @@ struct StudioRootView: View {
                     Button {
                         Task { await model.refreshNow(forceReload: true) }
                     } label: {
-                        if model.isSyncing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Sync", systemImage: "arrow.clockwise")
+                        ZStack {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .medium))
+                                .opacity(model.isSyncing ? 0 : 1)
+                                .blur(radius: model.isSyncing ? 4 : 0)
+                            ProgressView()
+                                .controlSize(.small)
+                                .opacity(model.isSyncing ? 1 : 0)
+                                .blur(radius: model.isSyncing ? 0 : 4)
                         }
+                        .animation(.easeInOut(duration: 0.2), value: model.isSyncing)
                     }
                     .disabled(model.isSyncing)
                     .help("Sync live quotas & reload macOS widgets (⌘R)")
@@ -1097,6 +1121,17 @@ struct WidgetsGalleryPane: View {
                     }
                 }
             }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: 0.94),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
 
             HStack(spacing: 5) {
                 Image(systemName: model.launchAgentInstalled ? "checkmark.circle.fill" : "circle.dashed")
@@ -1333,14 +1368,22 @@ struct CustomizePane: View {
                     .labelsHidden()
 
                     ZStack {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: 36, style: .continuous)
                             .fill(model.backdrop.gradient)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 36, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                            )
                         WidgetKindRouter(kind: previewKind, snapshot: snap, quota: quota, now: model.clockNow)
                             .frame(width: 338, height: 158)
                             .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
                             .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
+                            )
                             .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
-                            .padding(18)
+                            .padding(12)
                     }
                 }
 
@@ -2373,8 +2416,13 @@ struct ShowcaseCardView: View {
                 .lineLimit(1)
 
             ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                // Concentric outer stage: 24pt widget + 12pt padding = 36pt outer radius
+                RoundedRectangle(cornerRadius: 36, style: .continuous)
                     .fill(backdrop.gradient)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 36, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                    )
 
                 renderedWidget
                     .frame(width: kind.widgetSize.width, height: kind.widgetSize.height)
@@ -2382,11 +2430,14 @@ struct ShowcaseCardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
-                            .stroke(Color.white.opacity(preferredScheme == .dark ? 0.14 : 0.7), lineWidth: 1)
+                            .strokeBorder(
+                                preferredScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+                                lineWidth: 0.8
+                            )
                     )
-                    .shadow(color: .black.opacity(0.24), radius: isHovering ? 16 : 11, y: isHovering ? 8 : 5)
+                    .shadow(color: .black.opacity(preferredScheme == .dark ? 0.18 : 0.22), radius: isHovering ? 16 : 11, y: isHovering ? 8 : 5)
                     .scaleEffect(isHovering ? 1.012 : 1.0)
-                    .padding(14)
+                    .padding(12)
             }
             .overlay(alignment: .bottomTrailing) {
                 if isHovering {
@@ -2563,20 +2614,24 @@ struct WidgetInspectorSheet: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 36, style: .continuous)
                     .fill(backdrop.gradient)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 36, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                    )
                 WidgetKindRouter(kind: kind, snapshot: simulatedSnapshot, quota: simulatedQuota, now: now)
                     .environment(\.colorScheme, scheme)
                     .frame(width: kind.widgetSize.width, height: kind.widgetSize.height)
                     .background(
                         scheme == .dark
-                            ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.94)
+                            ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
                             : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.95)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
-                            .stroke(Color.white.opacity(scheme == .dark ? 0.14 : 0.72), lineWidth: 1)
+                            .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.8)
                     )
                     .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
                     .padding(12)
