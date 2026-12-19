@@ -2,7 +2,7 @@ name: Platform
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
     paths:
       - 'platform/**'
       - '.github/workflows/platform.yml'
