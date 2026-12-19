@@ -1,0 +1,21 @@
+{
+  "name": "agentpace-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "core",
+    "ui",
+    "web"
+  ],
+  "scripts": {
+    "test:core": "npm run test --workspace @agentpace/core",
+    "typecheck:core": "npm run typecheck --workspace @agentpace/core",
+    "build": "npm run build --workspace @agentpace/ui && npm run build --workspace @agentpace/web",
+    "typecheck": "npm run typecheck --workspace @agentpace/core"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@agentpace/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-platform AgentPace quota, pacing and snapshot core. Zero runtime dependencies.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}
