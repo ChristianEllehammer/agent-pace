@@ -94,7 +94,7 @@ jobs:
           SDKMANAGER="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | head -1)"
           echo "Using sdkmanager: $SDKMANAGER"
           (yes || true) | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.13846066"
+          "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.13846066"
           echo "NDK_HOME=$SDK/ndk/29.0.13846066" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
