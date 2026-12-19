@@ -1,6 +1,54 @@
+import Security
 import SwiftUI
 import UIKit
 import WidgetKit
+
+// MARK: - Keychain-Backed Sync Token Storage (Never Plaintext UserDefaults)
+
+private enum SyncTokenKeychain {
+    private static let service = "com.christian.agentpace.sync"
+    private static let account = "bearer-token"
+
+    static func load() -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let token = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return token
+    }
+
+    static func save(_ token: String) {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        if trimmed.isEmpty {
+            SecItemDelete(base as CFDictionary)
+            return
+        }
+        let attrs: [String: Any] = [
+            kSecValueData as String: Data(trimmed.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = base
+            add.merge(attrs) { _, new in new }
+            SecItemAdd(add as CFDictionary, nil)
+        }
+    }
+}
 
 @main
 struct AgentPaceiOSApp: App {
@@ -21,9 +69,24 @@ final class MobileStudioViewModel: ObservableObject {
     @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
     @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
     @Published var syncURLString: String = UserDefaults.standard.string(forKey: "agentpace.syncURL") ?? ""
-    @Published var syncBearerToken: String = UserDefaults.standard.string(forKey: "agentpace.syncBearerToken") ?? ""
+    @Published var syncBearerToken: String = ""
     @Published var statusMessage: String?
     @Published var isSyncing: Bool = false
+
+    init() {
+        // Migrate legacy plaintext UserDefaults bearer token into the iPhone Keychain once.
+        let legacy = UserDefaults.standard.string(forKey: "agentpace.syncBearerToken") ?? ""
+        let stored = SyncTokenKeychain.load()
+        if stored.isEmpty && !legacy.isEmpty {
+            SyncTokenKeychain.save(legacy)
+            syncBearerToken = legacy
+        } else {
+            syncBearerToken = stored
+        }
+        if !legacy.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "agentpace.syncBearerToken")
+        }
+    }
 
     var activeSnapshot: PaceSnapshot {
         let base = demoMode ? PaceSnapshot.demo(demoScenario) : snapshot.projected(at: Date())
@@ -44,7 +107,7 @@ final class MobileStudioViewModel: ObservableObject {
         let trimmed = syncURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = syncBearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
         UserDefaults.standard.set(trimmed, forKey: "agentpace.syncURL")
-        UserDefaults.standard.set(token, forKey: "agentpace.syncBearerToken")
+        SyncTokenKeychain.save(token)
         guard let url = URL(string: trimmed), url.scheme?.lowercased() == "https" else {
             statusMessage = "Enter a valid https:// snapshot URL."
             return
@@ -382,7 +445,8 @@ struct MobileSecurityView: View {
                 Section("Security Architecture") {
                     Label("Widgets are App Sandboxed with zero network access", systemImage: "lock.shield.fill")
                     Label("Zero browser cookie access or API keys stored on iPhone", systemImage: "key.slash.fill")
-                    Label("Strict TLS 1.3 ephemeral networking for snapshot sync", systemImage: "network.badge.shield.half.filled")
+                    Label("Sync bearer token stored in iPhone Keychain (This Device Only)", systemImage: "key.fill")
+                    Label("Strict TLS 1.3 ephemeral networking with redirects blocked", systemImage: "network.badge.shield.half.filled")
                     Label("Snapshot JSON strips all PII, emails, and account IDs", systemImage: "checkmark.seal.fill")
                 }
                 Section("Credits") {

@@ -541,6 +541,11 @@ public func formatClockSeconds(_ date: Date) -> String {
     CachedFormatters.shared.formatClockWithSeconds(date)
 }
 
+/// Thread-safe cached ISO-8601 parsing (avoids allocating formatters per provider refresh).
+public func parseAgentPaceISO8601Date(_ string: String) -> Date? {
+    CachedFormatters.shared.parseISO(string)
+}
+
 // MARK: - Quota & Pace Models
 
 public struct QuotaWindowMetrics: Sendable, Equatable {

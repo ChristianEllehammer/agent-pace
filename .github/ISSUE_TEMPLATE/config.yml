@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/ChristianEllehammer/agent-pace/security/advisories/new
+    about: Report vulnerabilities privately via GitHub Security Advisories. Do not open a public issue.
+  - name: Read the security model
+    url: https://github.com/ChristianEllehammer/agent-pace/blob/main/SECURITY.md
+    about: Review AgentPace's threat model and security guarantees before reporting.

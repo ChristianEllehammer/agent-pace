@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DERIVED="$ROOT/build"
@@ -35,6 +36,9 @@ rm -rf "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
 rm -rf "$APP_SRC"
 
+echo "Verifying code signature..."
+codesign --verify --deep --strict --verbose=2 "$APP_DST"
+
 echo "Registering WidgetKit extension..."
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DST"
 pluginkit -a "$APP_DST/Contents/PlugIns/AgentPaceWidget.appex" || true
@@ -42,8 +46,8 @@ pluginkit -e use -i com.christian.agentpace.widget || true
 
 echo "Installing user LaunchAgent (every 3 min, standalone)..."
 AGENT_DST="$HOME/Library/LaunchAgents/com.christian.agentpace.sync.plist"
-mkdir -p "$HOME/Library/LaunchAgents"
-cat > "$AGENT_DST" <<PLIST
+mkdir -p -m 700 "$HOME/Library/LaunchAgents"
+cat > "$AGENT_DST.tmp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -68,7 +72,9 @@ cat > "$AGENT_DST" <<PLIST
 </dict>
 </plist>
 PLIST
-chmod 600 "$AGENT_DST"
+chmod 600 "$AGENT_DST.tmp"
+plutil -lint "$AGENT_DST.tmp" >/dev/null
+mv -f "$AGENT_DST.tmp" "$AGENT_DST"
 
 UID_NUM="$(id -u)"
 launchctl bootout "gui/$UID_NUM/com.christian.agentpace.sync" 2>/dev/null || true

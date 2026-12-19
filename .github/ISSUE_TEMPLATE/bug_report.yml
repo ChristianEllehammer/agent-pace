@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a crash, wrong quota reading, or visual glitch in AgentPace.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve AgentPace! Please do **not** paste tokens, cookies, credentials, or full account data.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS app / Menu Bar
+        - macOS widgets (Notification Center)
+        - iPhone app
+        - iPhone Home Screen widgets
+        - iPhone Lock Screen widgets
+        - Website
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AgentPace version
+      placeholder: "e.g. 1.1.0 (build 2)"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior, including the provider and widget affected.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open AgentPace Studio
+        2. Click ...
+        3. See ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Safe diagnostics (optional)
+      description: Output from `AgentPace --sync-once --force` or a screenshot with secrets redacted.
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I have removed all tokens, cookies, emails, account IDs, and other sensitive data.
+          required: true

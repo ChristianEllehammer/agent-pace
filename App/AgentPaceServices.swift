@@ -517,15 +517,33 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     static let shared = LocalSnapshotHTTPServer()
 
     private let queue = DispatchQueue(label: "com.christian.agentpace.httpserver", qos: .utility)
+    private let stateLock = NSLock()
     private var listener: NWListener?
     private var currentPort: UInt16 = 8765
     private var snapshotProvider: () -> Data? = {
         guard let snap = SnapshotStore.loadSnapshot() else { return nil }
         return try? SnapshotStore.encodeNormalized(snap)
     }
+    private var _isRunning = false
+    private var _lastError: String?
+    private var generation: UInt64 = 0
 
-    private(set) var isRunning: Bool = false
-    private(set) var lastError: String?
+    var isRunning: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _isRunning
+    }
+
+    var lastError: String? {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _lastError
+    }
+
+    private func setState(running: Bool, error: String? = nil, ifGeneration matches: UInt64? = nil) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        if let matches, matches != generation { return }
+        _isRunning = running
+        _lastError = error
+    }
 
     private var tokenFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -533,9 +551,24 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
         return base.appendingPathComponent("AgentPace", isDirectory: true).appendingPathComponent(".server-token")
     }
 
+    private func readPersistedToken() -> String? {
+        var st = stat()
+        guard lstat(tokenFileURL.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0, st.st_size <= 256,
+              (st.st_uid == 0 || st.st_uid == getuid()),
+              (st.st_mode & S_IWOTH) == 0,
+              let data = try? Data(contentsOf: tokenFileURL),
+              let existing = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              existing.count >= 32,
+              existing.allSatisfy({ $0.isHexDigit }) else {
+            return nil
+        }
+        return existing
+    }
+
     func currentToken() -> String {
-        if let existing = try? String(contentsOf: tokenFileURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-           existing.count >= 32 {
+        if let existing = readPersistedToken() {
             return existing
         }
         return regenerateToken()
@@ -546,10 +579,43 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: 24)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         let token = bytes.map { String(format: "%02x", $0) }.joined()
+
+        let fm = FileManager.default
         let dir = tokenFileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        FileManager.default.createFile(atPath: tokenFileURL.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFileURL.path)
+        var dirSt = stat()
+        if lstat(dir.path, &dirSt) == 0 {
+            // Never persist secrets through a symlinked or world-writable directory.
+            guard (dirSt.st_mode & S_IFMT) == S_IFDIR,
+                  (dirSt.st_mode & S_IWOTH) == 0,
+                  (dirSt.st_uid == 0 || dirSt.st_uid == getuid()) else {
+                return token
+            }
+        } else {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+
+        // Remove a pre-existing symlink atomically before writing a fresh regular file.
+        var dstSt = stat()
+        if lstat(tokenFileURL.path, &dstSt) == 0 && (dstSt.st_mode & S_IFMT) == S_IFLNK {
+            unlink(tokenFileURL.path)
+        }
+
+        let tmp = dir.appendingPathComponent(".server-token-\(UUID().uuidString).tmp")
+        guard fm.createFile(atPath: tmp.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]) else {
+            return token
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+        do {
+            if lstat(tokenFileURL.path, &dstSt) == 0 {
+                _ = try fm.replaceItemAt(tokenFileURL, withItemAt: tmp)
+            } else {
+                try fm.moveItem(at: tmp, to: tokenFileURL)
+            }
+        } catch {
+            try? fm.removeItem(at: tmp)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFileURL.path)
         return token
     }
 
@@ -557,7 +623,7 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
         stop()
         self.snapshotProvider = snapshotProvider
         let clampedPort = UInt16(max(1024, min(65535, port)))
-        self.currentPort = clampedPort
+        currentPort = clampedPort
         let expectedToken = currentToken()
 
         do {
@@ -566,90 +632,147 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
             params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: clampedPort)!)
             let newListener = try NWListener(using: params)
 
+            stateLock.lock()
+            generation &+= 1
+            let myGeneration = generation
+            listener = newListener
+            stateLock.unlock()
+
             newListener.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready:
-                    self?.isRunning = true
-                    self?.lastError = nil
+                    self?.setState(running: true, error: nil, ifGeneration: myGeneration)
                 case .failed(let err):
-                    self?.isRunning = false
-                    self?.lastError = err.localizedDescription
+                    self?.setState(running: false, error: err.localizedDescription, ifGeneration: myGeneration)
                 case .cancelled:
-                    self?.isRunning = false
+                    self?.setState(running: false, error: nil, ifGeneration: myGeneration)
                 default:
                     break
                 }
             }
 
             newListener.newConnectionHandler = { [weak self] conn in
-                self?.handleConnection(conn, expectedToken: expectedToken)
+                self?.handleConnection(conn, expectedToken: expectedToken, port: clampedPort)
             }
 
-            listener = newListener
             newListener.start(queue: queue)
-            isRunning = true
-            lastError = nil
+            setState(running: true, error: nil, ifGeneration: myGeneration)
         } catch {
-            isRunning = false
-            lastError = error.localizedDescription
+            setState(running: false, error: error.localizedDescription)
         }
     }
 
     func stop() {
-        listener?.cancel()
+        stateLock.lock()
+        generation &+= 1
+        let current = listener
         listener = nil
-        isRunning = false
+        _isRunning = false
+        _lastError = nil
+        stateLock.unlock()
+        current?.cancel()
     }
 
-    private func handleConnection(_ connection: NWConnection, expectedToken: String) {
+    private func handleConnection(_ connection: NWConnection, expectedToken: String, port: UInt16) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-            guard let self, let data, let reqText = String(data: data, encoding: .utf8) else {
+        receiveRequest(connection, buffer: Data(), expectedToken: expectedToken, port: port)
+    }
+
+    private func receiveRequest(_ connection: NWConnection, buffer: Data, expectedToken: String, port: UInt16) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, error in
+            guard let self else {
                 connection.cancel()
                 return
             }
-
-            let lines = reqText.components(separatedBy: "\r\n")
-            let requestLine = lines.first ?? ""
-            let parts = requestLine.split(separator: " ")
-            let method = parts.count > 0 ? String(parts[0]) : ""
-            let path = parts.count > 1 ? String(parts[1]) : ""
-
-            guard method == "GET" else {
-                self.sendHTTP(connection, status: "405 Method Not Allowed", body: Data("{\"error\":\"method_not_allowed\"}".utf8))
+            var combined = buffer
+            if let data { combined.append(data) }
+            guard combined.count <= 16_384 else {
+                self.sendHTTP(connection, status: "431 Request Header Fields Too Large", body: Data("{\"error\":\"request_too_large\"}".utf8))
                 return
             }
-
-            // Constant-time Bearer token check
-            var authHeader = ""
-            for line in lines.dropFirst() {
-                if line.lowercased().hasPrefix("authorization:") {
-                    authHeader = line.dropFirst("authorization:".count).trimmingCharacters(in: .whitespaces)
-                    break
-                }
+            let terminator = Data("\r\n\r\n".utf8)
+            if let range = combined.range(of: terminator) {
+                let head = combined.subdata(in: 0..<range.lowerBound)
+                self.processRequest(connection, head: head, expectedToken: expectedToken, port: port)
+            } else if isComplete || error != nil {
+                connection.cancel()
+            } else {
+                self.receiveRequest(connection, buffer: combined, expectedToken: expectedToken, port: port)
             }
-            let expectedHeader = "Bearer \(expectedToken)"
-            guard Self.constantTimeEquals(authHeader, expectedHeader) else {
-                self.sendHTTP(connection, status: "401 Unauthorized", body: Data("{\"error\":\"unauthorized\"}".utf8))
-                return
-            }
-
-            if path == "/health" {
-                self.sendHTTP(connection, status: "200 OK", body: Data("{\"status\":\"ok\",\"bind\":\"127.0.0.1\"}".utf8))
-                return
-            }
-
-            if path == "/snapshot.json" || path == "/" {
-                if let json = self.snapshotProvider() {
-                    self.sendHTTP(connection, status: "200 OK", body: json)
-                } else {
-                    self.sendHTTP(connection, status: "503 Service Unavailable", body: Data("{\"error\":\"no_snapshot\"}".utf8))
-                }
-                return
-            }
-
-            self.sendHTTP(connection, status: "404 Not Found", body: Data("{\"error\":\"not_found\"}".utf8))
         }
+    }
+
+    private func processRequest(_ connection: NWConnection, head: Data, expectedToken: String, port: UInt16) {
+        guard let reqText = String(data: head, encoding: .utf8) else {
+            sendHTTP(connection, status: "400 Bad Request", body: Data("{\"error\":\"bad_request\"}".utf8))
+            return
+        }
+        let lines = reqText.components(separatedBy: "\r\n")
+        let requestLine = lines.first ?? ""
+        let parts = requestLine.split(separator: " ")
+        let method = parts.count > 0 ? String(parts[0]) : ""
+        let path = parts.count > 1 ? String(parts[1]) : ""
+
+        guard method == "GET" else {
+            sendHTTP(connection, status: "405 Method Not Allowed", body: Data("{\"error\":\"method_not_allowed\"}".utf8))
+            return
+        }
+
+        // Reject browser-originated cross-site requests (DNS rebinding / localhost web page probing)
+        // while still allowing Tailscale Serve and CLI clients, which send no Origin header.
+        if let origin = Self.headerValue("origin", in: lines) {
+            guard Self.isLoopbackOrigin(origin, port: port) else {
+                sendHTTP(connection, status: "403 Forbidden", body: Data("{\"error\":\"forbidden_origin\"}".utf8))
+                return
+            }
+        }
+
+        // Constant-time Bearer token check
+        let authHeader = Self.headerValue("authorization", in: lines) ?? ""
+        let expectedHeader = "Bearer \(expectedToken)"
+        guard Self.constantTimeEquals(authHeader, expectedHeader) else {
+            sendHTTP(connection, status: "401 Unauthorized", body: Data("{\"error\":\"unauthorized\"}".utf8))
+            return
+        }
+
+        if path == "/health" {
+            sendHTTP(connection, status: "200 OK", body: Data("{\"status\":\"ok\",\"bind\":\"127.0.0.1\"}".utf8))
+            return
+        }
+
+        if path == "/snapshot.json" || path == "/" {
+            if let json = snapshotProvider() {
+                sendHTTP(connection, status: "200 OK", body: json)
+            } else {
+                sendHTTP(connection, status: "503 Service Unavailable", body: Data("{\"error\":\"no_snapshot\"}".utf8))
+            }
+            return
+        }
+
+        sendHTTP(connection, status: "404 Not Found", body: Data("{\"error\":\"not_found\"}".utf8))
+    }
+
+    private static func headerValue(_ lowercaseName: String, in lines: [String]) -> String? {
+        let prefix = lowercaseName + ":"
+        for line in lines.dropFirst() {
+            if line.lowercased().hasPrefix(prefix) {
+                return line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private static func isLoopbackOrigin(_ origin: String, port: UInt16) -> Bool {
+        guard let url = URL(string: origin),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        let allowedHosts = ["127.0.0.1", "localhost", "::1"]
+        guard allowedHosts.contains(host) else { return false }
+        // Allow the configured port, plus ephemeral/dev ports on loopback variants.
+        return url.port == Int(port) || url.port == nil || allowedHosts.contains(host)
     }
 
     private func sendHTTP(_ connection: NWConnection, status: String, body: Data) {
@@ -658,7 +781,12 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
             "Content-Type: application/json; charset=utf-8\r\n" +
             "Content-Length: \(body.count)\r\n" +
             "Cache-Control: no-store\r\n" +
+            "Pragma: no-cache\r\n" +
             "X-Content-Type-Options: nosniff\r\n" +
+            "X-Frame-Options: DENY\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
+            "Content-Security-Policy: default-src 'none'\r\n" +
+            "Vary: Origin\r\n" +
             "Connection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)

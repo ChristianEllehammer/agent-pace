@@ -95,8 +95,11 @@ public enum SnapshotStore {
     }
 
     public static func decodeNormalized(data: Data, now: Date = Date()) -> PaceSnapshot? {
-        guard let dto = try? JSONDecoder().decode(NormalizedSnapshotDTO.self, from: data),
-              dto.schemaVersion == 1 else {
+        guard data.count <= SnapshotPaths.maxSnapshotBytes,
+              let dto = try? JSONDecoder().decode(NormalizedSnapshotDTO.self, from: data),
+              dto.schemaVersion == 1,
+              dto.generatedAtEpoch.isFinite,
+              dto.providers.count <= TrackedProvider.allCases.count else {
             return nil
         }
         let generatedAt = Date(timeIntervalSince1970: dto.generatedAtEpoch)
@@ -104,10 +107,17 @@ public enum SnapshotStore {
         map.reserveCapacity(dto.providers.count)
 
         for item in dto.providers {
-            guard let prov = TrackedProvider(rawValue: item.provider) else { continue }
-            let session = makeWindow(label: "Session", shortWindow: "5h", dto: item.session, now: now)
-            let weekly = makeWindow(label: "Weekly", shortWindow: "7d", dto: item.weekly, now: now)
-            let updatedAt = item.updatedAtEpoch.map { Date(timeIntervalSince1970: $0) } ?? generatedAt
+            guard let prov = TrackedProvider(rawValue: item.provider),
+                  let session = makeWindow(label: "Session", shortWindow: "5h", dto: item.session, now: now),
+                  let weekly = makeWindow(label: "Weekly", shortWindow: "7d", dto: item.weekly, now: now) else {
+                continue
+            }
+            let updatedAt: Date
+            if let epoch = item.updatedAtEpoch, epoch.isFinite {
+                updatedAt = Date(timeIntervalSince1970: epoch)
+            } else {
+                updatedAt = generatedAt
+            }
             map[prov] = ProviderQuota(provider: prov, session: session, weekly: weekly, updatedAt: updatedAt)
         }
         guard !map.isEmpty else { return nil }
@@ -154,17 +164,37 @@ public enum SnapshotStore {
         #endif
 
         let dir = dst.deletingLastPathComponent()
+        var dirSt = stat()
+        if lstat(dir.path, &dirSt) == 0 {
+            guard (dirSt.st_mode & S_IFMT) == S_IFDIR,
+                  (dirSt.st_mode & S_IWOTH) == 0,
+                  (dirSt.st_uid == 0 || dirSt.st_uid == getuid()) else {
+                throw NSError(domain: "AgentPace.Security", code: 4, userInfo: [
+                    NSLocalizedDescriptionKey: "Refusing to write into an untrusted snapshot directory."
+                ])
+            }
+        }
         try FileManager.default.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
 
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: dst.path),
-           (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
-            throw NSError(domain: "AgentPace.Security", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Refusing to write to symlink destination."
-            ])
+        var dstSt = stat()
+        if lstat(dst.path, &dstSt) == 0 {
+            guard (dstSt.st_mode & S_IFMT) != S_IFLNK else {
+                throw NSError(domain: "AgentPace.Security", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Refusing to write to symlink destination."
+                ])
+            }
+            guard (dstSt.st_mode & S_IFMT) == S_IFREG,
+                  (dstSt.st_uid == 0 || dstSt.st_uid == getuid()),
+                  (dstSt.st_mode & S_IWOTH) == 0 else {
+                throw NSError(domain: "AgentPace.Security", code: 5, userInfo: [
+                    NSLocalizedDescriptionKey: "Refusing to overwrite an untrusted snapshot file."
+                ])
+            }
         }
 
         if !forceWrite,
@@ -174,8 +204,17 @@ public enum SnapshotStore {
         }
 
         let tmp = dir.appendingPathComponent(".agentpace-snapshot-\(UUID().uuidString).tmp")
-        FileManager.default.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600])
-        _ = try FileManager.default.replaceItemAt(dst, withItemAt: tmp)
+        guard FileManager.default.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw NSError(domain: "AgentPace.Storage", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Unable to create temporary snapshot file."
+            ])
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+        if lstat(dst.path, &dstSt) == 0 {
+            _ = try FileManager.default.replaceItemAt(dst, withItemAt: tmp)
+        } else {
+            try FileManager.default.moveItem(at: tmp, to: dst)
+        }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst.path)
         return true
     }
@@ -196,11 +235,26 @@ public enum SnapshotStore {
         return parsed
     }
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     /// Optional TLS 1.3 HTTPS pull for iPhone syncing from a user-hosted private snapshot URL (e.g. Tailscale Serve or private HTTPS endpoint).
     public static func syncFromHTTPS(url: URL, bearerToken: String? = nil, now: Date = Date()) async throws -> PaceSnapshot {
-        guard url.scheme?.lowercased() == "https" else {
+        guard url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false,
+              url.user == nil,
+              url.password == nil else {
             throw NSError(domain: "AgentPace.Security", code: 4, userInfo: [
-                NSLocalizedDescriptionKey: "Only HTTPS snapshot URLs are allowed."
+                NSLocalizedDescriptionKey: "Only HTTPS snapshot URLs without embedded credentials are allowed."
             ])
         }
         let config = URLSessionConfiguration.ephemeral
@@ -208,11 +262,14 @@ public enum SnapshotStore {
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
         config.tlsMinimumSupportedProtocolVersion = .TLSv13
 
-        let session = URLSession(configuration: config)
+        let delegate = NoRedirectDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -221,6 +278,12 @@ public enum SnapshotStore {
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw NSError(domain: "AgentPace.Network", code: 5, userInfo: [
                 NSLocalizedDescriptionKey: "Snapshot endpoint returned non-200 status."
+            ])
+        }
+        guard http.expectedContentLength <= Int64(SnapshotPaths.maxSnapshotBytes),
+              data.count <= SnapshotPaths.maxSnapshotBytes else {
+            throw NSError(domain: "AgentPace.Security", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Snapshot exceeds 256 KB safety limit."
             ])
         }
         return try importJSON(data: data, now: now)
@@ -242,22 +305,36 @@ public enum SnapshotStore {
         shortWindow: String,
         dto: NormalizedSnapshotDTO.WindowDTO,
         now: Date
-    ) -> QuotaWindowMetrics {
-        let resetsAt = dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) }
+    ) -> QuotaWindowMetrics? {
+        guard dto.leftPercent.isFinite,
+              dto.windowMinutes > 0,
+              dto.windowMinutes <= 525_600 else {
+            return nil
+        }
+        let resetsAt: Date?
+        if let epoch = dto.resetsAtEpoch {
+            guard epoch.isFinite else { return nil }
+            resetsAt = Date(timeIntervalSince1970: epoch)
+        } else {
+            resetsAt = nil
+        }
+        let clampedLeft = max(0, min(100, dto.leftPercent))
+        let clampedWindow = max(1, min(525_600, dto.windowMinutes))
         let timeLeftPct: Double
         if let resetsAt {
-            let total = Double(max(1, dto.windowMinutes)) * 60.0
-            timeLeftPct = max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0))
+            let total = Double(clampedWindow) * 60.0
+            let raw = (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0
+            timeLeftPct = raw.isFinite ? max(0, min(100, raw)) : 0
         } else {
-            timeLeftPct = dto.leftPercent
+            timeLeftPct = clampedLeft
         }
         return QuotaWindowMetrics(
             label: label,
             shortWindow: shortWindow,
-            leftPercent: dto.leftPercent,
+            leftPercent: clampedLeft,
             timeLeftPercent: timeLeftPct,
             resetsAt: resetsAt,
-            windowMinutes: dto.windowMinutes
+            windowMinutes: clampedWindow
         )
     }
 

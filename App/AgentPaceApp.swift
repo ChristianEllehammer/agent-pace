@@ -482,6 +482,7 @@ final class StudioViewModel: ObservableObject {
     private var clockTimer: Timer?
     private var autoRefreshTimer: Timer?
     private var hasRunInitialLaunchSync: Bool = false
+    private var pendingRefresh = false
 
     init() {
         checkLaunchAgent()
@@ -511,12 +512,14 @@ final class StudioViewModel: ObservableObject {
     }
 
     var menuBarQuota: ProviderQuota {
-        let snap = liveSnapshot.projected(at: clockNow).withSettings(displaySettings)
         let target = menuBarPrefs.selectedProvider
-        if displaySettings.isProviderEnabled(target), let q = snap.providers[target] {
-            return q
+        if displaySettings.isProviderEnabled(target), let q = liveSnapshot.providers[target] {
+            return q.projected(at: clockNow)
         }
-        return snap.orderedProviders.first ?? snap.quota(for: target)
+        if let fallback = liveSnapshot.orderedProviders.first {
+            return fallback.projected(at: clockNow)
+        }
+        return liveSnapshot.quota(for: target).projected(at: clockNow)
     }
 
     var enabledProviderCount: Int {
@@ -576,9 +579,21 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshNow(forceReload: Bool = false) async {
-        guard !isSyncing else { return }
+        if isSyncing {
+            // Coalesce overlapping requests (watcher + timer) instead of dropping them.
+            pendingRefresh = true
+            return
+        }
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            if pendingRefresh {
+                pendingRefresh = false
+                Task { @MainActor [weak self] in
+                    await self?.refreshNow(forceReload: true)
+                }
+            }
+        }
 
         let prefs = FetchPreferences(
             allowClaudeKeychainOAuth: allowClaudeKeychainOAuth,
@@ -634,13 +649,9 @@ final class StudioViewModel: ObservableObject {
     // MARK: - Localhost HTTP Sync Server
 
     func startHTTPServer() {
-        LocalSnapshotHTTPServer.shared.start(port: generalPrefs.httpServerPort) { [weak self] in
-            guard let self else { return nil }
-            let snap = SnapshotStore.loadSnapshot()
-            if let snap {
-                return try? SnapshotStore.encodeNormalized(snap)
-            }
-            return nil
+        LocalSnapshotHTTPServer.shared.start(port: generalPrefs.httpServerPort) {
+            guard let snap = SnapshotStore.loadSnapshot() else { return nil }
+            return try? SnapshotStore.encodeNormalized(snap)
         }
         httpServerRunning = LocalSnapshotHTTPServer.shared.isRunning
         if !httpServerRunning, let err = LocalSnapshotHTTPServer.shared.lastError {

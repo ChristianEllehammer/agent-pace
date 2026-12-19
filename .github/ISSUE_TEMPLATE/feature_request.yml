@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest a new provider, widget, or workflow improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your workflow and what is currently missing or slow.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - macOS app
+        - Widgets
+        - iPhone app / widgets
+        - Provider support
+        - Security / privacy
+        - Website
+        - Developer experience / CI
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints
+      options:
+        - label: This request can be implemented with zero third-party dependencies and zero browser cookie access.
+          required: true

@@ -5,12 +5,31 @@
 <h1 align="center">AgentPace</h1>
 
 <p align="center">
-  <strong>Website:</strong> <a href="https://christianellehammer.github.io/agent-pace/">christianellehammer.github.io/agent-pace</a>
+  <a href="https://christianellehammer.github.io/agent-pace/"><strong>Website</strong></a> ·
+  <a href="https://github.com/ChristianEllehammer/agent-pace/security/advisories/new">Report Vulnerability</a> ·
+  <a href="SECURITY.md">Security Model</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Clean, standalone **macOS Notification Center**, **Menu Bar**, & **free iPhone** widgets for **Codex**, **Claude**, **Antigravity**, **Copilot**, **Gemini**, **Cursor**, **Windsurf**, and **OpenRouter** — showing what's remaining for your **5-hour session** and **7-day weekly** quotas, **when each resets**, and **how you're pacing** at a single glance.
+<p align="center">
+  <a href="https://github.com/ChristianEllehammer/agent-pace/actions/workflows/ci.yml"><img src="https://github.com/ChristianEllehammer/agent-pace/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
+  <a href="https://github.com/ChristianEllehammer/agent-pace/actions/workflows/pages.yml"><img src="https://github.com/ChristianEllehammer/agent-pace/actions/workflows/pages.yml/badge.svg" alt="GitHub Pages deploy" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20iOS%2017%2B-lightgrey.svg" alt="macOS 14+ and iOS 17+" />
+  <img src="https://img.shields.io/badge/dependencies-0-brightgreen.svg" alt="Zero third-party dependencies" />
+</p>
 
-**No CodexBar required. No browser cookie scraping. Zero third-party dependencies. 100% Free & MIT Open Source.**
+<p align="center">
+  Clean, standalone <strong>macOS Notification Center</strong>, <strong>Menu Bar</strong>, &amp; <strong>free iPhone</strong> widgets for <strong>Codex</strong>, <strong>Claude</strong>, <strong>Antigravity</strong>, <strong>Copilot</strong>, <strong>Gemini</strong>, <strong>Cursor</strong>, <strong>Windsurf</strong>, and <strong>OpenRouter</strong> — showing what's remaining for your <strong>5-hour session</strong> and <strong>7-day weekly</strong> quotas, <strong>when each resets</strong>, and <strong>how you're pacing</strong> at a single glance.
+</p>
+
+<p align="center">
+  <strong>No CodexBar required. No browser cookie scraping. Zero third-party dependencies. 100% Free &amp; MIT Open Source.</strong>
+</p>
+
+<p align="center">
+  <a href="https://christianellehammer.github.io/agent-pace/"><img src="https://img.shields.io/badge/Live%20Website-christianellehammer.github.io%2Fagent--pace-34d399" alt="Open the AgentPace website" /></a>
+</p>
 
 ![AgentPace Light Showcase](docs/showcase-light.png)
 
@@ -20,6 +39,22 @@ Clean, standalone **macOS Notification Center**, **Menu Bar**, & **free iPhone**
 ![AgentPace Dark Showcase](docs/showcase-dark.png)
 
 </details>
+
+---
+
+## Table of Contents
+
+- [Why AgentPace?](#why-agentpace)
+- [Included Widgets](#included-widgets)
+- [Works 100% Standalone](#works-100-standalone-without-codexbar)
+- [AgentPace Studio & Menu Bar App](#agentpace-studio--menu-bar-app)
+- [Security & Performance](#security--performance)
+- [Install](#install)
+- [CLI Flags](#cli-flags)
+- [Repository Layout](#repository-layout)
+- [Contributing](#contributing)
+- [Credits & Inspiration](#credits--inspiration)
+- [License](#license)
 
 ---
 
@@ -50,20 +85,20 @@ AgentPace uses one intuitive visual primitive across 6 native WidgetKit layouts:
 | **10 · All-in-One Overview** | Large | All 3 providers | Full resets, pace badges & bars for all 3 in one card |
 | **Lock Screen Pace** *(iPhone)* | Rectangular & Circular | Editable provider | Glanceable session/weekly bars & pace ring on iPhone Lock Screen |
 
-Right-click **01, 02, 03, or 08** in Notification Center → **Edit Widget** to choose **Codex**, **Claude**, or **Antigravity**.
+Right-click **01, 02, 03, or 08** in Notification Center → **Edit Widget** to choose **Codex**, **Claude**, or **Antigravity** (and any other enabled provider).
 
 ---
 
 ## Works 100% Standalone (Without CodexBar)
 
-AgentPace fetches all three providers **in parallel** using official first-party CLIs and secure opt-in APIs:
+AgentPace fetches core providers **in parallel** using official first-party CLIs and secure opt-in APIs:
 
 | Provider | Primary Standalone Source | Secondary Local Source |
 | --- | --- | --- |
 | **Codex** | Official `codex app-server` JSON-RPC (`account/rateLimits/read`) | Latest local `~/.codex/sessions` rollout log |
 | **Antigravity** | Official `agy usage --json` CLI | Drop-in JSON (`~/.config/agentpace/providers/antigravity.json`) |
 | **Claude** | Zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`) or `~/.claude/.credentials.json` | Direct Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) |
-| **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects) | Drop-in JSON (`~/.config/agentpace/providers/copilot.json`) |
+| **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects, 5-min in-memory token cache) | Drop-in JSON (`~/.config/agentpace/providers/copilot.json`) |
 | **Gemini, Cursor, Windsurf, OpenRouter** | Universal drop-in JSON hook (`~/.config/agentpace/providers/<provider>.json`) | Local CLI / custom script |
 
 ---
@@ -76,7 +111,7 @@ Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS 
 - **Widgets Studio & Interactive Pacing Lab:** Live per-provider data source & fetch latency telemetry (`ms`), preview all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes, click any widget for side-by-side Light vs. Dark + What-If sliders, or export `@2x` Retina PNGs.
 - **Customize Widgets (Live Applied to macOS & iPhone):** One-click **Minimal / Ultra-Zen / Detailed** presets plus 18 granular toggles:
   - **Text & Labels:** Toggle header title, header subtitle, section/column headers, window durations (`5h`/`7d`), provider names, percentage numbers, reset times, `"over / on / under pace"` pills, and depletion forecast text
-  - **Visual Elements:** Toggle provider icons, even-pace vertical tick/dot, deficit hatch strip, subtle **weekly workday ticks**, **warning threshold markers**, and color palette (**Traffic Light**, **Provider Brand**, **Monochrome**)
+  - **Visual Elements:** Toggle provider icons, even-pace vertical tick/dot, deficit hatch strip, subtle **weekly workday ticks**, **warning threshold markers**, and color palette (**Raycast / OpenAI Mono / Provider Brand / Classic**)
   - **Pacing Schedule & Time:** Switch **7 calendar days** vs. **5 workdays (Mon–Fri)**, **Remaining %** vs. **Used %**, reset format (**Countdown + Clock**, **Countdown only**, **Clock only**), and **24h / 12h** clock (also editable per-widget via **Edit Widget**)
 - **Per-Provider Detail Panes:** Enable/disable individual providers, inspect live sources & latency, customize brand accent colors, and set per-provider alert overrides (**Global / Custom / Off**).
 - **Transition-Based macOS Alerts:** Native notifications for quota depleted/restored, customizable Session & Weekly warning/critical thresholds, pace risk warnings, and window resets.
@@ -86,20 +121,34 @@ Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS 
 
 ## Security & Performance
 
-- **Zero browser cookies:** Never reads Chrome, Safari, Arc, or Firefox profiles.
+- **Zero browser cookies:** Never reads Chrome, Safari, Arc, or Firefox profiles. Never requests Full Disk Access.
 - **Sandboxed zero-network widget:** `AgentPaceWidget.appex` runs in App Sandbox with **no network entitlement**.
-- **Hardened Runtime host app:** No shell execution (`/bin/sh`), ownership-checked CLI resolution, TLS 1.3 with redirect blocking, and `0600` symlink-safe zero-PII snapshot persistence. See [SECURITY.md](SECURITY.md) for the full threat model.
-- **Fast by design:** Parallel provider fetching (`async let`), single-read in-memory timeline projection (15 entries per refresh), cached `DateFormatter`s and `NSImage` icons, and a zero-RAM `launchd` background sync (`AgentPace --sync-once`).
+- **Hardened Runtime host app:** No shell execution (`/bin/sh`), ownership-checked CLI resolution (including resolved parent-directory checks), TLS 1.3 with redirect blocking, bounded subprocess output with drained/closed stderr, and `0600` symlink-safe zero-PII snapshot persistence.
+- **Validated snapshots:** Every imported/persisted snapshot is size-bounded (256 KB), schema-validated, finite-number checked, and range-clamped before use.
+- **Hardened localhost sync:** Loopback-only listener, 192-bit Bearer token written atomically with `0600` permissions (symlink-safe), constant-time token comparison, request-size limits, cross-origin browser request rejection, and hardened response headers. On iPhone, the optional Bearer token is stored in the **Keychain** (`This Device Only`) — never in plaintext `UserDefaults`.
+- **Fast by design:** Parallel provider fetching (`async let`), coalesced refresh requests, single-read in-memory timeline projection (15 entries per refresh), thread-safe cached `ISO8601DateFormatter`/`DateFormatter` instances, cached `NSImage` icons, 5-minute in-memory Copilot token cache, and a zero-RAM `launchd` background sync (`AgentPace --sync-once`).
+
+See [SECURITY.md](SECURITY.md) for the full threat model and reporting process.
 
 ---
 
-## Build & Install (macOS 14+, Xcode)
+## Install
+
+### macOS 14+ (Xcode)
 
 ```bash
 git clone https://github.com/ChristianEllehammer/agent-pace.git
 cd agent-pace
 ./build-and-install.sh
 ```
+
+`build-and-install.sh` automatically:
+1. Detects your local `Apple Development` certificate (or falls back cleanly to ad-hoc signing)
+2. Compiles a Release build with Hardened Runtime enabled
+3. Verifies the code signature and installs `/Applications/AgentPace.app` with `AgentPaceWidget.appex`
+4. Installs a lightweight user `LaunchAgent` (`com.christian.agentpace.sync`) that runs `AgentPace --sync-once` every 3 minutes
+
+Then open **Notification Center → Edit Widgets → search "AgentPace"**.
 
 ### Free iPhone App + iPhone Widgets (iOS 17+)
 
@@ -108,15 +157,11 @@ cd agent-pace
 3. Run to install **AgentPace** with all 6 Home Screen widgets + 2 Lock Screen widgets.
 4. Sync live quotas privately via **HTTPS Snapshot URL (TLS 1.3)** or **Universal Clipboard** paste in the Sync tab.
 
-`build-and-install.sh` automatically:
-1. Detects your local `Apple Development` certificate (or falls back cleanly to ad-hoc signing)
-2. Compiles a Release build with Hardened Runtime enabled
-3. Installs `/Applications/AgentPace.app` and registers `AgentPaceWidget.appex`
-4. Installs a lightweight user `LaunchAgent` (`com.christian.agentpace.sync`) that runs `AgentPace --sync-once` every 3 minutes
+> The iPhone sync bearer token is stored in the Keychain with `This Device Only` accessibility.
 
-Then open **Notification Center → Edit Widgets → search "AgentPace"**.
+---
 
-### CLI Flags
+## CLI Flags
 
 ```bash
 # Sync all providers 100% standalone and print timing breakdown
@@ -126,6 +171,33 @@ Then open **Notification Center → Edit Widgets → search "AgentPace"**.
 /Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-light.png --demo
 /Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-dark.png --demo --dark
 ```
+
+---
+
+## Repository Layout
+
+```text
+App/            macOS Studio, Menu Bar app, services & localhost sync server
+Shared/         Snapshot model, hardened store, standalone fetchers & widget views
+Widget/         macOS WidgetKit extension (6 widgets)
+iOSApp/         Free iPhone app (Keychain-backed sync)
+iOSWidget/      iPhone Home Screen & Lock Screen widgets
+Scripts/        Zero-credential Claude Code statusLine hook
+site/           Zero-dependency static website (GitHub Pages)
+docs/           Showcase renders & app icon
+```
+
+---
+
+## Contributing
+
+Pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first — it covers the build/verification commands, security rules, and CI checks.
+
+- [Report a bug](https://github.com/ChristianEllehammer/agent-pace/issues/new?template=bug_report.yml)
+- [Request a feature](https://github.com/ChristianEllehammer/agent-pace/issues/new?template=feature_request.yml)
+- [Report a security vulnerability privately](https://github.com/ChristianEllehammer/agent-pace/security/advisories/new)
+
+---
 
 ## Credits & Inspiration
 

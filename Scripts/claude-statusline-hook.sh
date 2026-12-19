@@ -8,10 +8,12 @@
 # to track Claude quotas without granting macOS Keychain access.
 
 set -euo pipefail
+umask 077
 
 DEST_DIR="$HOME/.config/agentpace"
 DEST="$DEST_DIR/claude-usage.json"
 mkdir -p -m 700 "$DEST_DIR"
+chmod 700 "$DEST_DIR" 2>/dev/null || true
 
 python3 -c '
 import json, os, sys, tempfile
@@ -30,6 +32,11 @@ for k in ("five_hour", "seven_day"):
 if not out:
     sys.exit(0)
 dest_dir = os.path.expanduser("~/.config/agentpace")
+os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+try:
+    os.chmod(dest_dir, 0o700)
+except OSError:
+    pass
 fd, tmp = tempfile.mkstemp(prefix=".claude-usage-", dir=dest_dir)
 try:
     os.chmod(tmp, 0o600)

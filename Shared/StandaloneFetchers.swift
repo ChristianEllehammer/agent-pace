@@ -85,7 +85,17 @@ enum SecureSubprocess {
             let isRegularFile = (st.st_mode & S_IFMT) == S_IFREG
             let isWorldWritable = (st.st_mode & S_IWOTH) != 0
             let isTrustedOwner = (st.st_uid == 0 || st.st_uid == myUID)
-            if isRegularFile && !isWorldWritable && isTrustedOwner {
+            let isExecutable = (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0
+
+            // Also verify the resolved binary's parent directory is not world-writable.
+            var parentSt = stat()
+            let parentPath = resolved.deletingLastPathComponent().path
+            let parentSafe = stat(parentPath, &parentSt) == 0
+                && (parentSt.st_mode & S_IFMT) == S_IFDIR
+                && (parentSt.st_mode & S_IWOTH) == 0
+                && (parentSt.st_uid == 0 || parentSt.st_uid == myUID)
+
+            if isRegularFile && isExecutable && !isWorldWritable && isTrustedOwner && parentSafe {
                 return resolved
             }
         }
@@ -118,9 +128,9 @@ enum SecureSubprocess {
         proc.environment = sanitizedEnvironment
 
         let outPipe = Pipe()
-        let errPipe = Pipe()
         proc.standardOutput = outPipe
-        proc.standardError = errPipe
+        // Discard stderr: an undrained Pipe buffer can block the child and cause spurious timeouts.
+        proc.standardError = FileHandle.nullDevice
 
         var inPipe: Pipe?
         if stdinData != nil {
@@ -146,42 +156,54 @@ enum SecureSubprocess {
 
         let lock = NSLock()
         var buffer = Data()
-        var matched = false
+        var signaled = false
+        var terminateRequested = false
         let doneSem = DispatchSemaphore(value: 0)
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
-                doneSem.signal()
+                lock.lock()
+                let shouldSignal = !signaled
+                if shouldSignal { signaled = true }
+                lock.unlock()
+                if shouldSignal { doneSem.signal() }
                 return
             }
-            lock.lock()
-            let remaining = max(0, maxOutputBytes - buffer.count)
-            if remaining > 0 {
-                buffer.append(chunk.prefix(remaining))
-            }
-            let overflowed = buffer.count >= maxOutputBytes
-            let snapshotText = (stopWhenLineMatches != nil) ? String(data: buffer, encoding: .utf8) : nil
-            lock.unlock()
 
-            if let matcher = stopWhenLineMatches, let text = snapshotText {
-                for line in text.split(separator: "\n") {
-                    if matcher(String(line)) {
-                        lock.lock()
-                        matched = true
-                        lock.unlock()
-                        handle.readabilityHandler = nil
-                        proc.terminate()
-                        doneSem.signal()
-                        return
+            var shouldTerminate = false
+            var shouldSignal = false
+            lock.lock()
+            if !signaled {
+                let remaining = max(0, maxOutputBytes - buffer.count)
+                if remaining > 0 {
+                    buffer.append(chunk.prefix(remaining))
+                }
+                let overflowed = buffer.count >= maxOutputBytes
+                if overflowed {
+                    signaled = true
+                    terminateRequested = true
+                    shouldTerminate = true
+                    shouldSignal = true
+                } else if let matcher = stopWhenLineMatches {
+                    let text = String(decoding: buffer, as: UTF8.self)
+                    for line in text.split(separator: "\n") where matcher(String(line)) {
+                        signaled = true
+                        terminateRequested = true
+                        shouldTerminate = true
+                        shouldSignal = true
+                        break
                     }
                 }
             }
+            lock.unlock()
 
-            if overflowed {
+            if shouldSignal {
                 handle.readabilityHandler = nil
-                proc.terminate()
+                if shouldTerminate && proc.isRunning {
+                    proc.terminate()
+                }
                 doneSem.signal()
             }
         }
@@ -193,20 +215,26 @@ enum SecureSubprocess {
             try? inPipe.fileHandleForWriting.close()
         }
 
-        if waitResult == .timedOut || matched {
+        lock.lock()
+        let wasTerminated = terminateRequested
+        lock.unlock()
+
+        if waitResult == .timedOut || wasTerminated {
             if proc.isRunning {
                 proc.terminate()
-                usleep(50_000)
+                let deadline = Date().addingTimeInterval(0.15)
+                while proc.isRunning && Date() < deadline {
+                    usleep(10_000)
+                }
                 if proc.isRunning {
                     kill(proc.processIdentifier, SIGKILL)
                 }
             }
-        } else {
-            proc.waitUntilExit()
         }
+        // Always reap the child to avoid zombie processes on timeout/termination paths.
+        proc.waitUntilExit()
 
         try? outPipe.fileHandleForReading.close()
-        try? errPipe.fileHandleForReading.close()
 
         lock.lock()
         let finalData = buffer
@@ -288,17 +316,45 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
+    /// Short-lived in-memory cache so repeated refreshes don't respawn `gh auth token` every time.
+    private final class CopilotTokenCache: @unchecked Sendable {
+        static let shared = CopilotTokenCache()
+        private let lock = NSLock()
+        private var token: String?
+        private var expiresAt: Date = .distantPast
+
+        func cached(now: Date) -> String? {
+            lock.lock(); defer { lock.unlock() }
+            guard let token, now < expiresAt else { return nil }
+            return token
+        }
+
+        func store(_ token: String, now: Date) {
+            lock.lock(); defer { lock.unlock() }
+            self.token = token
+            self.expiresAt = now.addingTimeInterval(300)
+        }
+    }
+
     public static func fetchCopilot(now: Date = Date()) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         // Check drop-in first
         if let drop = loadDropInQuota(for: .copilot, now: now) {
             return ProviderFetchResult(provider: .copilot, quota: drop, source: .localDropIn, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
-        guard let gh = SecureSubprocess.resolveTrustedBinary("gh"),
-              let tokenData = SecureSubprocess.run(binary: gh, arguments: ["auth", "token"], timeoutSeconds: 3.0),
-              let token = String(data: tokenData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !token.isEmpty else {
-            return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+
+        let token: String
+        if let cached = CopilotTokenCache.shared.cached(now: now) {
+            token = cached
+        } else {
+            guard let gh = SecureSubprocess.resolveTrustedBinary("gh"),
+                  let tokenData = SecureSubprocess.run(binary: gh, arguments: ["auth", "token"], timeoutSeconds: 3.0),
+                  let resolved = String(data: tokenData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !resolved.isEmpty else {
+                return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+            }
+            CopilotTokenCache.shared.store(resolved, now: now)
+            token = resolved
         }
 
         guard let url = URL(string: "https://api.github.com/copilot_internal/user") else {
@@ -921,11 +977,6 @@ public enum StandaloneQuotaFetcher {
     }
 
     private static func parseISO8601Date(_ str: String) -> Date? {
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: str) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: str)
+        parseAgentPaceISO8601Date(str)
     }
 }

@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  website:
+    name: Validate website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check JavaScript syntax
+        run: node --check site/assets/app.js
+      - name: Validate static site, links, and CSP hash
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, pathlib, re, sys
+          root = pathlib.Path("site")
+          required = [
+              "index.html", "404.html", "robots.txt", "sitemap.xml",
+              "site.webmanifest", "assets/styles.css", "assets/app.js",
+          ]
+          missing = [f for f in required if not (root / f).is_file() or (root / f).stat().st_size == 0]
+          if missing:
+              sys.exit(f"Missing or empty site files: {missing}")
+
+          html = (root / "index.html").read_text()
+          # No inline event handlers (CSP script-src only allows same-origin JS + JSON-LD hash).
+          if re.search(r"\son(?:click|input|change|load|error|submit)=", html, re.I):
+              sys.exit("Found inline event handler in site/index.html")
+          # Ensure inline JSON-LD matches the hash allowed in CSP.
+          m = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
+          if not m:
+              sys.exit("Missing JSON-LD structured data")
+          digest = base64.b64encode(hashlib.sha256(m.group(1).encode()).digest()).decode()
+          if f"'sha256-{digest}'" not in html:
+              sys.exit("CSP hash does not match JSON-LD block")
+          # Verify every local asset reference in HTML/CSS/JS resolves.
+          refs = set(re.findall(r'(?:src|href)="(assets/[^"#?]+)"', html))
+          refs |= set(re.findall(r'url\(["\']?(assets/[^"\')]+)', (root / "assets/styles.css").read_text()))
+          refs |= set(re.findall(r'"(assets/[^"]+)"', (root / "assets/app.js").read_text()))
+          broken = [r for r in sorted(refs) if not (root / r).is_file()]
+          if broken:
+              sys.exit(f"Broken local asset references: {broken}")
+          print(f"Website OK — {len(refs)} local assets, CSP hash verified, JS checked.")
+          PY
+
+  build-macos:
+    name: Build macOS app
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Build AgentPace (Release, unsigned)
+        run: |
+          xcodebuild \
+            -project AgentPace.xcodeproj \
+            -scheme AgentPace \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+  build-ios:
+    name: Build iOS app
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Build AgentPaceiOS (Simulator, unsigned)
+        run: |
+          xcodebuild \
+            -project AgentPace.xcodeproj \
+            -scheme AgentPaceiOS \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build

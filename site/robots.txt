@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://christianellehammer.github.io/agent-pace/sitemap.xml
