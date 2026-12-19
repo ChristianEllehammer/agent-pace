@@ -4,8 +4,8 @@
   "description": "Quota widgets and pace tracking for AI coding tools on macOS and iPhone.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#f2f0ea",
-  "theme_color": "#f2f0ea",
+  "background_color": "#090b0c",
+  "theme_color": "#090b0c",
   "icons": [
     { "src": "assets/app-icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
   ]

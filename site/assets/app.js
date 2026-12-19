@@ -50,7 +50,6 @@ function initCopyButtons() {
     });
   });
 }
-const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 let preferred;
 try { preferred = localStorage.getItem("agentpace-theme"); } catch { /* Storage is optional. */ }
 
@@ -63,10 +62,10 @@ function setTheme(element, theme, button) {
 }
 
 function siteTheme() {
-  const theme = preferred || (systemTheme.matches ? "dark" : "light");
+  const theme = preferred || "dark";
   setTheme(document.documentElement, theme, $("site-theme"));
   setTheme($("studio"), theme, $("studio-theme"));
-  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#151e24" : "#f7f8f8";
+  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#090b0c" : "#f6f7f7";
 }
 $("site-theme").onclick = () => {
   preferred = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -76,7 +75,6 @@ $("site-theme").onclick = () => {
 $("studio-theme").onclick = () => {
   setTheme($("studio"), $("studio").dataset.theme === "dark" ? "light" : "dark", $("studio-theme"));
 };
-systemTheme.addEventListener("change", () => { if (!preferred) siteTheme(); });
 
 function disclosure(toggle, content, mobile = false) {
   function show(open) {
