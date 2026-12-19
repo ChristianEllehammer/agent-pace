@@ -865,17 +865,18 @@ public struct CompactAllWidgetView: View {
         let providerColWidth: CGFloat = s.showProviderNames ? 82 : (s.showProviderIcons ? 16 : 0)
 
         VStack(alignment: .leading, spacing: 0) {
-            ProviderHeaderView(
-                title: "AgentPace",
-                provider: nil,
-                showIcon: false,
-                showTitle: s.showHeaderTitle,
-                subtitle: subtitle,
-                showSubtitle: isStale || s.showHeaderSubtitle,
-                palette: p
-            )
+            if isStale || s.showHeaderSubtitle {
+                HStack {
+                    Spacer()
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.muted)
+                        .lineLimit(1)
+                }
+                .padding(.bottom, WidgetLayout.microGap)
+            }
 
-            Spacer(minLength: s.showHeaderTitle ? WidgetLayout.microGap : 0)
+            Spacer(minLength: 0)
 
             if s.showColumnHeaders {
                 HStack(spacing: WidgetLayout.gutter) {
@@ -891,10 +892,10 @@ public struct CompactAllWidgetView: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(p.faint)
                 .tracking(0.4)
-                .padding(.bottom, WidgetLayout.microGap)
+                .padding(.bottom, WidgetLayout.gutter)
             }
 
-            VStack(spacing: s.showHeaderTitle || s.showColumnHeaders ? WidgetLayout.gutter : WidgetLayout.sectionGap) {
+            VStack(spacing: s.showColumnHeaders ? 10 : WidgetLayout.sectionGap) {
                 ForEach(list) { item in
                     HStack(spacing: WidgetLayout.gutter) {
                         if providerColWidth > 0 {
@@ -974,15 +975,15 @@ public struct LargeAllWidgetView: View {
         let leadingIconOnly = s.showProviderIcons && !s.showProviderNames && !s.showPaceLabels
 
         VStack(alignment: .leading, spacing: WidgetLayout.gutter) {
-            ProviderHeaderView(
-                title: "AgentPace",
-                provider: nil,
-                showIcon: false,
-                showTitle: s.showHeaderTitle,
-                subtitle: subtitle,
-                showSubtitle: isStale || s.showHeaderSubtitle,
-                palette: p
-            )
+            if isStale || s.showHeaderSubtitle {
+                HStack {
+                    Spacer()
+                    Text(subtitle)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(p.muted)
+                        .lineLimit(1)
+                }
+            }
 
             VStack(spacing: WidgetLayout.gutter) {
                 ForEach(list) { item in
