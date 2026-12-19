@@ -125,7 +125,7 @@ Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS 
 - **Sandboxed zero-network widget:** `AgentPaceWidget.appex` runs in App Sandbox with **no network entitlement**.
 - **Hardened Runtime host app:** No shell execution (`/bin/sh`), ownership-checked CLI resolution (including resolved parent-directory checks), TLS 1.3 with redirect blocking, bounded subprocess output with drained/closed stderr, and `0600` symlink-safe zero-PII snapshot persistence.
 - **Validated snapshots:** Every imported/persisted snapshot is size-bounded (256 KB), schema-validated, finite-number checked, and range-clamped before use.
-- **Hardened localhost sync:** Loopback-only listener, 192-bit Bearer token written atomically with `0600` permissions (symlink-safe), constant-time token comparison, request-size limits, cross-origin browser request rejection, and hardened response headers. On iPhone, the optional Bearer token is stored in the **Keychain** (`This Device Only`) — never in plaintext `UserDefaults`.
+- **Hardened localhost sync:** Loopback-only listener, 192-bit Bearer token written atomically with `0600` permissions via `O_NOFOLLOW`/`O_EXCL` + `rename(2)`, constant-time token comparison, strict request/header/`Host`/`Origin` validation, 5-second connection deadlines, request-size limits, and hardened response headers. On iPhone, the optional Bearer token is stored in the **Keychain** (`WhenUnlockedThisDeviceOnly`) — never in plaintext `UserDefaults`. Outbound sync uses bounded streaming TLS 1.3 with redirects and proxies disabled.
 - **Fast by design:** Parallel provider fetching (`async let`), coalesced refresh requests, single-read in-memory timeline projection (15 entries per refresh), thread-safe cached `ISO8601DateFormatter`/`DateFormatter` instances, cached `NSImage` icons, 5-minute in-memory Copilot token cache, and a zero-RAM `launchd` background sync (`AgentPace --sync-once`).
 
 See [SECURITY.md](SECURITY.md) for the full threat model and reporting process.
@@ -153,9 +153,24 @@ Then open **Notification Center → Edit Widgets → search "AgentPace"**.
 ### Free iPhone App + iPhone Widgets (iOS 17+)
 
 1. Open `AgentPace.xcodeproj` in Xcode.
-2. Select the **`AgentPaceiOS`** scheme and your iPhone (works with a free personal Apple ID).
+2. Select the **`AgentPaceiOS`** scheme and your iPhone. For widget sync on a self-signed build, set up an App Group first.
 3. Run to install **AgentPace** with all 6 Home Screen widgets + 2 Lock Screen widgets.
 4. Sync live quotas privately via **HTTPS Snapshot URL (TLS 1.3)** or **Universal Clipboard** paste in the Sync tab.
+
+#### App Groups for self-signing
+
+1. Use the same App Groups-capable signing team for **AgentPaceiOS** and **AgentPaceiOSWidget** in Xcode.
+2. Register a unique identifier beginning with `group.` for that team, then assign it to both targets’ App IDs. [Register an app group](https://developer.apple.com/help/account/identifiers/register-an-app-group/), [Enable app groups](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/#enable-app-groups)
+3. Replace `group.com.christianellehammer.agentpace` with your identifier in both [the shared iOS entitlements file](iOSApp/AgentPaceiOS.entitlements) and `SnapshotPaths.iosAppGroupIdentifier` in [SnapshotStore.swift](Shared/SnapshotStore.swift). Both iOS targets use these files.
+4. Build and install again with provisioning profiles that include the group. If shared storage is unavailable at runtime, the Sync tab shows a warning and stores imported snapshots in the app’s local container.
+
+### macOS installer
+
+`build-and-install.sh` automatically:
+1. Detects your local `Apple Development` certificate (or falls back cleanly to ad-hoc signing)
+2. Compiles a Release build with Hardened Runtime enabled
+3. Installs `/Applications/AgentPace.app` and registers `AgentPaceWidget.appex`
+4. Installs a lightweight user `LaunchAgent` (`com.christian.agentpace.sync`) that runs `AgentPace --sync-once` every 3 minutes
 
 > The iPhone sync bearer token is stored in the Keychain with `This Device Only` accessibility.
 

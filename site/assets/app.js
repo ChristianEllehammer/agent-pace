@@ -104,10 +104,10 @@ function renderStage() {
 
   // 09 · Raycast Matrix (All 3 Providers) — Flagship
   const all = HERO_PROVIDERS.map(k => DATA[k]);
-  const w09 = `<div class="widget" style="padding:10px 12px;justify-content:space-between;gap:6px">
+  const w09 = `<div class="widget" style="justify-content:space-between;gap:6px">
     ${all.map(item => {
       const spi = paceInfo(item.s.left, item.s.time), wpi = paceInfo(item.w.left, item.w.time);
-      return `<div style="display:grid;grid-template-columns:18px 1fr 1fr;gap:10px;align-items:center;padding:6px 9px;border-radius:10px;background:var(--w-sub);border:1px solid var(--w-sub-border);flex:1">
+      return `<div style="display:grid;grid-template-columns:18px 1fr 1fr;gap:10px;align-items:center;padding:6px 9px;border-radius:var(--radius-widget-inner);background:var(--w-sub);border:1px solid var(--w-sub-border);flex:1">
         <img src="${item.icon}" style="width:15px;height:15px;object-fit:contain" alt="${item.name}" width="15" height="15"/>
         <div style="display:flex;flex-direction:column;gap:4px">
           <div class="wh"><strong style="font-size:12px;font-weight:600;color:var(--w-ink)">${item.s.left}%</strong><span style="${monoFont};font-size:9px;color:var(--w-muted)">${fmtClock(item.s.rst)}</span></div>

@@ -552,15 +552,10 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     }
 
     private func readPersistedToken() -> String? {
-        var st = stat()
-        guard lstat(tokenFileURL.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size > 0, st.st_size <= 256,
-              (st.st_uid == 0 || st.st_uid == getuid()),
-              (st.st_mode & S_IWOTH) == 0,
-              let data = try? Data(contentsOf: tokenFileURL),
-              let existing = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              existing.count >= 32,
+        guard let file = SecureFile.read(at: tokenFileURL, maxBytes: 256, policy: .ownerOnlyFile),
+              let existing = String(data: file.data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              existing.count == 48,
               existing.allSatisfy({ $0.isHexDigit }) else {
             return nil
         }
@@ -577,45 +572,18 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     @discardableResult
     func regenerateToken() -> String {
         var bytes = [UInt8](repeating: 0, count: 24)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            bytes = (0..<24).map { _ in UInt8.random(in: 0...255, using: &rng) }
+        }
         let token = bytes.map { String(format: "%02x", $0) }.joined()
-
-        let fm = FileManager.default
-        let dir = tokenFileURL.deletingLastPathComponent()
-        var dirSt = stat()
-        if lstat(dir.path, &dirSt) == 0 {
-            // Never persist secrets through a symlinked or world-writable directory.
-            guard (dirSt.st_mode & S_IFMT) == S_IFDIR,
-                  (dirSt.st_mode & S_IWOTH) == 0,
-                  (dirSt.st_uid == 0 || dirSt.st_uid == getuid()) else {
-                return token
-            }
-        } else {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
-        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-
-        // Remove a pre-existing symlink atomically before writing a fresh regular file.
-        var dstSt = stat()
-        if lstat(tokenFileURL.path, &dstSt) == 0 && (dstSt.st_mode & S_IFMT) == S_IFLNK {
-            unlink(tokenFileURL.path)
-        }
-
-        let tmp = dir.appendingPathComponent(".server-token-\(UUID().uuidString).tmp")
-        guard fm.createFile(atPath: tmp.path, contents: Data(token.utf8), attributes: [.posixPermissions: 0o600]) else {
-            return token
-        }
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
-        do {
-            if lstat(tokenFileURL.path, &dstSt) == 0 {
-                _ = try fm.replaceItemAt(tokenFileURL, withItemAt: tmp)
-            } else {
-                try fm.moveItem(at: tmp, to: tokenFileURL)
-            }
-        } catch {
-            try? fm.removeItem(at: tmp)
-        }
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFileURL.path)
+        try? SecureFile.writeAtomic(
+            Data(token.utf8),
+            to: tokenFileURL,
+            permissions: 0o600,
+            replaceExisting: true,
+            replaceSymlink: true
+        )
         return token
     }
 
@@ -674,6 +642,10 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     }
 
     private func handleConnection(_ connection: NWConnection, expectedToken: String, port: UInt16) {
+        // Bound every connection lifetime so a stalled client cannot pin receive buffers.
+        queue.asyncAfter(deadline: .now() + 5) {
+            connection.cancel()
+        }
         connection.start(queue: queue)
         receiveRequest(connection, buffer: Data(), expectedToken: expectedToken, port: port)
     }
@@ -708,27 +680,52 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
             return
         }
         let lines = reqText.components(separatedBy: "\r\n")
-        let requestLine = lines.first ?? ""
-        let parts = requestLine.split(separator: " ")
-        let method = parts.count > 0 ? String(parts[0]) : ""
-        let path = parts.count > 1 ? String(parts[1]) : ""
-
+        guard let requestLine = lines.first else {
+            sendHTTP(connection, status: "400 Bad Request", body: Data("{\"error\":\"bad_request\"}".utf8))
+            return
+        }
+        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[2] == "HTTP/1.1" else {
+            sendHTTP(connection, status: "400 Bad Request", body: Data("{\"error\":\"bad_request\"}".utf8))
+            return
+        }
+        let method = String(parts[0])
+        let path = String(parts[1])
         guard method == "GET" else {
             sendHTTP(connection, status: "405 Method Not Allowed", body: Data("{\"error\":\"method_not_allowed\"}".utf8))
+            return
+        }
+        guard path.hasPrefix("/"), path.utf8.count <= 128,
+              !path.contains("?"), !path.contains("#"),
+              !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            sendHTTP(connection, status: "400 Bad Request", body: Data("{\"error\":\"bad_request\"}".utf8))
+            return
+        }
+        guard let headers = Self.parseHeaders(lines) else {
+            sendHTTP(connection, status: "400 Bad Request", body: Data("{\"error\":\"bad_request\"}".utf8))
+            return
+        }
+        guard let hostHeader = headers["host"], Self.isAllowedHost(hostHeader) else {
+            sendHTTP(connection, status: "403 Forbidden", body: Data("{\"error\":\"forbidden_host\"}".utf8))
             return
         }
 
         // Reject browser-originated cross-site requests (DNS rebinding / localhost web page probing)
         // while still allowing Tailscale Serve and CLI clients, which send no Origin header.
-        if let origin = Self.headerValue("origin", in: lines) {
+        if let origin = headers["origin"] {
             guard Self.isLoopbackOrigin(origin, port: port) else {
                 sendHTTP(connection, status: "403 Forbidden", body: Data("{\"error\":\"forbidden_origin\"}".utf8))
                 return
             }
         }
+        if let site = headers["sec-fetch-site"]?.lowercased(),
+           site != "same-origin" && site != "none" {
+            sendHTTP(connection, status: "403 Forbidden", body: Data("{\"error\":\"forbidden_origin\"}".utf8))
+            return
+        }
 
-        // Constant-time Bearer token check
-        let authHeader = Self.headerValue("authorization", in: lines) ?? ""
+        // Constant-time Bearer token check (exactly one Authorization header).
+        let authHeader = headers["authorization"] ?? ""
         let expectedHeader = "Bearer \(expectedToken)"
         guard Self.constantTimeEquals(authHeader, expectedHeader) else {
             sendHTTP(connection, status: "401 Unauthorized", body: Data("{\"error\":\"unauthorized\"}".utf8))
@@ -740,7 +737,7 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
             return
         }
 
-        if path == "/snapshot.json" || path == "/" {
+        if path == "/snapshot.json" {
             if let json = snapshotProvider() {
                 sendHTTP(connection, status: "200 OK", body: json)
             } else {
@@ -752,27 +749,74 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
         sendHTTP(connection, status: "404 Not Found", body: Data("{\"error\":\"not_found\"}".utf8))
     }
 
-    private static func headerValue(_ lowercaseName: String, in lines: [String]) -> String? {
-        let prefix = lowercaseName + ":"
+    private static func parseHeaders(_ lines: [String]) -> [String: String]? {
+        var result: [String: String] = [:]
         for line in lines.dropFirst() {
-            if line.lowercased().hasPrefix(prefix) {
-                return line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            guard let colon = line.firstIndex(of: ":"), colon != line.startIndex else { return nil }
+            let name = line[..<colon].lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty,
+                  name.utf8.count <= 64,
+                  name.unicodeScalars.allSatisfy({ scalar in
+                      (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                          || (scalar.value >= 0x30 && scalar.value <= 0x39)
+                          || scalar.value == 0x2D
+                  }),
+                  value.utf8.count <= 4096,
+                  !value.unicodeScalars.contains(where: { scalar in
+                      (scalar.value < 0x20 && scalar.value != 0x09) || scalar.value == 0x7F
+                  }),
+                  result[name] == nil else {
+                return nil
             }
+            result[name] = value
         }
-        return nil
+        return result
+    }
+
+    private static func isAllowedHost(_ hostHeader: String) -> Bool {
+        let trimmed = hostHeader.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 255 else { return false }
+        var host = trimmed
+        if host.hasPrefix("[") {
+            guard let close = host.firstIndex(of: "]") else { return false }
+            let address = String(host[host.index(after: host.startIndex)..<close])
+            let rest = host[host.index(after: close)...]
+            if !rest.isEmpty {
+                guard rest.hasPrefix(":"), Int(rest.dropFirst()) != nil else { return false }
+            }
+            host = address
+        } else if let colon = host.lastIndex(of: ":"), host.firstIndex(of: ":") == colon {
+            let portPart = host[host.index(after: colon)...]
+            guard let value = Int(portPart), (1...65535).contains(value) else { return false }
+            host = String(host[..<colon])
+        } else if host.contains(":") {
+            return false
+        }
+        if ["127.0.0.1", "localhost", "::1"].contains(host) { return true }
+        // Tailscale Serve forwards the MagicDNS hostname; accept its ts.net suffix.
+        if host.hasSuffix(".ts.net"), host.count > ".ts.net".count,
+           host.unicodeScalars.allSatisfy({ scalar in
+               (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                   || (scalar.value >= 0x30 && scalar.value <= 0x39)
+                   || scalar.value == 0x2E || scalar.value == 0x2D
+           }) {
+            return true
+        }
+        return false
     }
 
     private static func isLoopbackOrigin(_ origin: String, port: UInt16) -> Bool {
         guard let url = URL(string: origin),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased() else {
+              let host = url.host?.lowercased(),
+              ["127.0.0.1", "localhost", "::1"].contains(host) else {
             return false
         }
-        let allowedHosts = ["127.0.0.1", "localhost", "::1"]
-        guard allowedHosts.contains(host) else { return false }
-        // Allow the configured port, plus ephemeral/dev ports on loopback variants.
-        return url.port == Int(port) || url.port == nil || allowedHosts.contains(host)
+        let originPort = url.port ?? (scheme == "https" ? 443 : 80)
+        return originPort == Int(port)
     }
 
     private func sendHTTP(_ connection: NWConnection, status: String, body: Data) {
@@ -785,7 +829,7 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
             "X-Content-Type-Options: nosniff\r\n" +
             "X-Frame-Options: DENY\r\n" +
             "Referrer-Policy: no-referrer\r\n" +
-            "Content-Security-Policy: default-src 'none'\r\n" +
+            "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n" +
             "Vary: Origin\r\n" +
             "Connection: close\r\n\r\n"
         var payload = Data(header.utf8)
@@ -798,10 +842,12 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     private static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
         let ab = Array(a.utf8)
         let bb = Array(b.utf8)
-        guard ab.count == bb.count else { return false }
-        var diff: UInt8 = 0
-        for i in 0..<ab.count {
-            diff |= ab[i] ^ bb[i]
+        let count = max(ab.count, bb.count)
+        var diff = ab.count ^ bb.count
+        for i in 0..<count {
+            let x = i < ab.count ? ab[i] : 0
+            let y = i < bb.count ? bb[i] : 0
+            diff |= Int(x ^ y)
         }
         return diff == 0
     }
@@ -824,22 +870,52 @@ enum SystemIntegrationHelper {
 
     static func installCLISymlink() throws -> String {
         let executable = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
+        var exSt = stat()
+        guard lstat(executable, &exSt) == 0,
+              (exSt.st_mode & S_IFMT) == S_IFREG,
+              (exSt.st_mode & S_IXUSR) != 0,
+              (exSt.st_uid == 0 || exSt.st_uid == getuid()),
+              (exSt.st_mode & (S_IWGRP | S_IWOTH)) == 0 else {
+            throw NSError(domain: "AgentPace.CLI", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Refusing to link an untrusted executable."
+            ])
+        }
         let candidates = [
             "/opt/homebrew/bin/agentpace",
             "/usr/local/bin/agentpace",
             (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/agentpace"),
         ]
         let fm = FileManager.default
+        let uid = getuid()
+        let homePrefix = NSHomeDirectory() + "/"
         for dest in candidates {
             let parent = (dest as NSString).deletingLastPathComponent
-            if !fm.fileExists(atPath: parent) {
-                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            var parentSt = stat()
+            if lstat(parent, &parentSt) != 0 {
+                guard parent.hasPrefix(homePrefix) else { continue }
+                try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                guard lstat(parent, &parentSt) == 0 else { continue }
             }
-            guard fm.isWritableFile(atPath: parent) else { continue }
-            if fm.fileExists(atPath: dest) || (try? fm.attributesOfItem(atPath: dest)) != nil {
-                try? fm.removeItem(atPath: dest)
+            guard (parentSt.st_mode & S_IFMT) == S_IFDIR,
+                  (parentSt.st_mode & S_IWOTH) == 0,
+                  (parentSt.st_uid == 0 || parentSt.st_uid == uid),
+                  fm.isWritableFile(atPath: parent) else { continue }
+
+            var dstSt = stat()
+            if lstat(dest, &dstSt) == 0 {
+                guard (dstSt.st_mode & S_IFMT) == S_IFLNK else {
+                    throw NSError(domain: "AgentPace.CLI", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "Refusing to overwrite existing non-symlink at \(dest)."
+                    ])
+                }
             }
-            try fm.createSymbolicLink(atPath: dest, withDestinationPath: executable)
+            let tmp = (parent as NSString).appendingPathComponent(".agentpace-link-\(UUID().uuidString)")
+            try fm.createSymbolicLink(atPath: tmp, withDestinationPath: executable)
+            if rename(tmp, dest) != 0 {
+                let code = errno
+                unlink(tmp)
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
             return dest
         }
         throw NSError(domain: "AgentPace.CLI", code: 1, userInfo: [

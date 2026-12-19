@@ -311,10 +311,19 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         colorTheme = try c.decodeIfPresent(PaceColorTheme.self, forKey: .colorTheme) ?? .surgical
         paceSchedule = try c.decodeIfPresent(PaceScheduleMode.self, forKey: .paceSchedule) ?? .calendar7
         windowLabelStyle = try c.decodeIfPresent(WindowLabelStyle.self, forKey: .windowLabelStyle) ?? .microDuration
-        disabledProviders = try c.decodeIfPresent([String].self, forKey: .disabledProviders) ?? []
-        customAccentHex = try c.decodeIfPresent([String: String].self, forKey: .customAccentHex) ?? [:]
+        let validProviders = Set(TrackedProvider.allCases.map(\.rawValue))
+        let rawDisabled = try c.decodeIfPresent([String].self, forKey: .disabledProviders) ?? []
+        disabledProviders = Array(Set(rawDisabled.filter { validProviders.contains($0) })).sorted()
+        let rawAccents = try c.decodeIfPresent([String: String].self, forKey: .customAccentHex) ?? [:]
+        customAccentHex = rawAccents.reduce(into: [:]) { result, entry in
+            guard validProviders.contains(entry.key),
+                  entry.value.count <= 16,
+                  Color(agentPaceHex: entry.value) != nil else { return }
+            result[entry.key] = entry.value
+        }
         warningThresholds = try c.decodeIfPresent(QuotaWarningThresholds.self, forKey: .warningThresholds) ?? QuotaWarningThresholds()
-        providerWarningOverrides = try c.decodeIfPresent([String: ProviderWarningOverride].self, forKey: .providerWarningOverrides) ?? [:]
+        let rawOverrides = try c.decodeIfPresent([String: ProviderWarningOverride].self, forKey: .providerWarningOverrides) ?? [:]
+        providerWarningOverrides = rawOverrides.filter { validProviders.contains($0.key) }
     }
 
     public func isProviderEnabled(_ provider: TrackedProvider) -> Bool {
@@ -478,6 +487,9 @@ private final class CachedFormatters: @unchecked Sendable {
     private let timeOnly12: DateFormatter
     private let dayAndTime12: DateFormatter
     private let dayOnly: DateFormatter
+    private let monthDayAndTime24: DateFormatter
+    private let monthDayAndTime12: DateFormatter
+    private let monthDayOnly: DateFormatter
     private let clockWithSeconds: DateFormatter
 
     private init() {
@@ -507,6 +519,15 @@ private final class CachedFormatters: @unchecked Sendable {
         let d = DateFormatter(); d.locale = locale24; d.timeZone = .current; d.dateFormat = "EEE"
         dayOnly = d
 
+        let mdt24 = DateFormatter(); mdt24.locale = locale12; mdt24.timeZone = .current; mdt24.dateFormat = "MMM d HH:mm"
+        monthDayAndTime24 = mdt24
+
+        let mdt12 = DateFormatter(); mdt12.locale = locale12; mdt12.timeZone = .current; mdt12.dateFormat = "MMM d h:mma"
+        monthDayAndTime12 = mdt12
+
+        let md = DateFormatter(); md.locale = locale12; md.timeZone = .current; md.dateFormat = "MMM d"
+        monthDayOnly = md
+
         let s = DateFormatter(); s.locale = locale24; s.timeZone = .current; s.dateFormat = "HH:mm:ss"
         clockWithSeconds = s
     }
@@ -531,6 +552,16 @@ private final class CachedFormatters: @unchecked Sendable {
         return dayOnly.string(from: date)
     }
 
+    func formatMonthDayAndTime(_ date: Date, use24Hour: Bool) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return use24Hour ? monthDayAndTime24.string(from: date) : monthDayAndTime12.string(from: date).lowercased()
+    }
+
+    func formatMonthDayOnly(_ date: Date) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return monthDayOnly.string(from: date)
+    }
+
     func formatClockWithSeconds(_ date: Date) -> String {
         lock.lock(); defer { lock.unlock() }
         return clockWithSeconds.string(from: date)
@@ -543,7 +574,8 @@ public func formatClockSeconds(_ date: Date) -> String {
 
 /// Thread-safe cached ISO-8601 parsing (avoids allocating formatters per provider refresh).
 public func parseAgentPaceISO8601Date(_ string: String) -> Date? {
-    CachedFormatters.shared.parseISO(string)
+    guard string.utf8.count > 0, string.utf8.count <= 64 else { return nil }
+    return CachedFormatters.shared.parseISO(string)
 }
 
 // MARK: - Quota & Pace Models
@@ -556,6 +588,17 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     public let resetsAt: Date?
     public let windowMinutes: Int
 
+    static func isValidEpoch(_ epoch: Double, at now: Date) -> Bool {
+        let latest = min(Double(Int32.max), now.timeIntervalSince1970 + 5 * 366 * 86_400)
+        return epoch.isFinite && epoch > 0 && epoch <= latest
+    }
+
+    static func hasValidTiming(windowMinutes: Int, resetEpoch: Double?, at now: Date) -> Bool {
+        let maximumWindowMinutes = 366 * 24 * 60
+        guard (1...maximumWindowMinutes).contains(windowMinutes) else { return false }
+        return resetEpoch.map { isValidEpoch($0, at: now) } ?? true
+    }
+
     public init(
         label: String,
         shortWindow: String,
@@ -566,8 +609,8 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     ) {
         self.label = label
         self.shortWindow = shortWindow
-        self.leftPercent = max(0, min(100, leftPercent))
-        self.timeLeftPercent = max(0, min(100, timeLeftPercent))
+        self.leftPercent = leftPercent.isFinite ? max(0, min(100, leftPercent)) : 0
+        self.timeLeftPercent = timeLeftPercent.isFinite ? max(0, min(100, timeLeftPercent)) : 0
         self.resetsAt = resetsAt
         self.windowMinutes = windowMinutes
     }
@@ -611,15 +654,20 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
 
     /// Computes remaining time % under either 7 calendar days or 5 workdays (Mon–Fri) for weekly windows.
     public func effectiveTimeLeftPercent(at now: Date = Date(), schedule: PaceScheduleMode = .calendar7) -> Double {
-        guard schedule == .workdays5, isWeeklyWindow, let resetsAt else {
+        guard let resetsAt,
+              Self.hasValidTiming(windowMinutes: windowMinutes, resetEpoch: resetsAt.timeIntervalSince1970, at: now) else {
             return timeLeftPercent
         }
         let totalSeconds = Double(max(1, windowMinutes)) * 60.0
-        let windowStart = resetsAt.addingTimeInterval(-totalSeconds)
-        let totalWork = Self.workdaySeconds(from: windowStart, to: resetsAt)
-        guard totalWork > 60 else { return timeLeftPercent }
-        let remWork = Self.workdaySeconds(from: now, to: resetsAt)
-        return max(0, min(100, (remWork / totalWork) * 100.0))
+        if schedule == .workdays5 && isWeeklyWindow {
+            let windowStart = resetsAt.addingTimeInterval(-totalSeconds)
+            let totalWork = Self.workdaySeconds(from: windowStart, to: resetsAt)
+            guard totalWork > 60 else { return timeLeftPercent }
+            let remWork = Self.workdaySeconds(from: now, to: resetsAt)
+            return max(0, min(100, (remWork / totalWork) * 100.0))
+        }
+        let remaining = max(0, resetsAt.timeIntervalSince(now))
+        return max(0, min(100, (remaining / totalSeconds) * 100.0))
     }
 
     private static func workdaySeconds(from start: Date, to end: Date) -> TimeInterval {
@@ -747,8 +795,8 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     }
 
     private static func formatDuration(_ seconds: TimeInterval) -> String {
-        let clamped = max(60, seconds)
-        let totalMinutes = Int(clamped / 60)
+        guard seconds.isFinite,
+              let totalMinutes = Int(exactly: (max(60, seconds) / 60).rounded(.down)) else { return "—" }
         let days = totalMinutes / 1440
         let hours = (totalMinutes % 1440) / 60
         let mins = totalMinutes % 60
@@ -758,37 +806,34 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     }
 
     public func countdownString(from now: Date) -> String {
-        guard let resetsAt else { return "—" }
+        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "—" }
         let seconds = resetsAt.timeIntervalSince(now)
+        guard seconds.isFinite else { return "—" }
         if seconds <= 30 { return "Resetting" }
-        let totalMinutes = Int(seconds / 60)
-        let days = totalMinutes / 1440
-        let hours = (totalMinutes % 1440) / 60
-        let mins = totalMinutes % 60
-        if days > 0 {
-            return "\(days)d \(hours)h"
-        } else if hours > 0 {
-            return "\(hours)h \(mins)m"
-        } else {
-            return "\(max(1, mins))m"
-        }
+        return Self.formatDuration(seconds)
     }
 
     public func resetClockString(from now: Date, use24Hour: Bool = true) -> String {
-        guard let resetsAt else { return "—" }
-        if Calendar.current.isDate(resetsAt, inSameDayAs: now) || resetsAt.timeIntervalSince(now) < 20 * 3600 {
+        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "—" }
+        let delta = resetsAt.timeIntervalSince(now)
+        if Calendar.current.isDate(resetsAt, inSameDayAs: now) || delta < 20 * 3600 {
             return CachedFormatters.shared.formatTimeOnly(resetsAt, use24Hour: use24Hour)
-        } else {
+        } else if delta < 6 * 86_400 {
             return CachedFormatters.shared.formatDayAndTime(resetsAt, use24Hour: use24Hour)
+        } else {
+            return CachedFormatters.shared.formatMonthDayAndTime(resetsAt, use24Hour: use24Hour)
         }
     }
 
     public func resetShortDayOrTime(from now: Date, use24Hour: Bool = true) -> String {
-        guard let resetsAt else { return "—" }
-        if Calendar.current.isDate(resetsAt, inSameDayAs: now) || resetsAt.timeIntervalSince(now) < 20 * 3600 {
+        guard let resetsAt, Self.isValidEpoch(resetsAt.timeIntervalSince1970, at: now) else { return "—" }
+        let delta = resetsAt.timeIntervalSince(now)
+        if Calendar.current.isDate(resetsAt, inSameDayAs: now) || delta < 20 * 3600 {
             return CachedFormatters.shared.formatTimeOnly(resetsAt, use24Hour: use24Hour)
-        } else {
+        } else if delta < 6 * 86_400 {
             return CachedFormatters.shared.formatDayOnly(resetsAt)
+        } else {
+            return CachedFormatters.shared.formatMonthDayOnly(resetsAt)
         }
     }
 
@@ -816,6 +861,16 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         self.session = session
         self.weekly = weekly
         self.updatedAt = updatedAt
+    }
+
+    func hasValidTiming(at now: Date) -> Bool {
+        [session, weekly].allSatisfy { window in
+            QuotaWindowMetrics.hasValidTiming(
+                windowMinutes: window.windowMinutes,
+                resetEpoch: window.resetsAt?.timeIntervalSince1970,
+                at: now
+            )
+        } && (updatedAt.map { QuotaWindowMetrics.isValidEpoch($0.timeIntervalSince1970, at: now) } ?? true)
     }
 
     public func projected(at date: Date) -> ProviderQuota {
@@ -859,19 +914,18 @@ public struct PaceSnapshot: Sendable, Equatable {
         return PaceSnapshot(generatedAt: generatedAt, providers: projectedProviders, isLiveData: isLiveData, settings: settings)
     }
 
-    public func quota(for provider: TrackedProvider) -> ProviderQuota {
-        providers[provider] ?? PaceSnapshot.placeholderQuota(for: provider)
+    public static let unavailable = PaceSnapshot(generatedAt: nil, providers: [:], isLiveData: false)
+
+    public func quota(for provider: TrackedProvider) -> ProviderQuota? {
+        providers[provider]
     }
 
     /// Shows actual enabled providers present in the snapshot, preserving canonical order.
     public var orderedProviders: [ProviderQuota] {
-        let present = TrackedProvider.allCases.compactMap { prov -> ProviderQuota? in
+        TrackedProvider.allCases.compactMap { prov -> ProviderQuota? in
             guard settings.isProviderEnabled(prov) else { return nil }
             return providers[prov]
         }
-        if !present.isEmpty { return present }
-        let anyPresent = TrackedProvider.allCases.compactMap { providers[$0] }
-        return anyPresent.isEmpty ? TrackedProvider.primaryThree.map { Self.placeholderQuota(for: $0) } : anyPresent
     }
 
     public func isStale(at now: Date, threshold: TimeInterval = 45 * 60) -> Bool {
@@ -892,7 +946,30 @@ public struct PaceSnapshot: Sendable, Equatable {
     public static func demo(_ scenario: DemoScenario, now: Date = Date()) -> PaceSnapshot {
         switch scenario {
         case .realistic:
-            return placeholder(now: now)
+            return PaceSnapshot(
+                generatedAt: now,
+                providers: [
+                    .codex: ProviderQuota(
+                        provider: .codex,
+                        session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 99, timeLeftPercent: 93, resetsAt: now.addingTimeInterval(4 * 3600 + 39 * 60), windowMinutes: 300),
+                        weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 15, timeLeftPercent: 61, resetsAt: now.addingTimeInterval(4 * 86400 + 7 * 3600), windowMinutes: 10080),
+                        updatedAt: now
+                    ),
+                    .claude: ProviderQuota(
+                        provider: .claude,
+                        session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 99, timeLeftPercent: 89, resetsAt: now.addingTimeInterval(4 * 3600 + 26 * 60), windowMinutes: 300),
+                        weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 1, timeLeftPercent: 40, resetsAt: now.addingTimeInterval(2 * 86400 + 19 * 3600), windowMinutes: 10080),
+                        updatedAt: now
+                    ),
+                    .antigravity: ProviderQuota(
+                        provider: .antigravity,
+                        session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 92, timeLeftPercent: 90, resetsAt: now.addingTimeInterval(4 * 3600 + 29 * 60), windowMinutes: 300),
+                        weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 86, timeLeftPercent: 83, resetsAt: now.addingTimeInterval(5 * 86400 + 20 * 3600), windowMinutes: 10080),
+                        updatedAt: now
+                    ),
+                ],
+                isLiveData: false
+            )
         case .burningHot:
             return PaceSnapshot(
                 generatedAt: now,
@@ -942,79 +1019,6 @@ public struct PaceSnapshot: Sendable, Equatable {
                     ),
                 ],
                 isLiveData: false
-            )
-        }
-    }
-
-    public static func placeholder(now: Date = Date()) -> PaceSnapshot {
-        PaceSnapshot(
-            generatedAt: now,
-            providers: [
-                .codex: placeholderQuota(for: .codex, now: now),
-                .claude: placeholderQuota(for: .claude, now: now),
-                .antigravity: placeholderQuota(for: .antigravity, now: now),
-            ],
-            isLiveData: false
-        )
-    }
-
-    public static func placeholderQuota(for provider: TrackedProvider, now: Date = Date()) -> ProviderQuota {
-        switch provider {
-        case .codex:
-            return ProviderQuota(
-                provider: .codex,
-                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 99, timeLeftPercent: 93, resetsAt: now.addingTimeInterval(4 * 3600 + 39 * 60), windowMinutes: 300),
-                weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 15, timeLeftPercent: 61, resetsAt: now.addingTimeInterval(4 * 86400 + 7 * 3600), windowMinutes: 10080),
-                updatedAt: now
-            )
-        case .claude:
-            return ProviderQuota(
-                provider: .claude,
-                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 99, timeLeftPercent: 89, resetsAt: now.addingTimeInterval(4 * 3600 + 26 * 60), windowMinutes: 300),
-                weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 1, timeLeftPercent: 40, resetsAt: now.addingTimeInterval(2 * 86400 + 19 * 3600), windowMinutes: 10080),
-                updatedAt: now
-            )
-        case .antigravity:
-            return ProviderQuota(
-                provider: .antigravity,
-                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 92, timeLeftPercent: 90, resetsAt: now.addingTimeInterval(4 * 3600 + 29 * 60), windowMinutes: 300),
-                weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 86, timeLeftPercent: 83, resetsAt: now.addingTimeInterval(5 * 86400 + 20 * 3600), windowMinutes: 10080),
-                updatedAt: now
-            )
-        case .gemini:
-            return ProviderQuota(
-                provider: .gemini,
-                session: QuotaWindowMetrics(label: "Daily", shortWindow: "24h", leftPercent: 88, timeLeftPercent: 72, resetsAt: now.addingTimeInterval(17 * 3600 + 15 * 60), windowMinutes: 1440),
-                weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 79, timeLeftPercent: 74, resetsAt: now.addingTimeInterval(5 * 86400 + 4 * 3600), windowMinutes: 10080),
-                updatedAt: now
-            )
-        case .copilot:
-            return ProviderQuota(
-                provider: .copilot,
-                session: QuotaWindowMetrics(label: "Chat", shortWindow: "30d", leftPercent: 84, timeLeftPercent: 60, resetsAt: now.addingTimeInterval(18 * 86400), windowMinutes: 43200),
-                weekly: QuotaWindowMetrics(label: "Premium", shortWindow: "30d", leftPercent: 62, timeLeftPercent: 60, resetsAt: now.addingTimeInterval(18 * 86400), windowMinutes: 43200),
-                updatedAt: now
-            )
-        case .cursor:
-            return ProviderQuota(
-                provider: .cursor,
-                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 91, timeLeftPercent: 82, resetsAt: now.addingTimeInterval(4 * 3600 + 6 * 60), windowMinutes: 300),
-                weekly: QuotaWindowMetrics(label: "Monthly", shortWindow: "30d", leftPercent: 54, timeLeftPercent: 64, resetsAt: now.addingTimeInterval(19 * 86400), windowMinutes: 43200),
-                updatedAt: now
-            )
-        case .windsurf:
-            return ProviderQuota(
-                provider: .windsurf,
-                session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 95, timeLeftPercent: 88, resetsAt: now.addingTimeInterval(4 * 3600 + 24 * 60), windowMinutes: 300),
-                weekly: QuotaWindowMetrics(label: "Monthly", shortWindow: "30d", leftPercent: 71, timeLeftPercent: 65, resetsAt: now.addingTimeInterval(19 * 86400), windowMinutes: 43200),
-                updatedAt: now
-            )
-        case .openrouter:
-            return ProviderQuota(
-                provider: .openrouter,
-                session: QuotaWindowMetrics(label: "Daily", shortWindow: "24h", leftPercent: 100, timeLeftPercent: 70, resetsAt: now.addingTimeInterval(16 * 3600 + 45 * 60), windowMinutes: 1440),
-                weekly: QuotaWindowMetrics(label: "Credits", shortWindow: "30d", leftPercent: 68, timeLeftPercent: 60, resetsAt: now.addingTimeInterval(18 * 86400), windowMinutes: 43200),
-                updatedAt: now
             )
         }
     }

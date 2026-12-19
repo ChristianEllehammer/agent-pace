@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import OSLog
 import Security
 
 // MARK: - Provider Data Source Attribution
@@ -12,10 +13,11 @@ public enum ProviderDataSource: String, Codable, Sendable {
     case claudeLocalCache = "Claude local cache"
     case copilotAPI = "GitHub Copilot API"
     case localDropIn = "Local JSON hook"
+    case cached = "Recent snapshot"
     case unavailable = "Unavailable"
 
     public var isStandalone: Bool {
-        self != .unavailable
+        self != .unavailable && self != .cached
     }
 }
 
@@ -32,21 +34,26 @@ public struct FetchPreferences: Sendable {
     public var disableKeychainAccess: Bool
 
     public init(
-        allowClaudeKeychainOAuth: Bool = true,
+        allowClaudeKeychainOAuth: Bool = false,
         disableKeychainAccess: Bool = false
     ) {
         self.allowClaudeKeychainOAuth = allowClaudeKeychainOAuth
         self.disableKeychainAccess = disableKeychainAccess
     }
 
-    public var effectiveClaudeKeychainOAuth: Bool {
-        allowClaudeKeychainOAuth && !disableKeychainAccess
+    public var credentialUseAllowed: Bool {
+        !disableKeychainAccess
+    }
+
+    public var effectiveClaudeOAuth: Bool {
+        credentialUseAllowed && allowClaudeKeychainOAuth
     }
 
     public static func loadFromDefaults() -> FetchPreferences {
         let d = UserDefaults.standard
-        let claude = d.object(forKey: "allowClaudeKeychainOAuth") as? Bool ?? true
-        let disableKC = d.object(forKey: "disableKeychainAccess") as? Bool ?? false
+        let defaults = FetchPreferences()
+        let claude = d.object(forKey: "allowClaudeKeychainOAuth") as? Bool ?? defaults.allowClaudeKeychainOAuth
+        let disableKC = d.object(forKey: "disableKeychainAccess") as? Bool ?? defaults.disableKeychainAccess
         return FetchPreferences(
             allowClaudeKeychainOAuth: claude,
             disableKeychainAccess: disableKC
@@ -83,19 +90,28 @@ enum SecureSubprocess {
             var st = stat()
             guard stat(resolved.path, &st) == 0 else { continue }
             let isRegularFile = (st.st_mode & S_IFMT) == S_IFREG
-            let isWorldWritable = (st.st_mode & S_IWOTH) != 0
+            let isGroupOrWorldWritable = (st.st_mode & (S_IWGRP | S_IWOTH)) != 0
             let isTrustedOwner = (st.st_uid == 0 || st.st_uid == myUID)
             let isExecutable = (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0
 
-            // Also verify the resolved binary's parent directory is not world-writable.
-            var parentSt = stat()
-            let parentPath = resolved.deletingLastPathComponent().path
-            let parentSafe = stat(parentPath, &parentSt) == 0
-                && (parentSt.st_mode & S_IFMT) == S_IFDIR
-                && (parentSt.st_mode & S_IWOTH) == 0
-                && (parentSt.st_uid == 0 || parentSt.st_uid == myUID)
+            // Verify every ancestor directory of the resolved binary is trusted and not world-writable.
+            var ancestorsSafe = true
+            var cursor = resolved.deletingLastPathComponent()
+            while true {
+                var dirSt = stat()
+                guard lstat(cursor.path, &dirSt) == 0,
+                      (dirSt.st_mode & S_IFMT) == S_IFDIR,
+                      (dirSt.st_mode & S_IWOTH) == 0,
+                      (dirSt.st_uid == 0 || dirSt.st_uid == myUID) else {
+                    ancestorsSafe = false
+                    break
+                }
+                let parent = cursor.deletingLastPathComponent()
+                if parent.path == cursor.path { break }
+                cursor = parent
+            }
 
-            if isRegularFile && isExecutable && !isWorldWritable && isTrustedOwner && parentSafe {
+            if isRegularFile && isExecutable && !isGroupOrWorldWritable && isTrustedOwner && ancestorsSafe {
                 return resolved
             }
         }
@@ -126,6 +142,7 @@ enum SecureSubprocess {
         proc.executableURL = binary
         proc.arguments = arguments
         proc.environment = sanitizedEnvironment
+        proc.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
 
         let outPipe = Pipe()
         proc.standardOutput = outPipe
@@ -148,7 +165,7 @@ enum SecureSubprocess {
         }
 
         if let stdinData, let inPipe {
-            inPipe.fileHandleForWriting.write(stdinData)
+            try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
             if stopWhenLineMatches == nil {
                 try? inPipe.fileHandleForWriting.close()
             }
@@ -243,37 +260,77 @@ enum SecureSubprocess {
     }
 }
 
-// MARK: - Hardened TLS 1.3 Ephemeral Networking (Zero Cookies, No Redirect Token Leakage)
-
-private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        // Strictly block redirects so Authorization headers can never leak to another host.
-        completionHandler(nil)
-    }
-}
-
 // MARK: - Standalone Provider Fetchers
 
 public enum StandaloneQuotaFetcher {
+    private static let logger = Logger(subsystem: "com.christian.agentpace", category: "QuotaFetcher")
+
     /// Fetches all supported providers concurrently using official first-party CLIs, local JSON drop-in hooks
     /// (`~/.config/agentpace/providers/<id>.json`), and direct TLS 1.3 OAuth — 100% standalone.
+    /// Reuse a provider's last fetched quota when it is recent enough that re-running the
+    /// (often multi-second) CLI/network fetch would return effectively the same numbers.
+    private static let freshReuseWindow: TimeInterval = 60
+
+    private static func fetchOrReuse(
+        provider: TrackedProvider,
+        previous: PaceSnapshot?,
+        recentlyAttempted: Bool,
+        preferences: FetchPreferences,
+        now: Date,
+        fetch: (FetchPreferences, Date) async -> ProviderFetchResult
+    ) async -> ProviderFetchResult {
+        if recentlyAttempted {
+            if let quota = previous?.providers[provider] {
+                let stamp = quota.updatedAt ?? previous?.generatedAt
+                if let stamp, now.timeIntervalSince(stamp) >= 0, now.timeIntervalSince(stamp) < 15 * 60 {
+                    return ProviderFetchResult(
+                        provider: provider,
+                        quota: quota,
+                        source: .cached,
+                        elapsedMs: 0,
+                        note: "Reused recent snapshot"
+                    )
+                }
+            }
+            // Provider was just attempted and came back unavailable; avoid paying its
+            // multi-second CLI/network timeout again for every refresh in this window.
+            return ProviderFetchResult(
+                provider: provider,
+                quota: nil,
+                source: .unavailable,
+                elapsedMs: 0,
+                note: "Recently unavailable"
+            )
+        }
+        return await fetch(preferences, now)
+    }
+
     public static func fetchAll(
         preferences: FetchPreferences = .loadFromDefaults(),
-        now: Date = Date()
+        now: Date = Date(),
+        forceRefresh: Bool = false
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
-        async let codexTask = fetchCodex(now: now)
-        async let claudeTask = fetchClaude(allowKeychainOAuth: preferences.effectiveClaudeKeychainOAuth, now: now)
-        async let agyTask = fetchAntigravity(now: now)
-        async let copilotTask = fetchCopilot(now: now)
+        let previous = SnapshotStore.loadSnapshot(now: now)
+        let recentlyAttempted: Bool = {
+            guard !forceRefresh, let previous, let generatedAt = previous.generatedAt else { return false }
+            let age = now.timeIntervalSince(generatedAt)
+            return age >= 0 && age < freshReuseWindow
+        }()
+
+        async let codexTask = fetchOrReuse(provider: .codex, previous: previous, recentlyAttempted: recentlyAttempted, preferences: preferences, now: now, fetch: fetchCodex)
+        async let claudeTask = fetchOrReuse(provider: .claude, previous: previous, recentlyAttempted: recentlyAttempted, preferences: preferences, now: now, fetch: fetchClaude)
+        async let agyTask = fetchOrReuse(provider: .antigravity, previous: previous, recentlyAttempted: recentlyAttempted, preferences: preferences, now: now, fetch: fetchAntigravity)
+        async let copilotTask = fetchOrReuse(provider: .copilot, previous: previous, recentlyAttempted: recentlyAttempted, preferences: preferences, now: now, fetch: fetchCopilot)
         async let dropInsTask = fetchDropInProviders(now: now)
 
-        var results = await [codexTask, claudeTask, agyTask, copilotTask]
+        var results = (await [codexTask, claudeTask, agyTask, copilotTask]).map { result in
+            guard let quota = result.quota, !quota.hasValidTiming(at: now) else { return result }
+            logger.warning("Skipping invalid quota timing for \(result.provider.rawValue, privacy: .public).")
+            return ProviderFetchResult(
+                provider: result.provider, quota: nil, source: .unavailable,
+                elapsedMs: result.elapsedMs, note: "Invalid quota timing"
+            )
+        }
         let dropIns = await dropInsTask
         for extra in dropIns {
             if let idx = results.firstIndex(where: { $0.provider == extra.provider }) {
@@ -289,6 +346,17 @@ public enum StandaloneQuotaFetcher {
         for r in results {
             if let q = r.quota {
                 map[r.provider] = q
+            }
+        }
+
+        // A transient fetch failure (e.g. a slow CLI timing out) should not make
+        // the provider disappear from the widget; keep its last known values briefly.
+        if let previous {
+            for (provider, quota) in previous.providers where map[provider] == nil {
+                let lastUpdated = quota.updatedAt ?? previous.generatedAt
+                if let lastUpdated, now.timeIntervalSince(lastUpdated) <= 15 * 60 {
+                    map[provider] = quota
+                }
             }
         }
 
@@ -336,11 +404,14 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
-    public static func fetchCopilot(now: Date = Date()) async -> ProviderFetchResult {
+    public static func fetchCopilot(preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         // Check drop-in first
         if let drop = loadDropInQuota(for: .copilot, now: now) {
             return ProviderFetchResult(provider: .copilot, quota: drop, source: .localDropIn, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+        }
+        guard preferences.credentialUseAllowed else {
+            return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: "Credential-free mode is enabled")
         }
 
         let token: String
@@ -360,26 +431,15 @@ public enum StandaloneQuotaFetcher {
         guard let url = URL(string: "https://api.github.com/copilot_internal/user") else {
             return ProviderFetchResult(provider: .copilot, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 2.5
-        config.timeoutIntervalForResource = 3.0
-        config.tlsMinimumSupportedProtocolVersion = .TLSv13
-        let delegate = NoRedirectSessionDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("AgentPace/1.0", forHTTPHeaderField: "User-Agent")
-
-        if let (data, resp) = try? await session.data(for: req),
-           let http = resp as? HTTPURLResponse, http.statusCode == 200,
-           data.count <= 65_536,
-           let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: data),
+        if let response = try? await SecureHTTP.get(
+            url: url,
+            headers: ["User-Agent": "AgentPace/1.0"],
+            bearerToken: token,
+            timeout: 2.5,
+            maxBytes: 65_536
+        ),
+           response.statusCode == 200,
+           let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: response.data),
            let snaps = decoded.quota_snapshots {
             let resetsAt = decoded.quota_reset_date_utc.flatMap(parseISO8601Date)
             let monthMins = 43200
@@ -430,36 +490,61 @@ public enum StandaloneQuotaFetcher {
         return out
     }
 
+    private static func sanitizedLabel(_ raw: String?, fallback: String) -> String {
+        guard let raw else { return fallback }
+        let scalars = raw.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && !(0x80...0x9F).contains(scalar.value)
+        }
+        let trimmed = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        return String(trimmed.prefix(32))
+    }
+
     private static func loadDropInQuota(for provider: TrackedProvider, now: Date) -> ProviderQuota? {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/agentpace/providers/\(provider.rawValue).json")
-        var st = stat()
-        guard lstat(url.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size > 0, st.st_size <= 65_536,
-              let data = try? Data(contentsOf: url),
-              let d = try? JSONDecoder().decode(DropInProviderJSON.self, from: data),
+        guard let file = SecureFile.read(at: url, maxBytes: 65_536),
+              let d = try? JSONDecoder().decode(DropInProviderJSON.self, from: file.data),
               d.sessionLeft != nil || d.weeklyLeft != nil else {
+            logger.warning("Skipping malformed local quota JSON for \(provider.rawValue, privacy: .public).")
             return nil
         }
 
-        func build(label: String, defaultMins: Int, left: Double?, resetsStr: String?, mins: Int?) -> QuotaWindowMetrics {
+        func build(label: String, defaultMins: Int, left: Double?, resetsStr: String?, mins: Int?) -> QuotaWindowMetrics? {
             let l = max(0, min(100, left ?? 100))
             let m = mins ?? defaultMins
+            if let resetsStr, resetsStr.utf8.count > 64 { return nil }
             let r = resetsStr.flatMap(parseISO8601Date)
+            guard resetsStr == nil || r != nil,
+                  QuotaWindowMetrics.hasValidTiming(windowMinutes: m, resetEpoch: r?.timeIntervalSince1970, at: now) else {
+                return nil
+            }
             let tl: Double = {
                 guard let r else { return l }
-                return max(0, min(100, (max(0, r.timeIntervalSince(now)) / Double(max(1, m) * 60)) * 100.0))
+                return max(0, min(100, (max(0, r.timeIntervalSince(now)) / (Double(m) * 60.0)) * 100.0))
             }()
             let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
             return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: l, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
         }
 
+        let updatedAtEpoch = file.modificationDate.timeIntervalSince1970
+        guard QuotaWindowMetrics.isValidEpoch(updatedAtEpoch, at: now),
+              let session = build(
+                label: sanitizedLabel(d.sessionLabel, fallback: "Session"),
+                defaultMins: 300, left: d.sessionLeft, resetsStr: d.sessionResetsAt, mins: d.sessionWindowMinutes
+              ),
+              let weekly = build(
+                label: sanitizedLabel(d.weeklyLabel, fallback: "Weekly"),
+                defaultMins: 10080, left: d.weeklyLeft, resetsStr: d.weeklyResetsAt, mins: d.weeklyWindowMinutes
+              ) else {
+            logger.warning("Skipping invalid local quota timing for \(provider.rawValue, privacy: .public).")
+            return nil
+        }
         return ProviderQuota(
             provider: provider,
-            session: build(label: d.sessionLabel ?? "Session", defaultMins: 300, left: d.sessionLeft, resetsStr: d.sessionResetsAt, mins: d.sessionWindowMinutes),
-            weekly: build(label: d.weeklyLabel ?? "Weekly", defaultMins: 10080, left: d.weeklyLeft, resetsStr: d.weeklyResetsAt, mins: d.weeklyWindowMinutes),
-            updatedAt: Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+            session: session,
+            weekly: weekly,
+            updatedAt: file.modificationDate
         )
     }
 
@@ -485,12 +570,12 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
-    public static func fetchCodex(now: Date = Date()) async -> ProviderFetchResult {
+    public static func fetchCodex(preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
         await Task.detached(priority: .userInitiated) {
             let start = CFAbsoluteTimeGetCurrent()
 
-            // Primary: Official `codex app-server` JSON-RPC over stdio (zero credential touching)
-            if let binary = SecureSubprocess.resolveTrustedBinary("codex") {
+            // Primary: Official `codex app-server` JSON-RPC over stdio with the CLI's signed-in session.
+            if preferences.credentialUseAllowed, let binary = SecureSubprocess.resolveTrustedBinary("codex") {
                 let rpcInput =
                     #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpace","version":"1.0"}}}"# + "\n" +
                     #"{"jsonrpc":"2.0","method":"initialized","params":{}}"# + "\n" +
@@ -508,25 +593,26 @@ public enum StandaloneQuotaFetcher {
                    let text = String(data: data, encoding: .utf8) {
                     for line in text.split(separator: "\n") {
                         guard line.contains("\"id\":2"),
-                              let lineData = line.data(using: .utf8),
-                              let decoded = try? JSONDecoder().decode(CodexAppServerRPCResponse.self, from: lineData),
-                              let limits = decoded.result?.rateLimits else {
+                              let lineData = line.data(using: .utf8) else { continue }
+                        guard let decoded = try? JSONDecoder().decode(CodexAppServerRPCResponse.self, from: lineData) else {
+                            logger.warning("Skipping malformed Codex quota response.")
                             continue
                         }
-                        let session = makeCodexWindow(
+                        guard let limits = decoded.result?.rateLimits else { continue }
+                        guard let session = makeCodexWindow(
                             label: "Session", shortWindow: "5h", defaultMins: 300,
                             used: limits.primary?.usedPercent,
                             mins: limits.primary?.windowDurationMins,
                             resetsEpoch: limits.primary?.resetsAt,
                             now: now
-                        )
+                        ),
                         let weekly = makeCodexWindow(
                             label: "Weekly", shortWindow: "7d", defaultMins: 10080,
                             used: limits.secondary?.usedPercent,
                             mins: limits.secondary?.windowDurationMins,
                             resetsEpoch: limits.secondary?.resetsAt,
                             now: now
-                        )
+                        ) else { continue }
                         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
                         return ProviderFetchResult(
                             provider: .codex,
@@ -557,7 +643,7 @@ public enum StandaloneQuotaFetcher {
                 quota: nil,
                 source: .unavailable,
                 elapsedMs: ms,
-                note: "Install Codex CLI (`codex login`)"
+                note: preferences.credentialUseAllowed ? "Install Codex CLI (`codex login`)" : "No local Codex quota log found"
             )
         }.value
     }
@@ -570,13 +656,17 @@ public enum StandaloneQuotaFetcher {
         mins: Int?,
         resetsEpoch: Double?,
         now: Date
-    ) -> QuotaWindowMetrics {
+    ) -> QuotaWindowMetrics? {
         let left = max(0, min(100, 100.0 - (used ?? 0)))
         let windowMins = mins ?? defaultMins
+        guard QuotaWindowMetrics.hasValidTiming(windowMinutes: windowMins, resetEpoch: resetsEpoch, at: now) else {
+            logger.warning("Skipping invalid Codex quota timing.")
+            return nil
+        }
         let resetsAt = resetsEpoch.map { Date(timeIntervalSince1970: $0) }
         let timeLeftPct: Double
         if let resetsAt {
-            let total = Double(max(1, windowMins)) * 60.0
+            let total = Double(windowMins) * 60.0
             timeLeftPct = max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0))
         } else {
             timeLeftPct = left
@@ -621,51 +711,49 @@ public enum StandaloneQuotaFetcher {
         var newestURL: URL?
         var newestDate: Date = .distantPast
         for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension == "jsonl",
-                  let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
-                  let mod = values.contentModificationDate,
-                  mod > newestDate else { continue }
+            guard fileURL.pathExtension == "jsonl" else { continue }
+            var st = stat()
+            guard lstat(fileURL.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  (st.st_uid == 0 || st.st_uid == getuid()),
+                  (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else { continue }
+            let mod = Date(
+                timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
+                    + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
+            )
+            guard mod > newestDate else { continue }
             newestDate = mod
             newestURL = fileURL
         }
 
         guard let newestURL,
-              let handle = try? FileHandle(forReadingFrom: newestURL) else {
-            return nil
-        }
-        defer { try? handle.close() }
-
-        // Read only last 256 KB for speed
-        let fileSize = (try? handle.seekToEnd()) ?? 0
-        let readLen: UInt64 = min(fileSize, 262_144)
-        try? handle.seek(toOffset: fileSize - readLen)
-        guard let data = try? handle.readToEnd(),
-              let text = String(data: data, encoding: .utf8) else {
+              let file = SecureFile.read(at: newestURL, maxBytes: 262_144, tail: true),
+              let text = String(data: file.data, encoding: .utf8) else {
             return nil
         }
 
         for line in text.split(separator: "\n").reversed() {
             guard line.contains("\"rate_limits\""),
-                  let lineData = line.data(using: .utf8),
-                  let ev = try? JSONDecoder().decode(RolloutEvent.self, from: lineData),
-                  let limits = ev.payload?.rate_limits else {
+                  let lineData = line.data(using: .utf8) else { continue }
+            guard let ev = try? JSONDecoder().decode(RolloutEvent.self, from: lineData) else {
+                logger.warning("Skipping malformed Codex quota entry in local session log.")
                 continue
             }
-            let session = makeCodexWindow(
+            guard let limits = ev.payload?.rate_limits else { continue }
+            guard let session = makeCodexWindow(
                 label: "Session", shortWindow: "5h", defaultMins: 300,
                 used: limits.primary?.used_percent,
                 mins: limits.primary?.window_minutes,
                 resetsEpoch: limits.primary?.resets_at,
                 now: now
-            )
+            ),
             let weekly = makeCodexWindow(
                 label: "Weekly", shortWindow: "7d", defaultMins: 10080,
                 used: limits.secondary?.used_percent,
                 mins: limits.secondary?.window_minutes,
                 resetsEpoch: limits.secondary?.resets_at,
                 now: now
-            )
+            ) else { continue }
             return ProviderQuota(provider: .codex, session: session, weekly: weekly, updatedAt: newestDate)
         }
         return nil
@@ -699,9 +787,12 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
-    public static func fetchAntigravity(now: Date = Date()) async -> ProviderFetchResult {
+    public static func fetchAntigravity(preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
         await Task.detached(priority: .userInitiated) {
             let start = CFAbsoluteTimeGetCurrent()
+            guard preferences.credentialUseAllowed else {
+                return ProviderFetchResult(provider: .antigravity, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: "Credential-free mode is enabled")
+            }
             guard let binary = SecureSubprocess.resolveTrustedBinary("agy") else {
                 let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
                 return ProviderFetchResult(
@@ -795,35 +886,37 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
-    public static func fetchClaude(allowKeychainOAuth: Bool, now: Date = Date()) async -> ProviderFetchResult {
+    public static func fetchClaude(preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
 
         // 1. Zero-credential local statusline cache (`~/.config/agentpace/claude-usage.json`) if fresh (<30 min)
         if let cached = loadClaudeLocalCache(now: now) {
-            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            return ProviderFetchResult(
-                provider: .claude,
-                quota: cached,
-                source: .claudeLocalCache,
-                elapsedMs: ms,
-                note: nil
-            )
-        }
-
-        // 2. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects)
-        // Reads from local ~/.claude/.credentials.json if present, or native macOS Keychain when allowed.
-        let token = readClaudeOAuthTokenFromLocalFile() ?? (allowKeychainOAuth ? readClaudeOAuthTokenFromKeychain() : nil)
-        if let token {
-            if let quota = await fetchClaudeOAuthAPI(accessToken: token, now: now) {
+            if cached.hasValidTiming(at: now) {
                 let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
                 return ProviderFetchResult(
                     provider: .claude,
-                    quota: quota,
-                    source: .claudeOAuthAPI,
+                    quota: cached,
+                    source: .claudeLocalCache,
                     elapsedMs: ms,
                     note: nil
                 )
             }
+            logger.warning("Skipping invalid Claude usage cache timing.")
+        }
+
+        // 2. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects)
+        // Reads from local ~/.claude/.credentials.json if present, or native macOS Keychain when allowed.
+        if preferences.effectiveClaudeOAuth,
+           let token = readClaudeOAuthTokenFromLocalFile() ?? readClaudeOAuthTokenFromKeychain(preferences: preferences),
+           let quota = await fetchClaudeOAuthAPI(accessToken: token, now: now) {
+            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            return ProviderFetchResult(
+                provider: .claude,
+                quota: quota,
+                source: .claudeOAuthAPI,
+                elapsedMs: ms,
+                note: nil
+            )
         }
 
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
@@ -832,19 +925,15 @@ public enum StandaloneQuotaFetcher {
             quota: nil,
             source: .unavailable,
             elapsedMs: ms,
-            note: allowKeychainOAuth ? "Click Authorize Claude Keychain in Studio" : "Enable Claude OAuth or local hook"
+            note: preferences.effectiveClaudeOAuth ? "Click Authorize Claude Keychain in Studio" : "No fresh Claude usage cache found"
         )
     }
 
     private static func readClaudeOAuthTokenFromLocalFile() -> String? {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/.credentials.json")
-        var st = stat()
-        guard lstat(url.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size > 0, st.st_size <= 65_536,
-              let data = try? Data(contentsOf: url),
-              let env = try? JSONDecoder().decode(ClaudeKeychainEnvelope.self, from: data),
+        guard let file = SecureFile.read(at: url, maxBytes: 65_536, policy: .ownerOnlyFile),
+              let env = try? JSONDecoder().decode(ClaudeKeychainEnvelope.self, from: file.data),
               let tok = env.claudeAiOauth?.accessToken, !tok.isEmpty else {
             return nil
         }
@@ -854,21 +943,24 @@ public enum StandaloneQuotaFetcher {
     private static func loadClaudeLocalCache(now: Date) -> ProviderQuota? {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/agentpace/claude-usage.json")
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let mod = attrs[.modificationDate] as? Date,
-              now.timeIntervalSince(mod) < 30 * 60,
-              let size = attrs[.size] as? Int, size <= 65_536,
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: data) else {
+        guard let file = SecureFile.read(at: url, maxBytes: 65_536) else { return nil }
+        let age = now.timeIntervalSince(file.modificationDate)
+        guard age >= 0, age < 30 * 60,
+              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: file.data) else {
             return nil
         }
-        return makeClaudeQuota(from: decoded, updatedAt: mod, now: now)
+        return makeClaudeQuota(from: decoded, updatedAt: file.modificationDate, now: now)
+    }
+
+    public static func authorizeClaudeKeychain(preferences: FetchPreferences) {
+        _ = readClaudeOAuthTokenFromKeychain(preferences: preferences, interactive: true)
     }
 
     /// Reads Claude Code's OAuth token via Apple's native Security.framework (never spawns `security` CLI).
     /// Disables legacy login-keychain modal interaction when `interactive == false` so background sync
     /// never blocks waiting for a Keychain ACL prompt.
-    public static func readClaudeOAuthTokenFromKeychain(interactive: Bool = false) -> String? {
+    private static func readClaudeOAuthTokenFromKeychain(preferences: FetchPreferences, interactive: Bool = false) -> String? {
+        guard preferences.effectiveClaudeOAuth else { return nil }
         if !interactive {
             SecKeychainSetUserInteractionAllowed(false)
         }
@@ -906,38 +998,21 @@ public enum StandaloneQuotaFetcher {
               url.host == "api.anthropic.com" else {
             return nil
         }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 10
-        config.tlsMinimumSupportedProtocolVersion = .TLSv13
-
-        let delegate = NoRedirectSessionDelegate()
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("AgentPace/1.0", forHTTPHeaderField: "User-Agent")
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  http.statusCode == 200,
-                  data.count <= 65_536,
-                  let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: data) else {
-                return nil
-            }
-            return makeClaudeQuota(from: decoded, updatedAt: now, now: now)
-        } catch {
+        guard let response = try? await SecureHTTP.get(
+            url: url,
+            headers: [
+                "anthropic-beta": "oauth-2025-04-20",
+                "User-Agent": "AgentPace/1.0",
+            ],
+            bearerToken: accessToken,
+            timeout: 8,
+            maxBytes: 65_536
+        ),
+              response.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: response.data) else {
             return nil
         }
+        return makeClaudeQuota(from: decoded, updatedAt: now, now: now)
     }
 
     private static func makeClaudeQuota(

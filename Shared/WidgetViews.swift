@@ -455,7 +455,8 @@ public struct PaceRingView: View {
 public enum WidgetLayout {
     public static let outerPadding: CGFloat = 12   // 3×4pt
     public static let outerRadius: CGFloat = 24    // 6×4pt (macOS / iOS widget shell)
-    public static let innerRadius: CGFloat = 12    // Concentric: 24 - 12 = 12pt (3×4pt)
+    public static let innerRadius: CGFloat = outerRadius - outerPadding
+    public static let stageRadius: CGFloat = outerRadius + outerPadding
     public static let gutter: CGFloat = 8          // 2×4pt (< outerPadding for Gestalt proximity)
     public static let tilePaddingH: CGFloat = 12   // 3×4pt
     public static let tilePaddingV: CGFloat = 10   // balanced vertical inset inside medium tiles
@@ -600,6 +601,24 @@ public struct WindowLabelView: View {
                 EmptyView()
             }
         }
+    }
+}
+
+struct NoQuotaDataView: View {
+    var body: some View {
+        Text("No data")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+@ViewBuilder
+func quotaWidgetContent<Content: View>(_ quota: ProviderQuota?, @ViewBuilder content: (ProviderQuota) -> Content) -> some View {
+    if let quota {
+        content(quota)
+    } else {
+        NoQuotaDataView()
     }
 }
 
@@ -1206,7 +1225,9 @@ public struct CompactAllWidgetView: View {
         let providerColWidth: CGFloat = s.showProviderNames ? 78 : (s.showProviderIcons ? 18 : 0)
 
         VStack(alignment: .leading, spacing: 6) {
-            if isStale || s.showHeaderSubtitle {
+            if list.isEmpty {
+                NoQuotaDataView()
+            } else if isStale || s.showHeaderSubtitle {
                 HStack {
                     Spacer()
                     Text(subtitle)
@@ -1216,13 +1237,13 @@ public struct CompactAllWidgetView: View {
                 }
             }
 
-            if s.showColumnHeaders && s.windowLabelStyle != .hidden {
+            if s.showColumnHeaders && s.windowLabelStyle != .hidden, let first = list.first {
                 HStack(spacing: 10) {
                     if providerColWidth > 0 {
                         Color.clear.frame(width: providerColWidth, height: 1)
                     }
                     WindowLabelView(
-                        metrics: list.first?.session ?? PaceSnapshot.placeholderQuota(for: .codex).session,
+                        metrics: first.session,
                         settings: s,
                         palette: p,
                         compact: true
@@ -1230,7 +1251,7 @@ public struct CompactAllWidgetView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     WindowLabelView(
-                        metrics: list.first?.weekly ?? PaceSnapshot.placeholderQuota(for: .codex).weekly,
+                        metrics: first.weekly,
                         settings: s,
                         palette: p,
                         compact: true
@@ -1266,12 +1287,11 @@ public struct CompactAllWidgetView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.tileBackground))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.75))
+                .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
+                .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.75))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(WidgetLayout.outerPadding)
     }
 
     private func raycastCell(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
@@ -1322,7 +1342,9 @@ public struct LargeAllWidgetView: View {
         let leadingIconOnly = s.showProviderIcons && !s.showProviderNames && !s.showPaceLabels
 
         VStack(alignment: .leading, spacing: 8) {
-            if isStale || s.showHeaderSubtitle {
+            if list.isEmpty {
+                NoQuotaDataView()
+            } else if isStale || s.showHeaderSubtitle {
                 HStack {
                     Spacer()
                     Text(subtitle)

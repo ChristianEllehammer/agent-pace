@@ -16,6 +16,7 @@ private enum SyncTokenKeychain {
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseDataProtectionKeychain as String: true,
         ]
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
@@ -32,6 +33,7 @@ private enum SyncTokenKeychain {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
         ]
         if trimmed.isEmpty {
             SecItemDelete(base as CFDictionary)
@@ -39,10 +41,12 @@ private enum SyncTokenKeychain {
         }
         let attrs: [String: Any] = [
             kSecValueData as String: Data(trimmed.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
         let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
-        if status == errSecItemNotFound {
+        if status != errSecSuccess {
+            SecItemDelete(base as CFDictionary)
             var add = base
             add.merge(attrs) { _, new in new }
             SecItemAdd(add as CFDictionary, nil)
@@ -63,9 +67,9 @@ struct AgentPaceiOSApp: App {
 
 @MainActor
 final class MobileStudioViewModel: ObservableObject {
-    @Published var snapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? PaceSnapshot.demo(.realistic)
+    @Published var snapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
     @Published var selectedProvider: TrackedProvider = .codex
-    @Published var demoMode: Bool = !(SnapshotStore.loadSnapshot()?.isLiveData ?? false)
+    @Published var demoMode: Bool = false
     @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
     @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
     @Published var syncURLString: String = UserDefaults.standard.string(forKey: "agentpace.syncURL") ?? ""
@@ -98,8 +102,14 @@ final class MobileStudioViewModel: ObservableObject {
         let updated = snapshot.withSettings(displaySettings)
         snapshot = updated
         if updated.isLiveData {
-            _ = try? SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
-            WidgetCenter.shared.reloadAllTimelines()
+            do {
+                try SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
+                if SnapshotPaths.hasSharedContainer {
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+            } catch {
+                statusMessage = "Snapshot save failed: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -119,8 +129,10 @@ final class MobileStudioViewModel: ObservableObject {
             let loaded = try await SnapshotStore.syncFromHTTPS(url: url, bearerToken: token.isEmpty ? nil : token)
             snapshot = loaded
             demoMode = false
-            WidgetCenter.shared.reloadAllTimelines()
-            statusMessage = "Synced live quotas & reloaded iPhone widgets."
+            statusMessage = "Synced live quotas."
+            if SnapshotPaths.hasSharedContainer {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
         } catch {
             statusMessage = "Sync failed: \(error.localizedDescription)"
         }
@@ -128,16 +140,19 @@ final class MobileStudioViewModel: ObservableObject {
 
     func importFromClipboard() {
         guard let text = UIPasteboard.general.string,
+              text.utf8.count <= SnapshotPaths.maxSnapshotBytes,
               let data = text.data(using: .utf8) else {
-            statusMessage = "Clipboard does not contain JSON text."
+            statusMessage = "Clipboard does not contain snapshot JSON under 256 KB."
             return
         }
         do {
             let loaded = try SnapshotStore.importJSON(data: data)
             snapshot = loaded
             demoMode = false
-            WidgetCenter.shared.reloadAllTimelines()
-            statusMessage = "Imported snapshot & updated Home/Lock Screen widgets."
+            statusMessage = "Imported snapshot."
+            if SnapshotPaths.hasSharedContainer {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
         } catch {
             statusMessage = "Import error: \(error.localizedDescription)"
         }
@@ -208,7 +223,9 @@ struct MobileWidgetsGalleryView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         HStack(spacing: 14) {
-                            LockScreenRectangularWidgetView(quota: quota, now: now, settings: snap.settings)
+                            quotaWidgetContent(quota) {
+                                LockScreenRectangularWidgetView(quota: $0, now: now, settings: snap.settings)
+                            }
                                 .foregroundStyle(.white)
                                 .frame(width: 168, height: 64)
                                 .padding(.horizontal, 12)
@@ -218,7 +235,9 @@ struct MobileWidgetsGalleryView: View {
                                         .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.18, blue: 0.24), Color(red: 0.14, green: 0.12, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing))
                                 )
 
-                            LockScreenCircularWidgetView(quota: quota, settings: snap.settings)
+                            quotaWidgetContent(quota) {
+                                LockScreenCircularWidgetView(quota: $0, settings: snap.settings)
+                            }
                                 .foregroundStyle(.white)
                                 .frame(width: 64, height: 64)
                                 .padding(8)
@@ -235,16 +254,24 @@ struct MobileWidgetsGalleryView: View {
                         CompactAllWidgetView(snapshot: snap, now: now)
                     }
                     widgetPreview("02 · Monochrome Split", height: 158) {
-                        DualSplitTilesWidgetView(quota: quota, now: now, settings: snap.settings)
+                        quotaWidgetContent(quota) {
+                            DualSplitTilesWidgetView(quota: $0, now: now, settings: snap.settings)
+                        }
                     }
                     widgetPreview("01 · Pace-Tick Bars", height: 158) {
-                        PaceTickBarsWidgetView(quota: quota, now: now, settings: snap.settings)
+                        quotaWidgetContent(quota) {
+                            PaceTickBarsWidgetView(quota: $0, now: now, settings: snap.settings)
+                        }
                     }
                     widgetPreview("03 · Native Twin Rings", height: 158) {
-                        NativeTwinRingsWidgetView(quota: quota, now: now, settings: snap.settings)
+                        quotaWidgetContent(quota) {
+                            NativeTwinRingsWidgetView(quota: $0, now: now, settings: snap.settings)
+                        }
                     }
                     widgetPreview("08 · Countdown Timeline", height: 158) {
-                        CountdownTimelineWidgetView(quota: quota, now: now, settings: snap.settings)
+                        quotaWidgetContent(quota) {
+                            CountdownTimelineWidgetView(quota: $0, now: now, settings: snap.settings)
+                        }
                     }
                     widgetPreview("10 · Raycast Matrix Large", height: 332) {
                         LargeAllWidgetView(snapshot: snap, now: now)
@@ -271,7 +298,7 @@ struct MobileWidgetsGalleryView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: WidgetLayout.stageRadius, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [Color(red: 0.14, green: 0.25, blue: 0.19), Color(red: 0.09, green: 0.15, blue: 0.23)],
@@ -423,9 +450,15 @@ struct MobileSyncView: View {
                     }
                 }
 
-                if let msg = model.statusMessage {
+                if model.statusMessage != nil || !SnapshotPaths.hasSharedContainer {
                     Section("Status") {
-                        Text(msg).font(.footnote).foregroundStyle(.secondary)
+                        if let msg = model.statusMessage {
+                            Text(msg).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if !SnapshotPaths.hasSharedContainer {
+                            Label("Shared storage unavailable. Snapshots are saved in this app only.", systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                        }
                     }
                 }
             }
