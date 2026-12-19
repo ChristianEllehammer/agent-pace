@@ -308,6 +308,26 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         WidgetDisplaySettings()
     }
 
+    /// Shows only the provider icon inline (collapses top header row so zero space is wasted).
+    public static var iconOnlyPreset: WidgetDisplaySettings {
+        WidgetDisplaySettings(
+            showHeaderTitle: false,
+            showHeaderSubtitle: false,
+            showColumnHeaders: true,
+            showWindowDurations: false,
+            showProviderNames: false,
+            showPercentageText: true,
+            showResetTime: true,
+            showPaceLabels: false,
+            showForecastText: false,
+            showProviderIcons: true,
+            showPaceTick: true,
+            showDeficitHatch: true,
+            showWorkdayTicks: false,
+            showWarningMarkers: false
+        )
+    }
+
     public static var ultraZenPreset: WidgetDisplaySettings {
         WidgetDisplaySettings(
             showHeaderTitle: false,

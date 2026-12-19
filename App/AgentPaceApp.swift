@@ -71,12 +71,16 @@ enum AgentPaceEntryPoint {
         if let idx = args.firstIndex(of: "--export-showcase"), idx + 1 < args.count {
             let outputPath = args[idx + 1]
             let themeDark = args.contains("--dark")
+            let iconOnly = args.contains("--icon-only")
             let _ = NSApplication.shared
-            let snapshot: PaceSnapshot
+            var snapshot: PaceSnapshot
             if args.contains("--demo") {
                 snapshot = PaceSnapshot.demo(.realistic)
             } else {
                 snapshot = SnapshotStore.loadSnapshot() ?? PaceSnapshot.demo(.realistic)
+            }
+            if iconOnly {
+                snapshot = snapshot.withSettings(.iconOnlyPreset)
             }
             let ok = MainActor.assumeIsolated {
                 ShowcaseExporter.exportPNG(
@@ -1300,6 +1304,11 @@ struct CustomizePane: View {
                             model.applyDisplaySettings()
                         }
                         .buttonStyle(.bordered)
+                        Button("Icon Only") {
+                            model.displaySettings = model.displaySettings.applyingPreset(.iconOnlyPreset)
+                            model.applyDisplaySettings()
+                        }
+                        .buttonStyle(.bordered)
                         Button("Ultra-Zen") {
                             model.displaySettings = model.displaySettings.applyingPreset(.ultraZenPreset)
                             model.applyDisplaySettings()
@@ -1329,23 +1338,28 @@ struct CustomizePane: View {
                         WidgetKindRouter(kind: previewKind, snapshot: snap, quota: quota, now: model.clockNow)
                             .frame(width: 338, height: 158)
                             .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
-                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                             .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
                             .padding(18)
                     }
                 }
 
                 SettingsCard("Text & Labels") {
-                    LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 10) {
-                        Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
-                        Toggle("Header subtitle", isOn: $model.displaySettings.showHeaderSubtitle)
-                        Toggle("Section / column headers", isOn: $model.displaySettings.showColumnHeaders)
-                        Toggle("Window durations (5h / 7d)", isOn: $model.displaySettings.showWindowDurations)
-                        Toggle("Provider names", isOn: $model.displaySettings.showProviderNames)
-                        Toggle("Percentage numbers", isOn: $model.displaySettings.showPercentageText)
-                        Toggle("Reset times", isOn: $model.displaySettings.showResetTime)
-                        Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
-                        Toggle("Depletion forecast text", isOn: $model.displaySettings.showForecastText)
+                    VStack(alignment: .leading, spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 10) {
+                            Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
+                            Toggle("Header subtitle", isOn: $model.displaySettings.showHeaderSubtitle)
+                            Toggle("Section / column headers", isOn: $model.displaySettings.showColumnHeaders)
+                            Toggle("Window durations (5h / 7d)", isOn: $model.displaySettings.showWindowDurations)
+                            Toggle("Provider names", isOn: $model.displaySettings.showProviderNames)
+                            Toggle("Percentage numbers", isOn: $model.displaySettings.showPercentageText)
+                            Toggle("Reset times", isOn: $model.displaySettings.showResetTime)
+                            Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
+                            Toggle("Depletion forecast text", isOn: $model.displaySettings.showForecastText)
+                        }
+                        Text("Tip: Turn off \"Provider names\" (or click \"Icon Only\") to collapse the top header row and tuck the icon inline with zero wasted space.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -2365,9 +2379,9 @@ struct ShowcaseCardView: View {
                 renderedWidget
                     .frame(width: kind.widgetSize.width, height: kind.widgetSize.height)
                     .background(widgetSurface)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
                             .stroke(Color.white.opacity(preferredScheme == .dark ? 0.14 : 0.7), lineWidth: 1)
                     )
                     .shadow(color: .black.opacity(0.24), radius: isHovering ? 16 : 11, y: isHovering ? 8 : 5)
@@ -2559,9 +2573,9 @@ struct WidgetInspectorSheet: View {
                             ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.94)
                             : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.95)
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
                             .stroke(Color.white.opacity(scheme == .dark ? 0.14 : 0.72), lineWidth: 1)
                     )
                     .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
@@ -2686,9 +2700,9 @@ enum ShowcaseExporter {
                         ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
                         : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.96)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
                         .stroke(Color.white.opacity(scheme == .dark ? 0.15 : 0.72), lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.32), radius: 14, y: 7)

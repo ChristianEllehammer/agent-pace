@@ -225,7 +225,7 @@ struct MobileWidgetsGalleryView: View {
                             ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
                             : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.96)
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
                     .padding(12)
             }
@@ -240,22 +240,29 @@ struct MobileSyncView: View {
         NavigationStack {
             Form {
                 Section("Presets") {
-                    HStack(spacing: 8) {
-                        Button("Minimal") {
-                            model.displaySettings = model.displaySettings.applyingPreset(.minimalPreset)
-                            model.applyDisplaySettings()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button("Minimal") {
+                                model.displaySettings = model.displaySettings.applyingPreset(.minimalPreset)
+                                model.applyDisplaySettings()
+                            }
+                            .buttonStyle(.bordered)
+                            Button("Icon Only") {
+                                model.displaySettings = model.displaySettings.applyingPreset(.iconOnlyPreset)
+                                model.applyDisplaySettings()
+                            }
+                            .buttonStyle(.bordered)
+                            Button("Ultra-Zen") {
+                                model.displaySettings = model.displaySettings.applyingPreset(.ultraZenPreset)
+                                model.applyDisplaySettings()
+                            }
+                            .buttonStyle(.bordered)
+                            Button("Detailed") {
+                                model.displaySettings = model.displaySettings.applyingPreset(.detailedPreset)
+                                model.applyDisplaySettings()
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
-                        Button("Ultra-Zen") {
-                            model.displaySettings = model.displaySettings.applyingPreset(.ultraZenPreset)
-                            model.applyDisplaySettings()
-                        }
-                        .buttonStyle(.bordered)
-                        Button("Detailed") {
-                            model.displaySettings = model.displaySettings.applyingPreset(.detailedPreset)
-                            model.applyDisplaySettings()
-                        }
-                        .buttonStyle(.bordered)
                     }
                 }
 
