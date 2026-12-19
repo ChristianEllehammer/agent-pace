@@ -141,7 +141,7 @@ export function paceDelta(window: QuotaWindowMetrics, at?: number | null, schedu
   return Math.round(window.leftPercent - effectiveTimeLeftPercent(window, at, schedule));
 }
 
-function statusForDelta(delta: number): PaceStatus {
+export function statusForDelta(delta: number): PaceStatus {
   if (delta < -5) return "hot";
   if (delta > 5) return "good";
   return "pace";
