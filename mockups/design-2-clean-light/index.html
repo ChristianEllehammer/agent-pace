@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentPace · Product Story — Design 2</title>
+<style>
+@font-face{font-family:"Instrument Sans";src:url("../fonts/instrument-sans.woff2") format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url("../fonts/geist-mono.woff2") format("woff2");font-weight:400 700;font-display:swap}
+:root{
+  --bg:#f5f5f7;--surface:#fff;--ink:#1d1d1f;--sub:#6e6e73;--quiet:#86868b;--line:#1d1d1f14;--line2:#1d1d1f26;
+  --accent:#0a7f6b;--good:#0c8b67;--pace:#2b7bd0;--hot:#d55a2f;--mint:#12a07e;--blue:#3a8be0;--coral:#ea7043;
+  --sans:"Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;--mono:"Geist Mono", ui-monospace, monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 var(--sans);letter-spacing:-.012em;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,figure{margin:0}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit;color:inherit}
+img{display:block}
+::selection{background:#bfe9df}
+.wrap{width:min(1120px,88%);margin-inline:auto}
+.eyebrow{font:600 12px/1.4 var(--mono);letter-spacing:.04em;color:var(--accent);text-transform:uppercase}
+h1,h2,h3{letter-spacing:-.045em;line-height:1.02;font-weight:680;text-wrap:balance}
+h2{font-size:clamp(36px,4.5vw,56px)}
+h3{font-size:22px;letter-spacing:-.03em}
+p{color:var(--sub)}
+.lead{font-size:clamp(17px,1.7vw,21px);line-height:1.48;color:var(--sub);letter-spacing:-.015em}
+
+/* nav */
+.nav{position:sticky;top:0;z-index:30;height:48px;display:flex;align-items:center;background:#f5f5f7d9;backdrop-filter:blur(20px) saturate(1.5);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;gap:22px;height:100%}
+.brand{display:flex;align-items:center;gap:7px;font-size:15px;font-weight:650;letter-spacing:-.025em}
+.brand img{width:22px;height:22px;border-radius:5px}
+.nav nav{margin:0 auto;display:flex;gap:28px;font-size:12.5px;color:#4b4b50}
+.nav nav a:hover,.nav .gh:hover{color:var(--ink)}
+.nav .gh{font-size:12.5px;color:#4b4b50}
+.nav .pill{background:var(--ink);color:#fff;font-size:12px;font-weight:550;padding:6px 12px;border-radius:99px}
+.nav .pill:hover{background:#333}
+
+/* hero */
+.hero{padding:84px 0 0;text-align:center;overflow:hidden}
+.hero h1{font-size:clamp(50px,7.2vw,94px);line-height:.98;letter-spacing:-.052em;font-weight:690;margin:16px 0 0}
+.hero h1 span{color:var(--accent)}
+.hero .lead{max-width:650px;margin:22px auto 0}
+.hero-links{display:flex;justify-content:center;align-items:center;gap:24px;margin-top:28px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:var(--ink);color:#fff;padding:11px 22px;border-radius:99px;font-size:15px;font-weight:560;letter-spacing:-.01em;transition:background .15s,transform .15s}
+.btn:hover{background:#333}
+.btn:active{transform:scale(.98)}
+.link{color:var(--accent);font-size:15px;font-weight:550}
+.link::after{content:" ›";font-weight:400}
+.link:hover{text-decoration:underline;text-underline-offset:3px}
+.hero-note{margin-top:16px;font-size:12.5px;color:var(--quiet)}
+.hero-note span{margin:0 5px;opacity:.5}
+
+/* desktop stage */
+.stage-shell{width:min(1080px,92%);margin:52px auto 0;position:relative}
+.stage{border-radius:30px;background:
+  radial-gradient(ellipse 60% 70% at 82% 8%,#cfe8ec 0%,transparent 60%),
+  radial-gradient(ellipse 55% 70% at 12% 90%,#e6e2f5 0%,transparent 62%),
+  radial-gradient(ellipse 60% 60% at 50% 100%,#f4e8d9 0%,transparent 65%),
+  linear-gradient(150deg,#e8f0f2,#f4f2ee 50%,#e7eaf2);
+  min-height:640px;border:1px solid #ffffffcc;box-shadow:0 50px 100px -40px #1d1d1f33,0 10px 30px -10px #1d1d1f1a,inset 0 1px 0 #fff;overflow:hidden;position:relative;isolation:isolate;text-align:left}
+.stage::before{content:"";position:absolute;inset:0;background-image:radial-gradient(#1d1d1f10 1px,transparent 1px);background-size:26px 26px;mask-image:linear-gradient(180deg,transparent,#000 35%,#000 70%,transparent);pointer-events:none}
+.stage-menubar{height:34px;background:#ffffff9c;backdrop-filter:blur(20px);border-bottom:1px solid #1d1d1f14;display:flex;align-items:center;padding:0 16px;gap:14px;font-size:11.5px;color:#1d1d1f;position:relative;z-index:3}
+.stage-menubar .brand{font-size:11.5px;gap:5px}
+.stage-menubar .brand img{width:15px;height:15px;border-radius:4px}
+.stage-menubar .mb-links{display:flex;gap:14px;color:#5a5a60}
+.sm-extra{margin-left:auto;display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:10px;color:#3d3d42}
+.sm-extra .meter{width:30px;height:4px}
+.sm-extra b{font-weight:600;color:var(--ink)}
+.nc{position:absolute;right:38px;top:66px;width:min(370px,38%);z-index:2;display:grid;gap:11px}
+.nc-title{font-size:12px;font-weight:600;color:#1d1d1f;letter-spacing:-.005em;padding-left:4px;text-shadow:0 1px 2px #ffffff80}
+.widget{background:#ffffffcf;backdrop-filter:blur(26px) saturate(1.4);border:1px solid #ffffffdd;border-radius:22px;padding:15px 17px 13px;box-shadow:0 18px 40px -18px #1d1d1f45,0 2px 6px #1d1d1f0f;--tone:var(--mint);--text:var(--good)}
+.widget.hot{--tone:var(--coral);--text:var(--hot)}
+.widget.pace{--tone:var(--blue);--text:var(--pace)}
+.w-head{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;letter-spacing:-.015em}
+.w-head img{width:20px;height:20px}
+.w-head small{font-size:11px;font-weight:450;color:var(--quiet);margin-left:1px}
+.w-badge{margin-left:auto;font-size:10px;font-weight:600;color:var(--text);background:color-mix(in srgb,var(--tone) 13%,transparent);padding:3px 8px;border-radius:99px}
+.w-main{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:12px 0 9px}
+.w-main b{font-size:38px;font-weight:620;letter-spacing:-.055em;line-height:1}
+.w-main b span{font-size:17px;font-weight:500;letter-spacing:-.03em;color:var(--sub);margin-left:2px}
+.w-main small{font-size:11.5px;color:var(--quiet)}
+.meter{height:6px;border-radius:6px;background:#1d1d1f14;position:relative;display:block;overflow:visible}
+.meter i{display:block;height:100%;border-radius:6px;background:var(--tone)}
+.meter u{position:absolute;top:-3px;bottom:-3px;width:2px;background:#1d1d1f;border-radius:2px;transform:translateX(-1px);box-shadow:0 0 0 1.5px #fff}
+.w-foot{display:flex;justify-content:space-between;gap:8px;margin-top:9px;font-size:11px;color:var(--quiet)}
+.w-foot b{color:var(--sub);font-weight:500}
+.phone{position:absolute;left:60px;bottom:-42px;width:232px;height:472px;border-radius:46px;background:linear-gradient(160deg,#31454d,#121b1f 60%,#0d1215);border:9px solid #1b1d1f;box-shadow:0 0 0 1.5px #6f777a,0 30px 60px -18px #1d1d1f66;padding:14px 13px;color:#fff;z-index:3;display:flex;flex-direction:column;text-align:center}
+.phone::before{content:"";width:66px;height:19px;background:#0a0b0c;border-radius:12px;margin:0 auto 28px}
+.phone .p-date{font-size:11px;opacity:.85}
+.phone .p-time{font-size:46px;font-weight:650;letter-spacing:-.055em;line-height:1.08;margin-bottom:18px}
+.p-widget{background:#ffffff1c;backdrop-filter:blur(10px);border:1px solid #ffffff29;border-radius:18px;padding:10px 11px;text-align:left;--tone:#52d8ad}
+.p-head{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:600}
+.p-head img{width:14px;height:14px}
+.p-rows{display:grid;gap:6px;margin-top:8px}
+.p-row{display:grid;grid-template-columns:19px 1fr 28px;align-items:center;gap:5px;font-size:8.5px;opacity:.92}
+.p-row .meter{height:4px;background:#ffffff30}
+.p-row .meter u{box-shadow:0 0 0 1px #263a42}
+.p-dock{margin-top:auto;display:flex;justify-content:space-between;padding:0 9px}
+.p-dock span{width:30px;height:30px;border-radius:50%;background:#ffffff1f;display:grid;place-items:center;font-size:13px}
+.stage-caption{text-align:center;font-size:12px;color:var(--quiet);margin-top:64px}
+
+/* provider strip */
+.providers{padding:52px 0 20px;text-align:center}
+.providers p{font-size:12.5px;color:var(--quiet);letter-spacing:.005em}
+.prov-row{display:flex;justify-content:center;align-items:center;gap:clamp(18px,3.6vw,42px);flex-wrap:wrap;margin-top:24px}
+.prov-row div{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:520;color:#4f4f55}
+.prov-row img{width:20px;height:20px}
+
+/* sections */
+.section{padding:clamp(78px,9vw,128px) 0 0}
+.center-head{text-align:center;max-width:780px;margin:0 auto 50px}
+.center-head .eyebrow{display:block;margin-bottom:12px}
+.center-head .lead{max-width:600px;margin:16px auto 0}
+.split{display:grid;grid-template-columns:1fr 1.08fr;gap:clamp(32px,6vw,86px);align-items:center}
+
+/* pacing card */
+.pace-card{background:var(--surface);border-radius:26px;padding:26px;box-shadow:0 30px 60px -30px #1d1d1f3d,0 2px 6px #1d1d1f0f;border:1px solid #ffffff}
+.pace-card h3{font-size:18px;letter-spacing:-.02em;display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.badge{font-size:11px;font-weight:600;padding:4px 9px;border-radius:99px;background:#e3f4ee;color:var(--good)}
+.pace-card label{display:flex;justify-content:space-between;align-items:center;margin-top:16px;font-size:13px;color:var(--sub)}
+.pace-card output{font-size:16px;font-weight:600;color:var(--ink);letter-spacing:-.02em}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:5px;border-radius:5px;background:#e4e4e9;margin:11px 0 2px;padding:0;min-height:0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;border-radius:50%;background:#fff;border:1px solid #1d1d1f2e;box-shadow:0 2px 6px #1d1d1f40;cursor:grab}
+.pace-meter{margin:26px 0 14px;height:9px}
+.pace-meter .meter{height:9px;background:#1d1d1f12}
+.pace-meter .hatch{position:absolute;top:0;height:100%;background:repeating-linear-gradient(120deg,transparent 0 2.5px,var(--tone,#ea7043) 2.5px 4.5px)}
+.forecast{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:14px;border-top:1px solid var(--line);font-size:13px;color:var(--sub)}
+.forecast b{font-size:16px;color:var(--ink);font-weight:600;letter-spacing:-.02em}
+.pace-explain{font-size:13px;color:var(--quiet);margin-top:12px}
+.checks{display:grid;gap:13px;margin-top:26px}
+.checks li{list-style:none;display:flex;gap:10px;align-items:flex-start;font-size:15px;color:var(--sub)}
+.checks ul,*{margin:0;padding:0}
+.checks svg{width:18px;height:18px;flex:none;color:var(--accent);margin-top:1px}
+
+/* dark widgets band */
+.dark-band{margin-top:clamp(70px,8vw,110px);background:#000;color:#f5f5f7;padding:clamp(72px,8vw,112px) 0;overflow:hidden}
+.dark-band .eyebrow{color:#63e0be}
+.dark-band p{color:#a1a1a6}
+.dark-head{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;margin-bottom:42px;flex-wrap:wrap}
+.dark-head > div{max-width:680px}
+.dark-head .link{color:#63e0be}
+.widget-showcase{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.show-card{background:#161617;border:1px solid #ffffff17;border-radius:24px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.show-card.hot{--tone:#ff8464;--text:#ff9a7f}
+.show-card.pace{--tone:#6fadff;--text:#8abcf5}
+.show{background:#1c1c1e;border:1px solid #ffffff14;border-radius:17px;padding:13px 15px;--tone:#3fe0b0;--text:#5fe3bb;min-height:142px;display:flex;flex-direction:column;gap:9px;color:#f5f5f7}
+.show-head{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}
+.show-head img{width:18px;height:18px}
+.show-head small{font-size:10.5px;color:#86868b;font-weight:450;margin-left:1px}
+.show-val{display:flex;justify-content:space-between;align-items:baseline;margin-top:auto}
+.show-val b{font-size:36px;font-weight:620;letter-spacing:-.055em;line-height:1}
+.show-val b span{font-size:15px;font-weight:500;color:#86868b;margin-left:2px}
+.show-val small{font-size:10.5px;color:#86868b}
+.show .meter{background:#ffffff1c}
+.show .meter u{box-shadow:0 0 0 1.5px #1c1c1e}
+.show-cap{font-size:12px;color:#86868b;text-align:center;padding-bottom:2px}
+.show-rings{display:grid;grid-template-columns:1fr 1fr;gap:12px;text-align:center}
+.ring{position:relative;width:78px;height:78px;margin:0 auto}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring b{position:absolute;inset:0;display:grid;place-content:center;font-size:15px;font-weight:600;letter-spacing:-.03em}
+.ring b small{display:block;font-size:8px;color:#86868b;font-weight:450;letter-spacing:0}
+.show-note{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#111;border:1px solid #ffffff14;border-radius:14px;padding:10px 13px;font-size:11px;color:#86868b}
+.show-note b{color:#f5f5f7;font-weight:550;font-size:12px}
+.show-note img{width:20px;height:20px}
+
+/* feature grid */
+.feat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.feat{background:var(--surface);border-radius:24px;padding:26px 24px 28px;border:1px solid #ffffff;box-shadow:0 2px 6px #1d1d1f0a}
+.feat .ic{width:38px;height:38px;border-radius:11px;background:#edf6f3;color:var(--accent);display:grid;place-items:center;margin-bottom:20px}
+.feat .ic svg{width:19px;height:19px}
+.feat h3{font-size:19px;margin-bottom:8px}
+.feat p{font-size:14.5px;line-height:1.52;color:var(--sub)}
+.feat .meta{font:500 10.5px var(--mono);color:var(--quiet);margin-top:16px;letter-spacing:.02em}
+
+/* security */
+.security{background:var(--surface);border-radius:30px;padding:clamp(30px,5vw,64px);display:grid;grid-template-columns:.86fr 1.14fr;gap:clamp(28px,6vw,80px);border:1px solid #fff;box-shadow:0 2px 6px #1d1d1f0a;margin-top:clamp(70px,8vw,110px)}
+.security h2{font-size:clamp(34px,4vw,48px)}
+.security .lead{margin-top:16px;font-size:17px}
+.sec-list article{display:flex;gap:15px;padding:19px 0;border-top:1px solid var(--line)}
+.sec-list article:first-child{border-top:0;padding-top:0}
+.sec-list .num{font:600 11px var(--mono);color:var(--quiet);padding-top:4px;width:24px;flex:none}
+.sec-list h3{font-size:17px;margin-bottom:5px;letter-spacing:-.025em}
+.sec-list p{font-size:14px;line-height:1.55}
+
+/* install */
+.install-grid{display:grid;grid-template-columns:1.08fr .92fr;gap:18px}
+.install-card{background:var(--surface);border-radius:24px;padding:28px;border:1px solid #fff;box-shadow:0 2px 6px #1d1d1f0a}
+.install-card h3{font-size:21px;display:flex;align-items:center;gap:9px}
+.install-card h3 small{font:500 10.5px var(--mono);color:var(--quiet);background:var(--bg);padding:4px 8px;border-radius:7px}
+.install-card p{font-size:14.5px;margin-top:10px}
+.code{margin-top:18px;background:#1d1d1f;border-radius:16px;overflow:hidden;color:#e8e8ed}
+.code-top{display:flex;align-items:center;gap:7px;padding:10px 14px;border-bottom:1px solid #ffffff17;font:500 10.5px var(--mono);color:#a1a1a6}
+.code-top i{width:9px;height:9px;border-radius:50%;background:#3a3a3c}
+.code pre{margin:0;padding:16px 18px;font:400 12.5px/1.75 var(--mono);overflow-x:auto;white-space:pre-wrap}
+.code pre .c{color:#8e8e93}.code pre .g{color:#63e0be}
+.install-card .link{display:inline-block;margin-top:16px;font-size:14px}
+.install-card ol{padding-left:20px;margin:14px 0 0;color:var(--sub);font-size:14.5px;line-height:1.55}
+.install-card li+li{margin-top:10px}
+.install-card li b{color:var(--ink);font-weight:600}
+.install-card code{font:500 .88em var(--mono);background:var(--bg);padding:2px 5px;border-radius:5px;color:var(--ink)}
+
+/* FAQ */
+.faq-wrap{max-width:800px;margin:0 auto}
+details{background:var(--surface);border-radius:16px;margin-bottom:10px;border:1px solid #fff;box-shadow:0 1px 2px #1d1d1f0a}
+summary{padding:18px 22px;font-size:16px;font-weight:560;letter-spacing:-.015em;display:flex;justify-content:space-between;gap:14px;cursor:pointer;list-style:none;align-items:center}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:21px;font-weight:300;color:var(--quiet);line-height:1}
+details[open] summary::after{content:"−"}
+details p{padding:0 22px 19px;font-size:14.5px;line-height:1.55;color:var(--sub)}
+
+/* CTA */
+.cta{text-align:center;padding:clamp(80px,9vw,120px) 0}
+.cta h2{max-width:700px;margin:0 auto}
+.cta .lead{max-width:540px;margin:16px auto 26px}
+.cta .hero-links{margin-top:0}
+
+/* footer */
+footer{border-top:1px solid var(--line);padding:26px 0 40px;font-size:12px;color:var(--quiet)}
+.f-top{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center}
+.f-links{display:flex;gap:20px;flex-wrap:wrap}
+.f-links a:hover{color:var(--ink)}
+footer p{font-size:11.5px;color:var(--quiet);margin-top:14px}
+
+@media(max-width:960px){
+  .split{grid-template-columns:1fr}
+  .feat-grid{grid-template-columns:1fr 1fr}
+  .widget-showcase{grid-template-columns:1fr 1fr}
+  .security{grid-template-columns:1fr}
+  .install-grid{grid-template-columns:1fr}
+  .phone{width:196px;height:410px;left:28px}
+  .nc{right:24px;width:44%}
+}
+@media(max-width:760px){
+  body{font-size:16px}
+  .nav nav{display:none}
+  .nav .wrap{gap:10px}
+  .nav .gh{margin-left:auto}
+  .hero{padding-top:54px}
+  .hero h1{font-size:clamp(42px,11.5vw,60px)}
+  .stage-shell{width:94%;margin-top:34px}
+  .stage{min-height:0;padding-bottom:24px}
+  .stage .mb-links{display:none}
+  .nc{position:static;width:auto;padding:52px 16px 0;gap:10px}
+  .phone{display:none}
+  .stage-caption{margin-top:26px}
+  .feat-grid{grid-template-columns:1fr}
+  .widget-showcase{grid-template-columns:1fr}
+  .security{padding:26px 20px;border-radius:22px}
+  .center-head{margin-bottom:34px}
+  .dark-head{margin-bottom:28px}
+  .section{padding-top:70px}
+  .dark-band{margin-top:64px;padding:64px 0}
+  .providers{padding-top:34px}
+}
+@media(max-width:420px){
+  .wrap{width:92%}
+  .hero-links{gap:16px}
+  .hero-note{font-size:11.5px}
+  .install-card{padding:20px}
+  .code pre{font-size:11px}
+}
+</style>
+</head>
+<body>
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="../../site/assets/app-icon-64.png" alt="">AgentPace</a>
+    <nav><a href="#pacing">Pacing</a><a href="#widgets">Widgets</a><a href="#features">Features</a><a href="#security">Security</a><a href="#install">Install</a></nav>
+    <a class="gh" href="#faq">FAQ</a>
+    <a class="pill" href="#install">Install</a>
+  </div>
+</nav>
+
+<main id="top">
+  <header class="hero">
+    <div class="wrap">
+      <span class="eyebrow">macOS 14+ · iOS 17+ · Free &amp; open source</span>
+      <h1>Know your quota.<br>Know your <span>pace.</span></h1>
+      <p class="lead">Remaining quotas, reset countdowns and even-pace ticks for eight AI coding tools — in native Mac, menu bar and iPhone widgets that stay out of your way.</p>
+      <div class="hero-links">
+        <a class="btn" href="#install">Install Free</a>
+        <a class="link" href="https://github.com/ChristianEllehammer/agent-pace">View source on GitHub</a>
+      </div>
+      <p class="hero-note">MIT licensed<span>·</span>No browser cookie access<span>·</span>No telemetry</p>
+    </div>
+    <div class="stage-shell">
+      <div class="stage" role="img" aria-label="AgentPace widgets in macOS Notification Center and iPhone Lock Screen">
+        <div class="stage-menubar">
+          <span class="brand"><img src="../../site/assets/app-icon-64.png" alt="">AgentPace</span>
+          <span class="mb-links"><span>Studio</span><span>Providers</span><span>Widgets</span><span>Pacing</span></span>
+          <span class="sm-extra"><span class="meter" style="--tone:#12a07e"><i style="width:76%"></i></span><b>76%</b><span class="meter" style="--tone:#ea7043"><i style="width:28%"></i></span><b>28%</b><span>Wed 14:32</span></span>
+        </div>
+        <div class="nc">
+          <div class="nc-title">Notification Center</div>
+          <article class="widget">
+            <div class="w-head"><img src="../../site/assets/icon-codex.png" alt="">Codex <small>Personal</small><span class="w-badge">Under pace</span></div>
+            <div class="w-main"><b>76<span>%</span></b><small>Session · 5h</small></div>
+            <span class="meter"><i style="width:76%"></i><u style="left:62%"></u></span>
+            <div class="w-foot"><span>Resets in <b>3h 06m</b></span><span>17:38</span></div>
+          </article>
+          <article class="widget hot">
+            <div class="w-head"><img src="../../site/assets/icon-claude.png" alt="">Claude <small>Personal</small><span class="w-badge">Over pace</span></div>
+            <div class="w-main"><b>28<span>%</span></b><small>Weekly · 7d</small></div>
+            <span class="meter"><i style="width:28%"></i><span class="hatch" style="position:absolute;left:28%;top:0;width:21%;height:100%;background:repeating-linear-gradient(120deg,transparent 0 2.5px,var(--coral) 2.5px 4.5px)"></span><u style="left:49%"></u></span>
+            <div class="w-foot"><span>Resets in <b>2h 24m</b></span><span>16:56</span></div>
+          </article>
+          <article class="widget pace">
+            <div class="w-head"><img src="../../site/assets/icon-antigravity.png" alt="">Antigravity <small>Work</small><span class="w-badge">On pace</span></div>
+            <div class="w-main"><b>64<span>%</span></b><small>Session · 5h</small></div>
+            <span class="meter"><i style="width:64%"></i><u style="left:47%"></u></span>
+            <div class="w-foot"><span>Resets in <b>3h 09m</b></span><span>17:41</span></div>
+          </article>
+        </div>
+        <div class="phone" aria-hidden="true">
+          <div class="p-date">Wednesday, 16 December</div>
+          <div class="p-time">14:32</div>
+          <div class="p-widget">
+            <div class="p-head"><img src="../../site/assets/icon-codex.png" alt="">Codex · Personal</div>
+            <div class="p-rows">
+              <div class="p-row"><span>5h</span><span class="meter" style="--tone:#52d8ad"><i style="width:76%"></i></span><b>76%</b></div>
+              <div class="p-row"><span>7d</span><span class="meter" style="--tone:#52d8ad"><i style="width:62%"></i></span><b>62%</b></div>
+            </div>
+          </div>
+          <div class="p-dock"><span>◉</span><span>◎</span></div>
+        </div>
+      </div>
+    </div>
+    <p class="stage-caption">AgentPace Studio on macOS with a matching iPhone Lock Screen widget. Sample data.</p>
+  </header>
+
+  <section class="providers wrap" aria-label="Supported providers">
+    <p>Works with the tools you already use</p>
+    <div class="prov-row">
+      <div><img src="../../site/assets/icon-codex.png" alt="">Codex</div>
+      <div><img src="../../site/assets/icon-claude.png" alt="">Claude</div>
+      <div><img src="../../site/assets/icon-antigravity.png" alt="">Antigravity</div>
+      <div><img src="../../site/assets/icon-copilot.png" alt="">Copilot</div>
+      <div><img src="../../site/assets/icon-gemini.png" alt="">Gemini</div>
+      <div><img src="../../site/assets/icon-cursor.png" alt="">Cursor</div>
+      <div><img src="../../site/assets/icon-windsurf.png" alt="">Windsurf</div>
+      <div><img src="../../site/assets/icon-openrouter.png" alt="">OpenRouter</div>
+    </div>
+  </section>
+
+  <section class="section wrap" id="pacing" aria-labelledby="pacing-title">
+    <div class="split">
+      <div>
+        <span class="eyebrow">Pacing Lab</span>
+        <h2 id="pacing-title" style="margin-top:12px">One tick.<br>Instant truth.</h2>
+        <p class="lead" style="margin-top:18px">The bar shows what’s left. The tick shows how much time is left. Move either slider to see whether you’re ahead of reset — or burning out early.</p>
+        <ul class="checks">
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>Within five points of the tick counts as on pace.</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>A hatched gap means you’re over pace and will run out early.</li>
+          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>Test a new pace without changing your live readings.</li>
+        </ul>
+      </div>
+      <div class="pace-card">
+        <h3>Weekly quota <span class="badge" id="badge" style="background:#fdebe4;color:#c64c21">Over pace</span></h3>
+        <label for="sl-left">Quota remaining <output id="lbl-left" for="sl-left">32%</output></label>
+        <input type="range" id="sl-left" min="0" max="100" value="32">
+        <label for="sl-time">Time until reset <output id="lbl-time" for="sl-time">53%</output></label>
+        <input type="range" id="sl-time" min="0" max="100" value="53">
+        <div class="pace-meter" id="pace-meter" aria-hidden="true"></div>
+        <div class="forecast"><span>Forecast</span><b id="forecast">Runs out in 1d 13h</b></div>
+        <p class="pace-explain" id="explain" role="status">The hatched gap shows a deficit of 21 points.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="dark-band" id="widgets" aria-labelledby="widgets-title">
+    <div class="wrap">
+      <div class="dark-head">
+        <div>
+          <span class="eyebrow">Widgets Studio</span>
+          <h2 id="widgets-title" style="margin-top:12px">Native on Mac.<br>Native on iPhone.</h2>
+        </div>
+        <a class="link" href="../../site/assets/showcase-light.jpg">View the full showcase</a>
+      </div>
+      <div class="widget-showcase">
+        <div class="show-card">
+          <div class="show">
+            <div class="show-head"><img src="../../site/assets/icon-codex.png" alt="">Codex <small>Personal</small></div>
+            <div class="show-val"><div><b>76<span>%</span></b><br><small style="font-size:10.5px;color:#86868b">Session · 5h</small></div><small>Resets 17:38</small></div>
+            <span class="meter"><i style="width:76%"></i><u style="left:62%"></u></span>
+          </div>
+          <div class="show-cap">Pace-Tick Bars</div>
+        </div>
+        <div class="show-card hot">
+          <div class="show">
+            <div class="show-head"><img src="../../site/assets/icon-claude.png" alt="">Claude <small>Personal</small></div>
+            <div class="show-rings">
+              <div><div class="ring"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="34" fill="none" stroke="#ffffff1c" stroke-width="6"/><circle cx="40" cy="40" r="34" fill="none" stroke="#ff8464" stroke-width="6" stroke-linecap="round" stroke-dasharray="28 100" pathLength="100"/></svg><b>28%<small>Session</small></b></div></div>
+              <div><div class="ring"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="34" fill="none" stroke="#ffffff1c" stroke-width="6"/><circle cx="40" cy="40" r="34" fill="none" stroke="#ff8464" stroke-width="6" stroke-linecap="round" stroke-dasharray="32 100" pathLength="100"/></svg><b>32%<small>Weekly</small></b></div></div>
+            </div>
+          </div>
+          <div class="show-cap">Native Twin Rings</div>
+        </div>
+        <div class="show-card pace">
+          <div class="show" style="gap:12px">
+            <div class="show-head"><img src="../../site/assets/icon-antigravity.png" alt="">Antigravity <small>Work</small></div>
+            <div style="display:grid;gap:5px"><small style="font-size:10px;color:#86868b;display:flex;justify-content:space-between"><span>Session · 5h</span><b style="color:#f5f5f7">64%</b></small><span class="meter"><i style="width:64%"></i><u style="left:47%"></u></span></div>
+            <div style="display:grid;gap:5px"><small style="font-size:10px;color:#86868b;display:flex;justify-content:space-between"><span>Weekly · 7d</span><b style="color:#f5f5f7">72%</b></small><span class="meter"><i style="width:72%"></i><u style="left:53%"></u></span></div>
+          </div>
+          <div class="show-cap">Dual Split Tiles</div>
+        </div>
+        <div class="show-note"><span><b>AgentPace</b> menu bar readout</span><span class="meter" style="width:80px;--tone:#3fe0b0"><i style="width:76%"></i></span><b>76%</b></div>
+        <div class="show-note"><span><img src="../../site/assets/icon-claude.png" alt=""></span><span>Claude · Weekly quota below 30%</span><b>now</b></div>
+        <div class="show-note"><span><b>18 settings</b> in Widgets Studio</span><span>palette · labels · clock</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section wrap" id="features" aria-labelledby="features-title">
+    <div class="center-head">
+      <span class="eyebrow">AgentPace Studio</span>
+      <h2 id="features-title">Everything in its right place.</h2>
+      <p class="lead">Work and personal quotas, kept apart — with the details you need and nothing you don’t.</p>
+    </div>
+    <div class="feat-grid">
+      <article class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7l10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></svg></div>
+        <h3>Every account in one view</h3>
+        <p>Track up to eight accounts per provider. Give each its own local quota file or separate config folders for Codex, Claude and Copilot.</p>
+        <div class="meta">UP TO 8 ACCOUNTS / PROVIDER</div>
+      </article>
+      <article class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20M16 7h2"/></svg></div>
+        <h3>A menu bar that tells the truth</h3>
+        <p>Pin a stacked readout, a single line or just an icon. Open the popover to see which account runs out first.</p>
+        <div class="meta">STACKED · SINGLE LINE · ICON</div>
+      </article>
+      <article class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 7 0 0 1 14 0c0 3 2 4 2 6q0 1-1 1H4q-1 0-1-1c0-2 2-3 2-6ZM10 20q2 2 4 0M12 2V1"/></svg></div>
+        <h3>Timely alerts</h3>
+        <p>Set warning and critical thresholds for each window. Get a Mac notification when you cross one, run out or reset.</p>
+        <div class="meta">WARN · CRITICAL · RESET</div>
+      </article>
+      <article class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 14h4l4-10 4 16 4-10 2 4h2"/></svg></div>
+        <h3>Workday pacing</h3>
+        <p>Spread your weekly budget across seven days or Monday to Friday. Test a new pace in Pacing Lab without touching live readings.</p>
+        <div class="meta">7-DAY OR MON–FRI</div>
+      </article>
+      <article class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 10h18M12 10v11"/></svg></div>
+        <h3>Widgets Studio</h3>
+        <p>Six native layouts, two Lock Screen widgets and 18 settings — from palette and labels to warning markers.</p>
+        <div class="meta">6 LAYOUTS · 18 SETTINGS</div>
+      </article>
+      <article class="feat">
+        <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></div>
+        <h3>Standalone iPhone app</h3>
+        <p>Sign in directly on iPhone to fetch quotas without a Mac or sync server. Snapshots shared with widgets contain only quota data.</p>
+        <div class="meta">NO MAC OR SYNC SERVER</div>
+      </article>
+    </div>
+  </section>
+
+  <section class="wrap" id="security" aria-labelledby="security-title">
+    <div class="security">
+      <div>
+        <span class="eyebrow">Security</span>
+        <h2 id="security-title" style="margin-top:12px">Your logins<br>stay local.</h2>
+        <p class="lead">No browser scraping. No network access in widgets. No tracking anywhere.</p>
+        <p style="margin-top:18px;font-size:15px">Read the <a class="link" href="https://github.com/ChristianEllehammer/agent-pace/blob/main/SECURITY.md">security model</a></p>
+      </div>
+      <div class="sec-list">
+        <article><span class="num">01</span><div><h3>No browser access</h3><p>AgentPace never reads browser cookies or asks for Full Disk Access. Keychain access can be turned off in Studio. iPhone sign-in tokens are stored in a backup-excluded, owner-only Data Protection file in the App Group container.</p></div></article>
+        <article><span class="num">02</span><div><h3>Widgets only see quota data</h3><p>The Mac app uses Apple’s Hardened Runtime, and the sandboxed Mac widget reads a validated local snapshot without network access or provider tokens. The iPhone widget fetches quotas directly over TLS 1.3 with redirects and proxies disabled, while its snapshot omits credentials, emails and provider account IDs.</p></div></article>
+        <article><span class="num">03</span><div><h3>Open source, without tracking</h3><p>Inspect every line of the MIT-licensed app. No third-party dependencies, no telemetry. This site uses no cookies or analytics, and its content security policy blocks data connections.</p></div></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section wrap" id="install" aria-labelledby="install-title">
+    <div class="center-head">
+      <span class="eyebrow">Install</span>
+      <h2 id="install-title">Get AgentPace for free.</h2>
+      <p class="lead">Check <a class="link" href="https://github.com/ChristianEllehammer/agent-pace/releases">GitHub Releases</a> for downloads, or build from source on a Mac with Xcode.</p>
+    </div>
+    <div class="install-grid">
+      <article class="install-card">
+        <h3>Mac <small>macOS 14+</small></h3>
+        <p>Run these commands in Terminal to install the app in Applications, register all widgets and set up automatic refreshes every three minutes.</p>
+        <div class="code">
+          <div class="code-top"><i></i><i></i><i></i> Terminal</div>
+          <pre><span class="c">$</span> git clone https://github.com/ChristianEllehammer/agent-pace.git
+<span class="c">$</span> cd agent-pace
+<span class="c">$</span> ./build-and-install.sh
+<span class="g">✓ Installed to /Applications/AgentPace.app</span></pre>
+        </div>
+        <p style="font-size:13px;color:var(--quiet)">Open Notification Center, choose <b style="color:var(--ink)">Edit Widgets</b> and search for AgentPace.</p>
+      </article>
+      <article class="install-card">
+        <h3>iPhone <small>iOS 17+</small></h3>
+        <ol>
+          <li>Clone the repository and open <code>AgentPace.xcodeproj</code> in Xcode.</li>
+          <li>Select the <b>AgentPaceiOS</b> scheme and your iPhone. For self-signed widgets, configure a shared App Group first.</li>
+          <li>Run the app, open <b>Providers</b>, and sign in to each provider you want to track.</li>
+        </ol>
+        <a class="link" href="https://github.com/ChristianEllehammer/agent-pace#app-groups-for-self-signing">App Group instructions</a>
+      </article>
+    </div>
+  </section>
+
+  <section class="section wrap" id="faq" aria-labelledby="faq-title">
+    <div class="center-head">
+      <span class="eyebrow">FAQ</span>
+      <h2 id="faq-title">Common questions.</h2>
+    </div>
+    <div class="faq-wrap">
+      <details open><summary>What does the tick mean?</summary><p>It marks the quota you’d have left at an even pace. Within five percentage points counts as on pace. Farther past the tick means you’re under pace. A hatched gap means you’re over pace.</p></details>
+      <details><summary>Do I need CodexBar or an AgentPace account?</summary><p>No. AgentPace runs independently and uses your existing provider tools and logins. The app is free under the MIT license. Your providers’ own plans still apply.</p></details>
+      <details><summary>How do I connect a provider?</summary><p>Codex and Antigravity can use their official command-line tools. Claude supports a local status line hook or OAuth. Copilot uses GitHub CLI authentication. For Gemini, Cursor, Windsurf and OpenRouter, supply a local file at <code>~/.config/agentpace/providers/&lt;provider&gt;.json</code>.</p></details>
+      <details><summary>How often does my quota refresh?</summary><p>The Mac installer sets up a three-minute sync. Studio offers one, three, five and fifteen-minute intervals.</p></details>
+      <details><summary>Does the iPhone app require a Mac or sync server?</summary><p>No. The iPhone app signs in directly to Codex, Claude and Antigravity on the phone. Its widgets fetch quotas directly over TLS 1.3.</p></details>
+    </div>
+  </section>
+
+  <section class="cta wrap">
+    <h2>Never get caught mid-task again.</h2>
+    <p class="lead">Free, open source and native on Mac and iPhone.</p>
+    <div class="hero-links"><a class="btn" href="#install">Install Free</a><a class="link" href="https://github.com/ChristianEllehammer/agent-pace">View source on GitHub</a></div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="f-top">
+      <a class="brand" href="#top"><img src="../../site/assets/app-icon-64.png" alt="">AgentPace</a>
+      <div class="f-links"><a href="https://github.com/ChristianEllehammer/agent-pace">GitHub</a><a href="https://github.com/ChristianEllehammer/agent-pace/blob/main/SECURITY.md">Security</a><a href="https://github.com/ChristianEllehammer/agent-pace/blob/main/LICENSE">MIT License</a><a href="https://github.com/ChristianEllehammer/agent-pace/tree/main/site">Website source</a></div>
+    </div>
+    <p>Built by Christian Ellehammer. Inspired by CodexBar by Peter Steinberger. Sample data shown throughout.</p>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var l=document.getElementById('sl-left'),t=document.getElementById('sl-time'),m=document.getElementById('pace-meter');
+  if(!l)return;
+  function fmt(x){var h=Math.floor(x/60);return h>=24?Math.floor(h/24)+'d '+(h%24)+'h':h?h+'h '+String(Math.floor(x%60)).padStart(2,'0')+'m':Math.floor(x)+'m';}
+  function render(){
+    var q=+l.value, tm=+t.value, d=q-tm;
+    document.getElementById('lbl-left').textContent=q+'%';
+    document.getElementById('lbl-time').textContent=tm+'%';
+    var status=d>5?'good':d<-5?'hot':'pace';
+    var label={good:'Under pace',pace:'On pace',hot:'Over pace'}[status];
+    var badge=document.getElementById('badge');
+    badge.textContent=label;
+    badge.style.background=status==='hot'?'#fdebe4':status==='good'?'#e3f4ee':'#e7f0fb';
+    badge.style.color=status==='hot'?'#c64c21':status==='good'?'#0c7d5e':'#235f9e';
+    var tone=status==='hot'?'#ea7043':status==='good'?'#12a07e':'#2b7bd0';
+    var gap=status==='hot'?'<span class="hatch" style="position:absolute;left:'+q+'%;top:0;width:'+(tm-q)+'%;height:100%;background:repeating-linear-gradient(120deg,transparent 0 2.5px,'+tone+' 2.5px 4.5px)"></span>':'';
+    m.innerHTML='<span class="meter" style="--tone:'+tone+'"><i style="width:'+q+'%"></i>'+gap+'<u style="left:'+tm+'%"></u></span>';
+    var elapsed=100-tm, rate=elapsed?(100-q)/elapsed:0, end=q-rate*tm;
+    var f=tm===0?'Reset due now':q===0?'Quota depleted':elapsed===0?'Waiting for usage history':end<0?'Runs out in '+fmt(10080*q/rate/100):Math.round(end)+'% left at reset';
+    document.getElementById('forecast').textContent=f;
+    document.getElementById('explain').textContent=(status==='pace'?'You’re within five points of even pace.':status==='good'?'You have '+d+' points of quota in reserve.':'The hatched gap shows a deficit of '+(-d)+' points.')+' '+f+'.';
+  }
+  l.addEventListener('input',render);t.addEventListener('input',render);render();
+})();
+</script>
+</body>
+</html>

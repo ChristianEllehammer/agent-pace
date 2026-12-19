@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentPace · Swiss Signal — Design 3</title>
+<style>
+@font-face{font-family:"Archivo";src:url("../fonts/archivo.woff2") format("woff2");font-weight:400 900;font-stretch:62% 125%;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("../fonts/ibm-plex-mono-400.woff2") format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("../fonts/ibm-plex-mono-500.woff2") format("woff2");font-weight:500;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("../fonts/ibm-plex-mono-600.woff2") format("woff2");font-weight:600;font-display:swap}
+:root{
+  --paper:#f1f0eb;--ink:#101010;--line:#101010;--muted:#5b5a54;--hair:#1010102e;--yellow:#ffe600;--red:#ff4a1c;--blue:#2f67d8;--teal:#0a7a6a;
+  --sans:"Archivo", "Helvetica Neue", sans-serif;--mono:"IBM Plex Mono", ui-monospace, monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+h1,h2,h3,p,figure,ul,ol{margin:0;padding:0}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit;color:inherit}
+img{display:block}
+::selection{background:var(--yellow);color:var(--ink)}
+.wrap{width:min(1280px,92%);margin-inline:auto}
+.mono{font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;line-height:1.5}
+.rule{border-top:1px solid var(--line)}
+
+/* top bar */
+.top{background:var(--ink);color:var(--paper);height:46px;display:flex;align-items:center;font-family:var(--mono);font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+.top .wrap{display:flex;align-items:center;gap:24px;height:100%}
+.top .mark{font-family:var(--sans);font-weight:800;font-stretch:112%;font-size:16px;letter-spacing:-.03em;text-transform:none;display:flex;align-items:center;gap:8px}
+.top .mark img{width:20px;height:20px;filter:grayscale(1) contrast(1.4)}
+.top nav{display:flex;gap:24px;margin-left:auto}
+.top nav a:hover{color:var(--yellow)}
+.top .cta{background:var(--yellow);color:var(--ink);font-weight:600;padding:11px 16px;height:46px;display:flex;align-items:center;gap:8px;margin-right:-4.4vw;padding-inline:4.4vw 22px}
+.issue{border-bottom:1px solid var(--line);background:var(--paper)}
+.issue .wrap{display:flex;justify-content:space-between;gap:16px;padding:9px 0;font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#45443f;flex-wrap:wrap}
+
+/* hero */
+.hero{position:relative;border-bottom:1px solid var(--line);isolation:isolate}
+.hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background-image:linear-gradient(90deg,var(--hair) 1px,transparent 1px);background-size:calc(100% / 12) 100%}
+.hero-grid{display:grid;grid-template-columns:repeat(12,1fr);gap:0;padding:44px 0 0}
+.hero-main{grid-column:1 / span 9;padding-right:24px;min-width:0}
+.hero-side{grid-column:10 / span 3;border-left:1px solid var(--line);padding-left:22px;display:flex;flex-direction:column;justify-content:space-between;gap:34px}
+.hero-kicker{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:10.5px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;margin-bottom:24px}
+.hero-kicker i{display:inline-block;width:10px;height:10px;background:var(--ink)}
+h1{font-weight:850;font-stretch:112%;font-size:clamp(58px,9.4vw,138px);line-height:.82;letter-spacing:-.05em;text-transform:uppercase;margin-left:-.025em}
+h1 span{display:inline-block;background:var(--yellow);padding:0 .06em .035em;margin-left:-.06em;box-shadow:6px 0 0 var(--yellow),-6px 0 0 var(--yellow)}
+.hero-side p{font-size:15px;line-height:1.48;color:#2e2e2b;font-weight:500;letter-spacing:-.01em}
+.hero-actions{display:grid;gap:0;border-top:1px solid var(--line)}
+.hero-actions a{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);font-weight:650;font-size:14px;letter-spacing:-.01em}
+.hero-actions a:first-child{background:var(--ink);color:var(--paper);padding-inline:13px;margin-top:0}
+.hero-actions a:hover{background:var(--yellow);color:var(--ink)}
+.spec{margin-top:20px;border-top:1px solid var(--line)}
+.spec div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 0;border-bottom:1px solid var(--hair);font-family:var(--mono);font-size:10px;letter-spacing:.03em;text-transform:uppercase}
+.spec b{font-family:var(--sans);font-size:18px;font-stretch:105%;font-weight:800;letter-spacing:-.03em}
+.hero-foot{grid-column:1 / -1;border-top:1px solid var(--line);margin-top:32px;padding:10px 0;display:flex;justify-content:space-between;gap:18px;font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#4b4a45;flex-wrap:wrap}
+
+/* data board */
+.board{background:var(--ink);color:var(--paper);border-bottom:1px solid var(--line)}
+.board-head{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid #ffffff2e;font-family:var(--mono);font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:#a3a299}
+.board-head b{color:var(--yellow);font-weight:500}
+.board-grid{display:grid;grid-template-columns:repeat(3,1fr)}
+.readout{padding:26px 24px 22px;border-left:1px solid #ffffff2e;min-width:0;position:relative}
+.readout:first-child{border-left:0;padding-left:0}
+.r-top{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:#d8d6cb}
+.r-top img{width:20px;height:20px;background:#fff;padding:2px;border-radius:50%}
+.r-top .state{margin-left:auto;color:var(--yellow)}
+.readout.hot .r-top .state{color:#ff7a55}
+.readout.pace .r-top .state{color:#8ab6ff}
+.r-num{display:flex;align-items:flex-start;gap:4px;margin:16px 0 12px;line-height:.8}
+.r-num b{font-weight:820;font-stretch:108%;font-size:clamp(64px,7.8vw,112px);letter-spacing:-.06em}
+.r-num span{font-weight:650;font-size:22px;color:var(--yellow);margin-top:6px}
+.readout.hot .r-num span{color:#ff7a55}
+.readout.pace .r-num span{color:#8ab6ff}
+.r-meter{height:10px;background:#ffffff1c;position:relative;display:block}
+.r-meter i{display:block;height:100%;background:var(--yellow)}
+.readout.hot .r-meter i{background:#ff7a55}
+.readout.pace .r-meter i{background:#8ab6ff}
+.r-meter u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--paper);transform:translateX(-1px)}
+.r-meta{display:flex;justify-content:space-between;gap:12px;margin-top:11px;font-family:var(--mono);font-size:9.5px;letter-spacing:.04em;text-transform:uppercase;color:#a3a299}
+.readout.hot .r-meter .hatch{position:absolute;left:28%;top:0;width:21%;height:100%;background:repeating-linear-gradient(120deg,transparent 0 3px,#ff7a55 3px 5px)}
+
+/* sections */
+.sec{padding:clamp(56px,6vw,88px) 0;border-bottom:1px solid var(--line)}
+.sec-top{display:flex;justify-content:space-between;align-items:baseline;gap:18px;padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:34px;font-family:var(--mono);font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#4b4a45}
+.sec-top b{font-weight:500;color:var(--ink)}
+.sec-grid{display:grid;grid-template-columns:repeat(12,1fr);gap:24px;align-items:start}
+.sec-title{grid-column:1 / span 6}
+.sec-side{grid-column:7 / span 6}
+.sec h2{font-weight:840;font-stretch:108%;font-size:clamp(38px,5vw,72px);line-height:.88;letter-spacing:-.045em;text-transform:uppercase}
+.sec-side p{font-size:16px;line-height:1.5;color:#353531;max-width:52ch;font-weight:500;letter-spacing:-.012em}
+
+/* pacing lab */
+.lab{grid-column:1 / -1;display:grid;grid-template-columns:5fr 7fr;border:1px solid var(--line);margin-top:8px}
+.lab-controls{padding:26px;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.lab-controls h3{font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:500;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:7px}
+.state-tag{background:var(--yellow);padding:3px 7px;font-weight:600}
+.lab-controls label{display:flex;justify-content:space-between;align-items:baseline;margin-top:20px;font-family:var(--mono);font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:#4b4a45}
+.lab-controls output{font-family:var(--sans);font-weight:800;font-stretch:104%;font-size:30px;letter-spacing:-.045em;color:var(--ink)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:2px;background:var(--ink);margin:17px 0 2px;padding:0;min-height:0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:22px;background:var(--yellow);border:1.5px solid var(--ink);border-radius:0;box-shadow:3px 3px 0 var(--ink);cursor:grab}
+.lab-bar{margin-top:28px;height:22px;border:1px solid var(--ink);background:repeating-linear-gradient(90deg,transparent 0 23px,var(--hair) 23px 24px);position:relative;display:block}
+.lab-bar .fill{position:absolute;left:0;top:0;height:100%;background:var(--ink)}
+.lab-bar .fill.hot{background:var(--red)}
+.lab-bar .fill.pace{background:var(--blue)}
+.lab-bar .fill.good{background:var(--teal)}
+.lab-bar .hatch{position:absolute;top:0;height:100%;background:repeating-linear-gradient(120deg,transparent 0 3px,var(--red) 3px 5px)}
+.lab-bar u{position:absolute;top:-7px;bottom:-7px;width:3px;background:var(--ink);transform:translateX(-1px)}
+.lab-explain{font-family:var(--mono);font-size:10.5px;line-height:1.65;color:#4b4a45;margin-top:18px}
+.lab-chart{padding:26px;display:flex;flex-direction:column;background:#e9e8e2}
+.chart-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:18px}
+.chart-head h3{font-weight:840;font-stretch:106%;font-size:clamp(26px,3vw,42px);line-height:.95;letter-spacing:-.04em;text-transform:uppercase}
+.chart-head .mono{text-align:right;color:#5c5b55;flex:none}
+.chart{width:100%;height:auto;display:block;font-family:var(--mono);font-size:10px;fill:#55544f}
+.chart .gridline{stroke:var(--hair);stroke-width:1}
+.chart .even{stroke:var(--ink);stroke-width:1.5;stroke-dasharray:4 4}
+.chart .usage{stroke:var(--teal);stroke-width:3;fill:none}
+.chart .forecast{stroke:var(--red);stroke-width:3;stroke-dasharray:7 5;fill:none}
+.chart .nowline{stroke:var(--ink);stroke-width:1;stroke-dasharray:2 3}
+.chart .wash{fill:#0a7a6a16}
+.chart .fan{fill:#ff4a1c22}
+.legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-family:var(--mono);font-size:9.5px;letter-spacing:.04em;text-transform:uppercase;color:#55544f}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend i{display:inline-block;width:18px;height:0;border-top:2px solid var(--teal)}
+.legend i.dash{border-top:2px dashed var(--ink)}
+.legend i.fan{height:10px;border:0;background:#ff4a1c44;width:16px}
+
+/* widgets catalogue */
+.widgets-grid{grid-column:1 / -1;display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line);background:
+  linear-gradient(90deg,var(--hair) 1px,transparent 1px);background-size:calc(100% / 3) 100%}
+.w-mod{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:20px;min-width:0;display:flex;flex-direction:column;gap:16px;background:var(--paper);--tone:var(--ink)}
+.w-mod.hot{--tone:var(--red)}
+.w-mod.pace{--tone:var(--blue)}
+.w-mod.yl{background:var(--yellow)}
+.w-label{display:flex;justify-content:space-between;gap:10px;font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:#4b4a45}
+.w-frame{border:1px solid var(--ink);background:#fbfaf6;padding:14px;min-height:138px;display:flex;flex-direction:column;gap:10px}
+.w-mod.yl .w-frame{background:var(--paper)}
+.wf-head{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;letter-spacing:-.015em}
+.wf-head img{width:18px;height:18px}
+.wf-head small{font-family:var(--mono);font-size:9px;font-weight:400;letter-spacing:.02em;color:#66655f;margin-left:auto;text-transform:uppercase}
+.wf-num{font-weight:820;font-stretch:112%;font-size:46px;line-height:.82;letter-spacing:-.055em;margin-top:auto}
+.wf-num span{font-size:16px;font-weight:600;margin-left:3px;color:var(--tone)}
+.wf-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-family:var(--mono);font-size:9.5px;letter-spacing:.02em;color:#55544f}
+.wf-row b{font-family:var(--sans);font-weight:800;font-size:22px;letter-spacing:-.04em;color:var(--ink)}
+.wf-meter{height:6px;background:#1010101c;position:relative;display:block}
+.wf-meter i{display:block;height:100%;background:var(--tone)}
+.wf-meter u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink);transform:translateX(-1px)}
+.wf-two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.wf-circle{width:66px;height:66px;border-radius:50%;border:4px solid var(--tone);border-right-color:#10101024;display:grid;place-content:center;text-align:center;font-weight:800;font-stretch:106%;font-size:19px;letter-spacing:-.04em;margin:auto}
+.wf-circle small{display:block;font-family:var(--mono);font-size:7.5px;font-weight:400;letter-spacing:.04em;text-transform:uppercase;color:#66655f}
+.wf-matrix{display:grid;grid-template-columns:1fr 1fr;gap:9px 16px;margin-top:auto}
+.wf-matrix span{display:flex;justify-content:space-between;align-items:baseline;font-family:var(--mono);font-size:9px;letter-spacing:.03em;color:#55544f}
+.wf-matrix b{font-family:var(--sans);font-size:16px;font-weight:800;letter-spacing:-.03em;color:var(--ink)}
+.wf-matrix .wf-meter{margin-top:5px}
+.wf-note{border-top:1px solid var(--ink);padding-top:9px;font-family:var(--mono);font-size:9px;letter-spacing:.05em;text-transform:uppercase;color:#4b4a45}
+
+/* features index */
+.feat-list{grid-column:1 / -1;border-top:1px solid var(--line)}
+.feat-row{display:grid;grid-template-columns:56px 1.05fr 1.35fr 150px;gap:18px;align-items:baseline;padding:20px 0;border-bottom:1px solid var(--hair);transition:background .15s,padding .15s}
+.feat-row:hover{background:var(--yellow);padding-inline:12px}
+.feat-row .n{font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;color:#4b4a45}
+.feat-row h3{font-weight:780;font-stretch:106%;font-size:clamp(20px,2.1vw,29px);line-height:1;letter-spacing:-.035em}
+.feat-row p{font-size:14px;line-height:1.5;color:#3c3c38;max-width:56ch}
+.feat-row .tag{font-family:var(--mono);font-size:9.5px;letter-spacing:.05em;text-transform:uppercase;text-align:right;color:#4b4a45}
+
+/* security */
+.security{background:var(--ink);color:var(--paper);border-bottom:1px solid var(--line);padding:clamp(56px,6vw,88px) 0}
+.sec-top.dark{border-color:#ffffff2e;color:#a3a299}
+.sec-top.dark b{color:var(--yellow)}
+.security h2{font-weight:850;font-stretch:112%;font-size:clamp(48px,8vw,118px);line-height:.82;letter-spacing:-.05em;text-transform:uppercase;margin-bottom:38px}
+.security h2 span{color:var(--yellow)}
+.sec-cols{grid-column:1 / -1;display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #ffffff2e}
+.sec-col{padding:22px 24px 0;border-left:1px solid #ffffff2e}
+.sec-col:first-child{border-left:0;padding-left:0}
+.sec-col .n{font-family:var(--mono);font-size:10px;color:var(--yellow);letter-spacing:.06em;display:block;margin-bottom:24px}
+.sec-col h3{font-weight:720;font-stretch:104%;font-size:20px;letter-spacing:-.02em;margin-bottom:8px}
+.sec-col p{font-size:13.5px;line-height:1.55;color:#b5b3aa}
+
+/* install */
+.install-grid{grid-column:1 / -1;display:grid;grid-template-columns:6fr 6fr;border:1px solid var(--line);border-bottom:0}
+.inst{padding:26px;border-left:1px solid var(--line);min-width:0}
+.inst:first-child{border-left:0;background:var(--ink);color:var(--paper)}
+.inst .mono{color:#a3a299}
+.inst:first-child .mono{color:#a3a299}
+.inst h3{font-weight:800;font-stretch:108%;font-size:30px;letter-spacing:-.04em;text-transform:uppercase;margin:10px 0 16px}
+.inst p{font-size:14px;line-height:1.55;color:#b5b3aa}
+.inst:last-child p,.inst:last-child li{color:#3c3c38}
+.pre{margin:22px 0;border:1px solid #ffffff33;background:#080808;padding:16px 18px;font-family:var(--mono);font-size:11.5px;line-height:1.75;color:#f0eee6;overflow-x:auto;white-space:pre-wrap}
+.pre .c{color:#77766f}.pre .g{color:var(--yellow)}
+.inst a.btn{display:inline-flex;align-items:center;justify-content:space-between;gap:20px;background:var(--yellow);color:var(--ink);padding:13px 16px;font-weight:700;font-size:13.5px;margin-top:6px}
+.inst a.btn:hover{background:var(--paper)}
+.inst ol{padding-left:0;list-style:none;counter-reset:s;margin:6px 0 18px}
+.inst li{counter-increment:s;display:grid;grid-template-columns:24px 1fr;gap:8px;font-size:14px;line-height:1.5;padding:10px 0;border-top:1px solid var(--hair)}
+.inst li::before{content:"0" counter(s);font-family:var(--mono);font-size:9.5px;letter-spacing:.04em;color:#6b6a64;padding-top:3px}
+.inst code{font-family:var(--mono);font-size:.88em;background:#10101012;padding:2px 5px}
+
+/* CTA */
+.closer{padding:clamp(52px,6vw,84px) 0 0;border-bottom:1px solid var(--line)}
+.closer h2{font-weight:860;font-stretch:114%;font-size:clamp(54px,10.4vw,154px);line-height:.8;letter-spacing:-.055em;text-transform:uppercase;margin-left:-.02em}
+.closer h2 span{background:var(--yellow);padding:0 .05em;box-shadow:5px 0 0 var(--yellow),-5px 0 0 var(--yellow)}
+.closer-row{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;padding:26px 0}
+.closer-row p{font-family:var(--mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:#4b4a45}
+.closer-actions{display:flex;gap:14px;flex-wrap:wrap}
+.closer-actions a{background:var(--ink);color:var(--paper);padding:13px 18px;font-weight:650;font-size:13.5px;display:inline-flex;gap:14px;align-items:center}
+.closer-actions a:first-child{background:var(--yellow);color:var(--ink)}
+.closer-actions a:hover{outline:2px solid var(--ink);outline-offset:2px}
+
+/* footer */
+footer{background:var(--ink);color:#a3a299;padding:22px 0 28px;font-family:var(--mono);font-size:9.5px;letter-spacing:.05em;text-transform:uppercase}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+footer a{color:var(--paper)}
+footer a:hover{color:var(--yellow)}
+
+@media(max-width:1040px){
+  .hero-main{grid-column:1 / -1;padding-right:0}
+  .hero-side{grid-column:1 / -1;border-left:0;border-top:1px solid var(--line);padding:22px 0 0;margin-top:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px}
+  .hero-side .spec{margin-top:0}
+  .board-grid{grid-template-columns:1fr 1fr}
+  .readout:nth-child(3){grid-column:1 / -1;border-left:0;border-top:1px solid #ffffff2e;padding-left:0}
+  .sec-title,.sec-side{grid-column:1 / -1}
+  .sec-side p{max-width:700px}
+  .lab{grid-template-columns:1fr}
+  .lab-controls{border-right:0;border-bottom:1px solid var(--line)}
+  .widgets-grid{grid-template-columns:1fr 1fr}
+  .feat-row{grid-template-columns:44px 1fr 1.4fr}
+  .feat-row .tag{display:none}
+  .sec-cols{grid-template-columns:1fr}
+  .sec-col{border-left:0;padding:20px 0;border-top:1px solid #ffffff2e}
+  .sec-col:first-child{border-top:0;padding-top:0}
+  .install-grid{grid-template-columns:1fr}
+  .inst{border-left:0;border-top:1px solid var(--line)}
+  .inst:first-child{border-top:0}
+}
+@media(max-width:680px){
+  .wrap{width:92%}
+  .top nav{display:none}
+  .top .cta{margin-left:auto;margin-right:-4vw;height:46px}
+  .hero-grid{padding-top:28px}
+  h1{font-size:clamp(50px,15vw,78px);font-stretch:106%}
+  .hero-side{grid-template-columns:1fr}
+  .board-grid{grid-template-columns:1fr}
+  .readout{border-left:0;border-top:1px solid #ffffff2e;padding:22px 0}
+  .readout:first-child{border-top:0;padding-top:24px}
+  .r-num b{font-size:72px}
+  .sec{padding:48px 0}
+  .sec h2{font-size:clamp(34px,10.4vw,52px)}
+  .lab-controls,.lab-chart{padding:18px 16px}
+  .widgets-grid{grid-template-columns:1fr}
+  .feat-row{grid-template-columns:32px 1fr;gap:8px 12px;padding:16px 0}
+  .feat-row p{grid-column:2}
+  .security h2{font-size:clamp(42px,13vw,66px)}
+  .closer h2{font-size:clamp(42px,12vw,84px);font-stretch:100%}
+  .inst{padding:20px 16px}
+  .pre{font-size:10.5px;padding:13px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="#top"><img src="../../site/assets/app-icon-64.png" alt="">AgentPace</a>
+    <nav aria-label="Primary"><a href="#pacing">01 Pacing</a><a href="#widgets">02 Widgets</a><a href="#features">03 Studio</a><a href="#security">04 Security</a><a href="#install">05 Install</a></nav>
+    <a class="cta" href="#install">Install free ↓</a>
+  </div>
+</header>
+<div class="issue">
+  <div class="wrap"><span>Issue 01 — AI quota telemetry for macOS + iPhone</span><span>macOS 14+ / iOS 17+ / MIT licensed / No cookies / No telemetry</span></div>
+</div>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-main">
+        <div class="hero-kicker"><i></i>AgentPace — native quota widgets for eight AI coding tools</div>
+        <h1>Never<br>run out<br><span>mid-task.</span></h1>
+      </div>
+      <aside class="hero-side">
+        <div>
+          <p>What’s left, when it resets, and whether your pace will last. In the Mac menu bar, Notification Center and on your iPhone Lock Screen.</p>
+          <div class="hero-actions" style="margin-top:18px">
+            <a href="#install"><span>Install free</span><span>↓</span></a>
+            <a href="https://github.com/ChristianEllehammer/agent-pace"><span>View source on GitHub</span><span>↗</span></a>
+          </div>
+          <div class="spec">
+            <div><span>Providers</span><b>08</b></div>
+            <div><span>Widget layouts</span><b>06</b></div>
+            <div><span>Browser cookies read</span><b>00</b></div>
+            <div><span>Price</span><b>$0</b></div>
+          </div>
+        </div>
+        <div class="mono" style="color:#4b4a45">Codex · Claude · Antigravity · Copilot<br>Gemini · Cursor · Windsurf · OpenRouter</div>
+      </aside>
+      <div class="hero-foot">
+        <span>Fig. A — Quota telemetry, sample data, Wednesday 14:32</span>
+        <span>No CodexBar required / Standalone</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="board" aria-label="Sample quota readout">
+    <div class="wrap">
+      <div class="board-head"><span>Live readout / <b>Session · 5h</b></span><span>Scale 0 — 100% · tick = even pace</span></div>
+      <div class="board-grid">
+        <article class="readout">
+          <div class="r-top"><img src="../../site/assets/icon-codex.png" alt="">Codex / Personal <span class="state">Under pace +14</span></div>
+          <div class="r-num"><b>76</b><span>%</span></div>
+          <span class="r-meter"><i style="width:76%"></i><u style="left:62%"></u></span>
+          <div class="r-meta"><span>Resets in 3h 06m / 17:38</span><span>Lasts until reset</span></div>
+        </article>
+        <article class="readout hot">
+          <div class="r-top"><img src="../../site/assets/icon-claude.png" alt="">Claude / Personal <span class="state">Over pace −21</span></div>
+          <div class="r-num"><b>28</b><span>%</span></div>
+          <span class="r-meter"><i style="width:28%"></i><span class="hatch"></span><u style="left:49%"></u></span>
+          <div class="r-meta"><span>Resets in 2h 24m / 16:56</span><span>Runs out in 1h 01m</span></div>
+        </article>
+        <article class="readout pace">
+          <div class="r-top"><img src="../../site/assets/icon-antigravity.png" alt="">Antigravity / Work <span class="state">On pace +17</span></div>
+          <div class="r-num"><b>64</b><span>%</span></div>
+          <span class="r-meter"><i style="width:64%"></i><u style="left:47%"></u></span>
+          <div class="r-meta"><span>Resets in 3h 09m / 17:41</span><span>Lasts until reset</span></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec wrap" id="pacing" aria-labelledby="pacing-title">
+    <div class="sec-top"><b>01 / Pacing Lab</b><span>Interactive instrument — move either slider</span></div>
+    <div class="sec-grid">
+      <div class="sec-title"><h2 id="pacing-title">The tick<br>is the truth.</h2></div>
+      <div class="sec-side"><p>The bar shows what’s left. The tick shows how much time is left. Five points’ tolerance tells you under, on or over pace. A hatched gap means you’ll run out before reset.</p></div>
+      <div class="lab">
+        <div class="lab-controls">
+          <h3>Weekly quota <span class="state-tag" id="lab-state">Over pace</span></h3>
+          <label for="sl-left">Quota remaining <output id="lbl-left" for="sl-left">32%</output></label>
+          <input type="range" id="sl-left" min="0" max="100" value="32">
+          <label for="sl-time">Time until reset <output id="lbl-time" for="sl-time">53%</output></label>
+          <input type="range" id="sl-time" min="0" max="100" value="53">
+          <span class="lab-bar" id="lab-bar" aria-hidden="true"></span>
+          <p class="lab-explain" id="lab-explain" role="status">The hatched gap shows a deficit of 21 points. Runs out in 1d 13h.</p>
+        </div>
+        <div class="lab-chart">
+          <div class="chart-head">
+            <h3 id="forecast">Runs out<br>in 1d 13h</h3>
+            <span class="mono">Fig. B<br>7-day projection<br>Forecast ±20%</span>
+          </div>
+          <svg class="chart" id="chart" viewBox="0 0 600 250" role="img" aria-label="Weekly quota projection"></svg>
+          <div class="legend"><span><i></i>Sample usage</span><span><i class="dash"></i>Even pace</span><span><i class="fan"></i>Forecast ±20% usage</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec wrap" id="widgets" aria-labelledby="widgets-title">
+    <div class="sec-top"><b>02 / Widgets Studio</b><span>Six native layouts / Mac + iPhone</span></div>
+    <div class="sec-grid">
+      <div class="sec-title"><h2 id="widgets-title">Six layouts.<br>One system.</h2></div>
+      <div class="sec-side"><p>Every surface is a real WidgetKit layout — from pace-tick bars to twin rings and a compact three-provider stack. Eighteen settings, one glance.</p></div>
+      <div class="widgets-grid">
+        <article class="w-mod">
+          <div class="w-label"><span>Fig. 01</span><span>Pace-Tick Bars</span></div>
+          <div class="w-frame">
+            <div class="wf-head"><img src="../../site/assets/icon-codex.png" alt="">Codex · Personal<small>Remaining</small></div>
+            <div><div class="wf-row"><span>Session · 5h</span><b>76%</b></div><span class="wf-meter"><i style="width:76%"></i><u style="left:62%"></u></span></div>
+            <div><div class="wf-row"><span>Weekly · 7d</span><b>62%</b></div><span class="wf-meter"><i style="width:62%"></i><u style="left:56%"></u></span></div>
+          </div>
+          <div class="wf-note">Resets 3h 06m · 17:38 / 3d 11h · Sun 01:32</div>
+        </article>
+        <article class="w-mod">
+          <div class="w-label"><span>Fig. 02</span><span>Dual Split Tiles</span></div>
+          <div class="w-frame">
+            <div class="wf-head"><img src="../../site/assets/icon-codex.png" alt="">Codex · Personal<small>Clean</small></div>
+            <div class="wf-two" style="margin-top:auto">
+              <div><div class="wf-row"><span>5h</span></div><div class="wf-num">76<span>%</span></div></div>
+              <div><div class="wf-row"><span>7d</span></div><div class="wf-num">62<span>%</span></div></div>
+            </div>
+            <div class="wf-note">Monochrome split / Raycast palette</div>
+          </div>
+        </article>
+        <article class="w-mod yl">
+          <div class="w-label"><span>Fig. 03</span><span>Native Twin Rings</span></div>
+          <div class="w-frame">
+            <div class="wf-head"><img src="../../site/assets/icon-claude.png" alt="">Claude · Personal<small>Rings</small></div>
+            <div class="wf-two" style="margin:auto 0 4px">
+              <div class="wf-circle">28%<small>Session</small></div>
+              <div class="wf-circle">32%<small>Weekly</small></div>
+            </div>
+            <div class="wf-note">Resets 2h 24m / 2h 24m · 16:56</div>
+          </div>
+        </article>
+        <article class="w-mod pace">
+          <div class="w-label"><span>Fig. 04</span><span>Countdown Timeline</span></div>
+          <div class="w-frame">
+            <div class="wf-head"><img src="../../site/assets/icon-antigravity.png" alt="">Antigravity · Work<small>Timeline</small></div>
+            <div><div class="wf-row"><span>Session</span><b>64%</b></div><span class="wf-meter"><i style="width:64%"></i><u style="left:47%"></u></span></div>
+            <div><div class="wf-row"><span>Weekly</span><b>72%</b></div><span class="wf-meter"><i style="width:72%"></i><u style="left:53%"></u></span></div>
+          </div>
+          <div class="wf-note">Three provider slots / two windows</div>
+        </article>
+        <article class="w-mod hot">
+          <div class="w-label"><span>Fig. 05</span><span>3-in-1 Compact Stack</span></div>
+          <div class="w-frame">
+            <div class="wf-head"><img src="../../site/assets/icon-codex.png" alt="">Codex · Personal<small>Stack</small></div>
+            <div class="wf-matrix">
+              <div><span>Codex <b>76%</b></span><span class="wf-meter"><i style="width:76%"></i></span></div>
+              <div><span>Claude <b>28%</b></span><span class="wf-meter"><i style="width:28%"></i></span></div>
+              <div><span>Antigrav. <b>64%</b></span><span class="wf-meter"><i style="width:64%"></i></span></div>
+              <div><span>Weekly <b>62%</b></span><span class="wf-meter"><i style="width:62%"></i></span></div>
+            </div>
+          </div>
+          <div class="wf-note">Dense glance / All providers</div>
+        </article>
+        <article class="w-mod">
+          <div class="w-label"><span>Fig. 06</span><span>All-in-One + Lock Screen</span></div>
+          <div class="w-frame">
+            <div class="wf-head"><img src="../../site/assets/icon-codex.png" alt="">Codex · Personal<small>iPhone 14:32</small></div>
+            <div class="wf-row"><span>5h</span><b>76%</b><span>7d</span><b>62%</b></div>
+            <span class="wf-meter"><i style="width:76%"></i><u style="left:62%"></u></span>
+            <div class="wf-note" style="border-top:0;padding-top:0;margin-top:auto">Lock Screen accessory / 2 widgets</div>
+          </div>
+          <div class="wf-note">Full showcase in native app</div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec wrap" id="features" aria-labelledby="features-title">
+    <div class="sec-top"><b>03 / AgentPace Studio</b><span>Feature index — six entries</span></div>
+    <div class="sec-grid">
+      <div class="sec-title"><h2 id="features-title">Keep work<br>and personal<br>apart.</h2></div>
+      <div class="sec-side"><p>A native Mac app that stays out of your way until you need it. Pin your readout, set thresholds, test a pace — without changing your live readings.</p></div>
+      <div class="feat-list">
+        <div class="feat-row"><span class="n">01</span><h3>Every account in one view</h3><p>Track up to eight accounts per provider. Give each its own local quota file or separate config folders for Codex, Claude and Copilot.</p><span class="tag">Up to 8 / provider</span></div>
+        <div class="feat-row"><span class="n">02</span><h3>A menu bar that tells the truth</h3><p>Pin a stacked readout, a single line or just an icon. Open the popover to see which account runs out first.</p><span class="tag">Stacked / single / icon</span></div>
+        <div class="feat-row"><span class="n">03</span><h3>Timely alerts</h3><p>Set warning and critical thresholds for each window. Get a Mac notification when you cross a threshold, run out or reset.</p><span class="tag">Warn / critical / reset</span></div>
+        <div class="feat-row"><span class="n">04</span><h3>Workday pacing</h3><p>Spread your weekly budget across seven days or Monday to Friday. Test a new pace in Pacing Lab without changing your readings.</p><span class="tag">7-day or Mon–Fri</span></div>
+        <div class="feat-row"><span class="n">05</span><h3>Widgets Studio</h3><p>Check each provider’s source and response time. Choose a preset or adjust 18 settings, from labels to warning markers.</p><span class="tag">6 layouts / 18 settings</span></div>
+        <div class="feat-row"><span class="n">06</span><h3>Standalone iPhone app</h3><p>Sign in directly on iPhone to fetch quotas without a Mac or sync server. Credentials stay in a protected App Group file; snapshots contain only quota data.</p><span class="tag">No Mac or sync server</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="security" id="security" aria-labelledby="security-title">
+    <div class="wrap">
+      <div class="sec-top dark"><b>04 / Security</b><span>Threat model published / MIT license</span></div>
+      <h2 id="security-title">Private<br>by <span>default.</span></h2>
+      <div class="sec-grid">
+        <div class="sec-cols">
+          <article class="sec-col"><span class="n">01 — No browser access</span><h3>Your logins stay local</h3><p>AgentPace never reads browser cookies or asks for Full Disk Access. Keychain access can be turned off in Studio. iPhone sign-in tokens are stored in a backup-excluded, owner-only Data Protection file.</p></article>
+          <article class="sec-col"><span class="n">02 — Quota data only</span><h3>Sandboxed widgets</h3><p>The Mac app uses Apple’s Hardened Runtime; the sandboxed widget reads a validated local snapshot without network access or tokens. The iPhone widget fetches over TLS 1.3 with redirects and proxies disabled.</p></article>
+          <article class="sec-col"><span class="n">03 — Open source</span><h3>Nothing to hide</h3><p>Inspect every line of the MIT-licensed app. Zero third-party dependencies, no telemetry. This site uses no cookies or analytics and blocks all data connections in its CSP.</p></article>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec wrap" id="install" aria-labelledby="install-title">
+    <div class="sec-top"><b>05 / Install</b><span>Free / open source / macOS 14+ and iOS 17+</span></div>
+    <div class="sec-grid">
+      <div class="sec-title"><h2 id="install-title">Get it in<br>a minute.</h2></div>
+      <div class="sec-side"><p>Check <a href="https://github.com/ChristianEllehammer/agent-pace/releases" style="text-decoration:underline;text-underline-offset:3px;font-weight:600">GitHub Releases</a> for downloads, or build from source on a Mac with Xcode. No accounts, no subscriptions.</p></div>
+      <div class="install-grid">
+        <div class="inst">
+          <span class="mono">01 — Mac / macOS 14+</span>
+          <h3>Terminal</h3>
+          <p>Installs to Applications, registers all six widgets and sets up automatic refreshes every three minutes.</p>
+          <div class="pre"><span class="c">$</span> git clone https://github.com/ChristianEllehammer/agent-pace.git
+<span class="c">$</span> cd agent-pace
+<span class="c">$</span> ./build-and-install.sh
+<span class="g">✓ Installed to /Applications/AgentPace.app
+✓ 6 widgets registered · refresh every 3 min</span></div>
+          <a class="btn" href="https://github.com/ChristianEllehammer/agent-pace"><span>Get it on GitHub</span><span>↗</span></a>
+        </div>
+        <div class="inst">
+          <span class="mono">02 — iPhone / iOS 17+</span>
+          <h3>Xcode</h3>
+          <ol>
+            <li>Clone the repository and open <code>AgentPace.xcodeproj</code> in Xcode.</li>
+            <li>Select the AgentPaceiOS scheme and your iPhone. For self-signed widgets, configure a shared App Group first.</li>
+            <li>Run the app, open Providers and sign in to each provider you want to track.</li>
+          </ol>
+          <span class="mono" style="color:#4b4a45">Also in Notification Center: Edit Widgets → search AgentPace.</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="closer wrap" aria-labelledby="cta-title">
+    <h2 id="cta-title">Install<br><span>AgentPace.</span></h2>
+    <div class="closer-row">
+      <p>Free forever / MIT licensed / macOS 14+ / iOS 17+</p>
+      <div class="closer-actions"><a href="https://github.com/ChristianEllehammer/agent-pace"><span>View on GitHub</span><span>↗</span></a><a href="https://github.com/ChristianEllehammer/agent-pace/blob/main/SECURITY.md"><span>Security model</span><span>↗</span></a></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Built by Christian Ellehammer · Inspired by CodexBar by Peter Steinberger</span>
+    <span><a href="https://github.com/ChristianEllehammer/agent-pace">GitHub</a> / <a href="https://github.com/ChristianEllehammer/agent-pace/blob/main/LICENSE">MIT License</a> / Sample data, Wednesday 14:32</span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var l=document.getElementById('sl-left'), t=document.getElementById('sl-time');
+  if(!l)return;
+  function fmt(x){var h=Math.floor(x/60);return h>=24?Math.floor(h/24)+'d '+(h%24)+'h':h?h+'h '+String(Math.floor(x%60)).padStart(2,'0')+'m':Math.floor(x)+'m';}
+  function render(){
+    var q=+l.value, tm=+t.value, d=q-tm;
+    document.getElementById('lbl-left').textContent=q+'%';
+    document.getElementById('lbl-time').textContent=tm+'%';
+    var status=d>5?'good':d<-5?'hot':'pace';
+    var label={good:'Under pace',pace:'On pace',hot:'Over pace'}[status];
+    document.getElementById('lab-state').textContent=label;
+    document.getElementById('lab-state').style.background=status==='hot'?'#ff4a1c':status==='good'?'#0a7a6a':'#2f67d8';
+    document.getElementById('lab-state').style.color=status==='pace'||status==='good'?'#fff':'#101010';
+    var tone=status==='hot'?'#ff4a1c':status==='good'?'#0a7a6a':'#2f67d8';
+    var gap=status==='hot'?'<span class="hatch" style="left:'+q+'%;width:'+(tm-q)+'%"></span>':'';
+    document.getElementById('lab-bar').innerHTML='<span class="fill '+status+'" style="width:'+q+'%"></span>'+gap+'<u style="left:'+tm+'%"></u>';
+    var elapsed=100-tm, rate=elapsed?(100-q)/elapsed:0, end=q-rate*tm;
+    var f=tm===0?'Reset due now':q===0?'Quota depleted':elapsed===0?'Waiting for usage history':end<0?'Runs out in '+fmt(10080*q/rate/100):Math.round(end)+'% left at reset';
+    var shortF=tm===0?'Reset due now':q===0?'Depleted':elapsed===0?'Waiting':end<0?'Runs out in '+fmt(10080*q/rate/100):Math.round(end)+'% at reset';
+    document.getElementById('forecast').innerHTML=shortF.replace(' in ','<br>in ');
+    var ex=(status==='pace'?'You’re within five points of even pace.':status==='good'?'You have '+d+' points of quota in reserve.':'The hatched gap shows a deficit of '+(-d)+' points.')+' '+f+'.';
+    document.getElementById('lab-explain').textContent=ex;
+    // chart geometry: x 42..578 over 100% time, y 210..20 for 0..100%
+    var X=function(v){return 42+v*5.36}, Y=function(v){return 210-Math.max(0,Math.min(100,v))*1.85};
+    var nowX=X(elapsed), nowY=Y(q);
+    var hist=[0,.07,.19,.25,.29,.45,.54,.56,.67,.75,.91,1].map(function(v,i){return [X(elapsed*i/11),Y(100-(100-q)*v)];});
+    var histPts=hist.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1)}).join(' ');
+    var proj=function(factor){var t2=rate?Math.min(100,elapsed+q/(rate*factor)):100;var q2=q-rate*factor*tm;return [X(t2),Y(q2)];};
+    var p1=proj(1),p08=proj(.8),p12=proj(1.2);
+    var grid=[0,25,50,75,100].map(function(v){return '<line class="gridline" x1="42" y1="'+Y(v)+'" x2="578" y2="'+Y(v)+'"/><text x="34" y="'+(Y(v)+3)+'" text-anchor="end">'+v+'%</text>';}).join('');
+    var svg=grid+'<line class="even" x1="42" y1="20" x2="578" y2="210"/>';
+    if(elapsed>0){svg+='<polygon class="wash" points="42,210 '+histPts+' '+nowX.toFixed(1)+',210"/><polyline class="usage" points="'+histPts+'"/>';}
+    svg+='<line class="nowline" x1="'+nowX+'" y1="20" x2="'+nowX+'" y2="210"/>';
+    if(elapsed>0&&tm>0){svg+='<polygon class="fan" points="'+nowX+','+nowY+' '+p12[0].toFixed(1)+','+p12[1].toFixed(1)+' '+p08[0].toFixed(1)+','+p08[1].toFixed(1)+'"/><line class="forecast" x1="'+nowX+'" y1="'+nowY+'" x2="'+p1[0].toFixed(1)+'" y2="'+p1[1].toFixed(1)+'"/>';}
+    svg+='<circle cx="'+nowX+'" cy="'+nowY+'" r="6" fill="#ffe600" stroke="#101010" stroke-width="2"/>';
+    svg+='<text x="42" y="236">START</text><text x="'+nowX+'" y="236" text-anchor="middle" fill="#101010">NOW</text><text x="578" y="236" text-anchor="end">RESET</text>';
+    document.getElementById('chart').innerHTML=svg;
+  }
+  l.addEventListener('input',render); t.addEventListener('input',render); render();
+})();
+</script>
+</body>
+</html>
