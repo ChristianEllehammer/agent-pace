@@ -6,6 +6,7 @@ public enum SnapshotPaths {
     public static let iosAppGroupIdentifier = "group.com.christianellehammer.agentpace"
     public static let launchAgentLabel = "com.christian.agentpace.sync"
     public static let maxSnapshotBytes = 262_144
+    public static let maxSnapshotAccounts = 64
     private static let snapshotFilename = "agentpace-snapshot.json"
 
     #if os(iOS)
@@ -459,6 +460,8 @@ public struct NormalizedSnapshotDTO: Codable, Sendable {
 
     public struct ProviderDTO: Codable, Sendable {
         public let provider: String
+        public let accountId: String?
+        public let accountLabel: String?
         public let session: WindowDTO
         public let weekly: WindowDTO
         public let updatedAtEpoch: Double?
@@ -519,14 +522,16 @@ public enum SnapshotStore {
             schemaVersion: 1,
             generatedAtEpoch: generatedAtEpoch,
             settings: snapshot.settings,
-            providers: TrackedProvider.allCases.compactMap { prov in
-                guard let q = snapshot.providers[prov] else { return nil }
+            providers: snapshot.allAccounts.compactMap { q in
                 guard q.hasValidTiming(at: now) else {
-                    logger.warning("Skipping invalid quota timing for \(prov.rawValue, privacy: .public).")
+                    logger.warning("Skipping invalid quota timing for \(q.provider.rawValue, privacy: .public).")
                     return nil
                 }
+                let prov = q.provider
                 return NormalizedSnapshotDTO.ProviderDTO(
                     provider: prov.rawValue,
+                    accountId: q.accountID,
+                    accountLabel: q.accountBadgeLabel,
                     session: .init(
                         leftPercent: q.session.leftPercent,
                         resetsAtEpoch: q.session.resetsAt?.timeIntervalSince1970,
@@ -556,7 +561,7 @@ public enum SnapshotStore {
               let dto = try? JSONDecoder().decode(NormalizedSnapshotDTO.self, from: data),
               dto.schemaVersion == 1,
               dto.generatedAtEpoch.isFinite,
-              dto.providers.count <= TrackedProvider.allCases.count else {
+              dto.providers.count <= SnapshotPaths.maxSnapshotAccounts else {
             return nil
         }
         guard QuotaWindowMetrics.isValidEpoch(dto.generatedAtEpoch, at: now) else {
@@ -565,11 +570,20 @@ public enum SnapshotStore {
         }
         let generatedAt = Date(timeIntervalSince1970: dto.generatedAtEpoch)
         guard !isLegacyDemoExport(dto, generatedAt: generatedAt) else { return nil }
-        var map: [TrackedProvider: ProviderQuota] = [:]
+        var map: [String: ProviderQuota] = [:]
         map.reserveCapacity(dto.providers.count)
 
         for item in dto.providers {
             guard let prov = TrackedProvider(rawValue: item.provider) else { continue }
+            let rawAccountID = item.accountId?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let accountID = rawAccountID.isEmpty
+                ? prov.rawValue
+                : String(rawAccountID.prefix(64))
+            guard map[accountID] == nil else {
+                logger.warning("Skipping duplicate account entry for \(prov.rawValue, privacy: .public).")
+                continue
+            }
             let updatedAtEpoch = item.updatedAtEpoch ?? dto.generatedAtEpoch
             guard QuotaWindowMetrics.isValidEpoch(updatedAtEpoch, at: now),
                   let session = makeWindow(label: "Session", shortWindow: "5h", dto: item.session, now: now),
@@ -578,7 +592,24 @@ public enum SnapshotStore {
                 continue
             }
             let updatedAt = Date(timeIntervalSince1970: updatedAtEpoch)
-            map[prov] = ProviderQuota(provider: prov, session: session, weekly: weekly, updatedAt: updatedAt)
+            let accountLabel: String? = {
+                guard accountID != prov.rawValue, let raw = item.accountLabel else { return nil }
+                let scalars = raw.unicodeScalars.filter { scalar in
+                    scalar.value >= 0x20 && scalar.value != 0x7F && !(0x80...0x9F).contains(scalar.value)
+                }
+                let trimmed = String(String.UnicodeScalarView(scalars))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return String(trimmed.prefix(32))
+            }()
+            map[accountID] = ProviderQuota(
+                provider: prov,
+                accountID: accountID,
+                accountLabel: accountLabel,
+                session: session,
+                weekly: weekly,
+                updatedAt: updatedAt
+            )
         }
         guard !map.isEmpty else { return nil }
         return PaceSnapshot(
@@ -591,7 +622,7 @@ public enum SnapshotStore {
 
     private static func isLegacyDemoExport(_ dto: NormalizedSnapshotDTO, generatedAt: Date) -> Bool {
         let demo = PaceSnapshot.demo(.realistic, now: generatedAt)
-        guard Set(dto.providers.map(\.provider)) == Set(demo.providers.keys.map(\.rawValue)) else { return false }
+        guard Set(dto.providers.map(\.provider)) == Set(demo.providers.keys) else { return false }
 
         func matches(_ window: NormalizedSnapshotDTO.WindowDTO, _ fixture: QuotaWindowMetrics) -> Bool {
             guard let actualReset = window.resetsAtEpoch, let expectedReset = fixture.resetsAt else { return false }
@@ -635,7 +666,7 @@ public enum SnapshotStore {
         return nil
     }
 
-    /// Atomically writes ONLY sanitized numeric quota metrics (no tokens, emails, account IDs, or spend)
+    /// Atomically writes ONLY sanitized numeric quota metrics (no tokens, emails, provider account IDs, or spend)
     /// with strict `0600` owner-only permissions and symlink protection.
     @discardableResult
     public static func saveNormalizedSnapshot(_ snapshot: PaceSnapshot, forceWrite: Bool = false) throws -> Bool {

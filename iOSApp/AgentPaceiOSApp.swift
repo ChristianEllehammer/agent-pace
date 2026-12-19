@@ -69,6 +69,7 @@ struct AgentPaceiOSApp: App {
 final class MobileStudioViewModel: ObservableObject {
     @Published var snapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
     @Published var selectedProvider: TrackedProvider = .codex
+    @Published var selectedAccountID: String?
     @Published var demoMode: Bool = false
     @Published var demoScenario: PaceSnapshot.DemoScenario = .realistic
     @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
@@ -183,7 +184,10 @@ struct MobileWidgetsGalleryView: View {
     var body: some View {
         let now = Date()
         let snap = model.activeSnapshot
-        let quota = snap.quota(for: model.selectedProvider)
+        let selectedQuotas = snap.quotas(for: model.selectedProvider)
+        let quota = selectedQuotas.first(where: { $0.accountID == model.selectedAccountID })
+            ?? selectedQuotas.first
+            ?? snap.quota(for: model.selectedProvider)
 
         NavigationStack {
             ScrollView {
@@ -196,6 +200,7 @@ struct MobileWidgetsGalleryView: View {
                                 Button {
                                     withAnimation(.easeOut(duration: 0.15)) {
                                         model.selectedProvider = prov
+                                        model.selectedAccountID = nil
                                     }
                                 } label: {
                                     HStack(spacing: 6) {
@@ -216,6 +221,38 @@ struct MobileWidgetsGalleryView: View {
                         .padding(4)
                     }
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.tertiarySystemFill)))
+
+                    if selectedQuotas.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(selectedQuotas) { accountQuota in
+                                    let active = quota?.accountID == accountQuota.accountID
+                                    Button {
+                                        withAnimation(.easeOut(duration: 0.15)) {
+                                            model.selectedAccountID = accountQuota.accountID
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Circle()
+                                                .fill(active ? Color.accentColor : Color.secondary.opacity(0.4))
+                                                .frame(width: 6, height: 6)
+                                            Text(accountQuota.displayTitle)
+                                                .font(.caption.weight(active ? .semibold : .medium))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .fill(active ? Color(.secondarySystemBackground) : Color.clear)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(4)
+                        }
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.tertiarySystemFill)))
+                    }
 
                     // Lock Screen Preview Strip
                     VStack(alignment: .leading, spacing: 8) {
@@ -480,7 +517,7 @@ struct MobileSecurityView: View {
                     Label("Zero browser cookie access or API keys stored on iPhone", systemImage: "key.slash.fill")
                     Label("Sync bearer token stored in iPhone Keychain (This Device Only)", systemImage: "key.fill")
                     Label("Strict TLS 1.3 ephemeral networking with redirects blocked", systemImage: "network.badge.shield.half.filled")
-                    Label("Snapshot JSON strips all PII, emails, and account IDs", systemImage: "checkmark.seal.fill")
+                    Label("Snapshot JSON strips all PII, emails, and provider account IDs", systemImage: "checkmark.seal.fill")
                 }
                 Section("Credits") {
                     Link(destination: URL(string: "https://github.com/steipete/CodexBar")!) {

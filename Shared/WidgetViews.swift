@@ -663,7 +663,7 @@ public struct PaceTickBarsWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !inlineIcon {
                     ProviderHeaderView(
-                        title: quota.provider.displayName,
+                        title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
                         showTitle: settings.showHeaderTitle && settings.showProviderNames,
@@ -822,7 +822,7 @@ public struct DualSplitTilesWidgetView: View {
                         ProviderIconView(provider: quota.provider, size: 15)
                     }
                     if settings.showHeaderTitle && settings.showProviderNames {
-                        Text(quota.provider.displayName)
+                        Text(quota.displayTitle)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(p.ink)
                             .lineLimit(1)
@@ -1017,7 +1017,7 @@ public struct NativeTwinRingsWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !inlineIcon {
                     ProviderHeaderView(
-                        title: quota.provider.displayName,
+                        title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
                         showTitle: settings.showHeaderTitle && settings.showProviderNames,
@@ -1126,7 +1126,7 @@ public struct CountdownTimelineWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !inlineIcon {
                     ProviderHeaderView(
-                        title: quota.provider.displayName,
+                        title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
                         showTitle: settings.showHeaderTitle && settings.showProviderNames,
@@ -1269,7 +1269,7 @@ public struct CompactAllWidgetView: View {
                                 ProviderIconView(provider: item.provider, size: s.showProviderNames ? 13.5 : 15)
                             }
                             if s.showProviderNames {
-                                Text(item.provider.displayName)
+                                Text(item.displayTitle)
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(p.ink)
                                     .lineLimit(1)
@@ -1374,7 +1374,7 @@ public struct LargeAllWidgetView: View {
                                                 ProviderIconView(provider: item.provider, size: 15)
                                             }
                                             if s.showProviderNames {
-                                                Text(item.provider.displayName)
+                                                Text(item.displayTitle)
                                                     .font(.system(size: 12.5, weight: .semibold))
                                                     .foregroundStyle(p.ink)
                                             }
@@ -1469,7 +1469,7 @@ public struct LockScreenRectangularWidgetView: View {
             if settings.showProviderNames || settings.showPaceLabels {
                 HStack(spacing: 4) {
                     if settings.showProviderNames {
-                        Text(quota.provider.displayName)
+                        Text(quota.displayTitle)
                             .font(.system(size: 11.5, weight: .bold))
                     }
                     Spacer(minLength: 2)
@@ -1559,7 +1559,7 @@ public struct LockScreenCircularWidgetView: View {
                             .font(.system(size: 13, weight: .bold).monospacedDigit())
                     }
                     if settings.showProviderNames {
-                        Text(String(quota.provider.displayName.prefix(3)).uppercased())
+                        Text(String((quota.accountBadgeLabel ?? quota.provider.displayName).prefix(3)).uppercased())
                             .font(.system(size: 7.5, weight: .semibold))
                             .opacity(0.75)
                     }

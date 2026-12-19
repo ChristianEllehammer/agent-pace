@@ -64,12 +64,50 @@ enum TimeFormatChoice: String, AppEnum {
     }
 }
 
+struct WidgetAccountEntity: AppEntity, Identifiable {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation {
+        TypeDisplayRepresentation(name: "Account")
+    }
+    static var defaultQuery = WidgetAccountQuery()
+
+    let id: String
+    let title: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)")
+    }
+}
+
+struct WidgetAccountQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [WidgetAccountEntity] {
+        guard let snap = SnapshotStore.loadSnapshot() else { return [] }
+        return identifiers.compactMap { id in
+            guard let quota = snap.quota(forAccountID: id) else { return nil }
+            return WidgetAccountEntity(id: quota.accountID, title: quota.displayTitle)
+        }
+    }
+
+    func suggestedEntities() async throws -> [WidgetAccountEntity] {
+        guard let snap = SnapshotStore.loadSnapshot() else { return [] }
+        return snap.allAccounts.map { WidgetAccountEntity(id: $0.accountID, title: $0.displayTitle) }
+    }
+
+    func defaultResult() async -> WidgetAccountEntity? {
+        guard let snap = SnapshotStore.loadSnapshot(),
+              let quota = snap.quota(for: .codex) else { return nil }
+        return WidgetAccountEntity(id: quota.accountID, title: quota.displayTitle)
+    }
+}
+
 struct SelectProviderIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource { "Widget Settings" }
     static var description: IntentDescription { "Choose provider and time format." }
 
     @Parameter(title: "Provider", default: .codex)
     var provider: ProviderChoice
+
+    @Parameter(title: "Account")
+    var account: WidgetAccountEntity?
 
     @Parameter(title: "Time Format", default: .appDefault)
     var timeFormat: TimeFormatChoice
@@ -108,19 +146,27 @@ struct SingleProviderTimelineProvider: AppIntentTimelineProvider {
         )
     }
 
+    private func resolveQuota(for configuration: SelectProviderIntent, in snap: PaceSnapshot) -> ProviderQuota? {
+        if let account = configuration.account, let exact = snap.quota(forAccountID: account.id) {
+            return exact
+        }
+        return snap.quota(for: configuration.provider.tracked)
+    }
+
     func snapshot(for configuration: SelectProviderIntent, in context: Context) async -> SingleProviderEntry {
         let now = Date()
-        let tracked = configuration.provider.tracked
         let snap = SnapshotStore.loadSnapshot(now: now) ?? .unavailable
+        let quota = resolveQuota(for: configuration, in: snap)
+        let tracked = quota?.provider ?? configuration.provider.tracked
         let settings = configuration.timeFormat.apply(to: snap.settings)
-        return SingleProviderEntry(date: now, provider: tracked, quota: snap.quota(for: tracked), settings: settings)
+        return SingleProviderEntry(date: now, provider: tracked, quota: quota, settings: settings)
     }
 
     func timeline(for configuration: SelectProviderIntent, in context: Context) async -> Timeline<SingleProviderEntry> {
         let now = Date()
-        let tracked = configuration.provider.tracked
         let baseSnap = SnapshotStore.loadSnapshot(now: now) ?? .unavailable
-        let baseQuota = baseSnap.quota(for: tracked)
+        let baseQuota = resolveQuota(for: configuration, in: baseSnap)
+        let tracked = baseQuota?.provider ?? configuration.provider.tracked
         let settings = configuration.timeFormat.apply(to: baseSnap.settings)
 
         var entries: [SingleProviderEntry] = []

@@ -24,6 +24,7 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
     public var reserveIsPositive: Bool
     public var refreshWhenMenuOpens: Bool
     public var selectedProviderRaw: String
+    public var selectedAccountIDRaw: String?
 
     public init(
         enabled: Bool = true,
@@ -32,7 +33,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
         colorPaceIndicator: Bool = true,
         reserveIsPositive: Bool = true,
         refreshWhenMenuOpens: Bool = true,
-        selectedProviderRaw: String = TrackedProvider.codex.rawValue
+        selectedProviderRaw: String = TrackedProvider.codex.rawValue,
+        selectedAccountIDRaw: String? = nil
     ) {
         self.enabled = enabled
         self.style = style
@@ -41,11 +43,17 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable {
         self.reserveIsPositive = reserveIsPositive
         self.refreshWhenMenuOpens = refreshWhenMenuOpens
         self.selectedProviderRaw = selectedProviderRaw
+        self.selectedAccountIDRaw = selectedAccountIDRaw
     }
 
     public var selectedProvider: TrackedProvider {
         get { TrackedProvider(rawValue: selectedProviderRaw) ?? .codex }
         set { selectedProviderRaw = newValue.rawValue }
+    }
+
+    public var selectedAccountID: String {
+        get { selectedAccountIDRaw ?? selectedProviderRaw }
+        set { selectedAccountIDRaw = newValue }
     }
 
     public static let defaultsKey = "agentpace.menuBarPrefs.v1"
@@ -359,26 +367,28 @@ final class QuotaNotificationManager: @unchecked Sendable {
         guard Bundle.main.bundleIdentifier != nil else { return }
         var state = loadState()
 
-        for (provider, quota) in snapshot.providers {
+        for quota in snapshot.providers.values {
+            let provider = quota.provider
             guard displaySettings.isProviderEnabled(provider) else { continue }
 
             let sLeft = quota.session.roundedLeft
             let wLeft = quota.weekly.roundedLeft
-            let prev = state[provider.rawValue]
+            let prev = state[quota.accountID]
             let thresholds = displaySettings.effectiveThresholds(for: provider)
+            let titlePrefix = quota.displayTitle
 
             if let prev {
                 // 1. Depleted & Restored
                 if notifPrefs.quotaDepletedAndRestored {
                     if prev.sessionLeft > 0 && sLeft == 0 {
                         post(
-                            title: "\(provider.displayName) Session Depleted",
+                            title: "\(titlePrefix) Session Depleted",
                             body: "Session quota reached 0%. Resets in \(quota.session.countdownString(from: now)).",
                             sound: notifPrefs.playSound
                         )
                     } else if prev.sessionLeft == 0 && sLeft > 0 {
                         post(
-                            title: "\(provider.displayName) Session Restored",
+                            title: "\(titlePrefix) Session Restored",
                             body: "Session quota is available again (\(sLeft)% left).",
                             sound: notifPrefs.playSound
                         )
@@ -389,13 +399,13 @@ final class QuotaNotificationManager: @unchecked Sendable {
                 if notifPrefs.thresholdWarnings, let thr = thresholds {
                     if prev.sessionLeft > thr.sessionCritical && sLeft <= thr.sessionCritical && sLeft > 0 {
                         post(
-                            title: "\(provider.displayName) Session Critical (\(sLeft)% left)",
+                            title: "\(titlePrefix) Session Critical (\(sLeft)% left)",
                             body: "Crossed \(thr.sessionCritical)% critical threshold · Resets in \(quota.session.countdownString(from: now)).",
                             sound: notifPrefs.playSound
                         )
                     } else if prev.sessionLeft > thr.sessionWarning && sLeft <= thr.sessionWarning && sLeft > thr.sessionCritical {
                         post(
-                            title: "\(provider.displayName) Session Low (\(sLeft)% left)",
+                            title: "\(titlePrefix) Session Low (\(sLeft)% left)",
                             body: "Crossed \(thr.sessionWarning)% warning threshold · Resets in \(quota.session.countdownString(from: now)).",
                             sound: notifPrefs.playSound
                         )
@@ -403,13 +413,13 @@ final class QuotaNotificationManager: @unchecked Sendable {
 
                     if prev.weeklyLeft > thr.weeklyCritical && wLeft <= thr.weeklyCritical && wLeft > 0 {
                         post(
-                            title: "\(provider.displayName) Weekly Critical (\(wLeft)% left)",
+                            title: "\(titlePrefix) Weekly Critical (\(wLeft)% left)",
                             body: "Crossed \(thr.weeklyCritical)% critical threshold · Resets in \(quota.weekly.countdownString(from: now)).",
                             sound: notifPrefs.playSound
                         )
                     } else if prev.weeklyLeft > thr.weeklyWarning && wLeft <= thr.weeklyWarning && wLeft > thr.weeklyCritical {
                         post(
-                            title: "\(provider.displayName) Weekly Low (\(wLeft)% left)",
+                            title: "\(titlePrefix) Weekly Low (\(wLeft)% left)",
                             body: "Crossed \(thr.weeklyWarning)% warning threshold · Resets in \(quota.weekly.countdownString(from: now)).",
                             sound: notifPrefs.playSound
                         )
@@ -420,14 +430,14 @@ final class QuotaNotificationManager: @unchecked Sendable {
                 if notifPrefs.resetNotifications {
                     if sLeft - prev.sessionLeft >= 30 {
                         post(
-                            title: "\(provider.displayName) Session Reset",
+                            title: "\(titlePrefix) Session Reset",
                             body: "Session quota refreshed to \(sLeft)% left.",
                             sound: notifPrefs.playSound
                         )
                     }
                     if wLeft - prev.weeklyLeft >= 30 {
                         post(
-                            title: "\(provider.displayName) Weekly Reset",
+                            title: "\(titlePrefix) Weekly Reset",
                             body: "Weekly quota refreshed to \(wLeft)% left.",
                             sound: notifPrefs.playSound
                         )
@@ -444,7 +454,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
             if notifPrefs.paceWarnings {
                 if sPaceHot && !sAlerted && prev != nil {
                     post(
-                        title: "\(provider.displayName) Session Running Hot",
+                        title: "\(titlePrefix) Session Running Hot",
                         body: quota.session.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
                         sound: notifPrefs.playSound
                     )
@@ -455,7 +465,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
 
                 if wPaceHot && !wAlerted && prev != nil {
                     post(
-                        title: "\(provider.displayName) Weekly Running Hot",
+                        title: "\(titlePrefix) Weekly Running Hot",
                         body: quota.weekly.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
                         sound: notifPrefs.playSound
                     )
@@ -465,7 +475,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
                 }
             }
 
-            state[provider.rawValue] = ProviderAlertState(
+            state[quota.accountID] = ProviderAlertState(
                 sessionLeft: sLeft,
                 weeklyLeft: wLeft,
                 sessionPaceAlerted: sAlerted,

@@ -194,7 +194,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             at: model.clockNow,
             schedule: model.displaySettings.paceSchedule
         )
-        let key = "\(quota.provider.rawValue)|\(model.menuBarPrefs.style.rawValue)|\(model.menuBarPrefs.showPaceDelta)|\(model.menuBarPrefs.colorPaceIndicator)|\(sPct)|\(wPct)|\(sDelta)|\(wDelta)|\(isDark)"
+        let key = "\(quota.accountID)|\(quota.displayTitle)|\(model.menuBarPrefs.style.rawValue)|\(model.menuBarPrefs.showPaceDelta)|\(model.menuBarPrefs.colorPaceIndicator)|\(sPct)|\(wPct)|\(sDelta)|\(wDelta)|\(isDark)"
         guard key != lastRenderKey else { return }
         lastRenderKey = key
 
@@ -206,7 +206,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             forDarkBackground: isDark
         )
         statusItem?.button?.title = ""
-        statusItem?.button?.toolTip = quota.provider.displayName
+        statusItem?.button?.toolTip = quota.displayTitle
         statusItem?.button?.image = img
     }
 
@@ -467,6 +467,7 @@ final class StudioViewModel: ObservableObject {
 
     @Published var liveSnapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
     @Published var fetchResults: [ProviderFetchResult] = []
+    @Published var accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults()
     @Published var selectedProvider: TrackedProvider = .codex
     @Published var dataMode: DataPreviewMode = .live
     @Published var backdrop: StageBackdrop = .sequoia
@@ -527,6 +528,11 @@ final class StudioViewModel: ObservableObject {
 
     var menuBarQuota: ProviderQuota? {
         let snap = liveSnapshot.projected(at: clockNow).withSettings(displaySettings)
+        let selectedID = menuBarPrefs.selectedAccountID
+        if let exact = snap.quota(forAccountID: selectedID),
+           displaySettings.isProviderEnabled(exact.provider) {
+            return exact
+        }
         let target = menuBarPrefs.selectedProvider
         guard displaySettings.isProviderEnabled(target) else { return snap.orderedProviders.first }
         return snap.quota(for: target)
@@ -537,7 +543,54 @@ final class StudioViewModel: ObservableObject {
     }
 
     func isProviderLive(_ provider: TrackedProvider) -> Bool {
-        displaySettings.isProviderEnabled(provider) && (liveSnapshot.providers[provider] != nil)
+        displaySettings.isProviderEnabled(provider) && liveSnapshot.quota(for: provider) != nil
+    }
+
+    func accounts(for provider: TrackedProvider) -> [ProviderAccount] {
+        ProviderAccountStore.accounts(for: provider, in: accounts)
+    }
+
+    func result(for provider: TrackedProvider, accountID: String? = nil) -> ProviderFetchResult? {
+        if let accountID {
+            return fetchResults.first(where: { $0.accountID == accountID })
+        }
+        return fetchResults.first(where: { $0.provider == provider && $0.accountID == provider.rawValue })
+            ?? fetchResults.first(where: { $0.provider == provider })
+    }
+
+    func addAccount(for provider: TrackedProvider) {
+        guard let added = ProviderAccountStore.addAccount(for: provider, label: "", to: accounts) else {
+            showToast("Up to \(ProviderAccountStore.maxAccountsPerProvider) accounts per provider")
+            return
+        }
+        accounts = added.accounts
+        ProviderAccountStore.saveToDefaults(accounts)
+        showToast("Added a new \(provider.displayName) account")
+        Task { await refreshNow(forceReload: true) }
+    }
+
+    func updateAccount(_ account: ProviderAccount) {
+        guard let idx = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        accounts[idx] = ProviderAccount(
+            id: account.id,
+            provider: account.provider,
+            label: account.label,
+            configDirectory: account.configDirectory,
+            customDropInPath: account.customDropInPath
+        )
+        ProviderAccountStore.saveToDefaults(accounts)
+    }
+
+    func removeAccount(id: String) {
+        guard let target = accounts.first(where: { $0.id == id }), !target.isDefault else { return }
+        accounts = ProviderAccountStore.removeAccount(id: id, from: accounts)
+        ProviderAccountStore.saveToDefaults(accounts)
+        if menuBarPrefs.selectedAccountID == id {
+            menuBarPrefs.selectedAccountID = target.provider.rawValue
+            saveMenuBarPrefs()
+        }
+        showToast("Removed account")
+        Task { await refreshNow(forceReload: true) }
     }
 
     func applyDisplaySettings() {
@@ -1388,14 +1441,16 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         let snap = model.liveSnapshot.projected(at: model.clockNow).withSettings(model.displaySettings)
-        let enabledList = TrackedProvider.allCases.filter { model.displaySettings.isProviderEnabled($0) }
-        let activeProv = model.menuBarPrefs.selectedProvider
-        let quota = snap.quota(for: activeProv)
+        let enabledAccounts = model.accounts.filter { model.displaySettings.isProviderEnabled($0.provider) }
+        let activeID = model.menuBarPrefs.selectedAccountID
+        let activeAccount = model.accounts.first(where: { $0.id == activeID })
+        let activeProv = activeAccount?.provider ?? model.menuBarPrefs.selectedProvider
+        let quota = snap.quota(forAccountID: activeID) ?? snap.quota(for: activeProv)
         let palette = PacePalette(colorScheme: colorScheme, theme: model.displaySettings.colorTheme, settings: model.displaySettings)
-        let result = model.fetchResults.first(where: { $0.provider == activeProv })
+        let result = model.result(for: activeProv, accountID: quota?.accountID ?? activeID)
 
         VStack(alignment: .leading, spacing: 12) {
-            providerSwitcher(enabledList, snap: snap, activeProv: activeProv)
+            providerSwitcher(enabledAccounts, snap: snap, activeID: activeID)
 
             HStack(alignment: .center, spacing: 9) {
                 ZStack {
@@ -1405,7 +1460,7 @@ struct MenuBarPopoverView: View {
                     ProviderIconView(provider: activeProv, size: 20)
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(activeProv.displayName)
+                    Text(quota?.displayTitle ?? activeAccount?.accountDisplayTitle ?? activeProv.displayName)
                         .font(.system(size: 14.5, weight: .bold))
                     if let updatedAt = quota?.updatedAt {
                         Text(updatedDescription(updatedAt))
@@ -1435,7 +1490,7 @@ struct MenuBarPopoverView: View {
                     Image(systemName: "chart.bar.xaxis")
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Text("No quota data for \(activeProv.displayName)")
+                    Text("No quota data for \(activeAccount?.accountDisplayTitle ?? activeProv.displayName)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1498,19 +1553,20 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func providerSwitcher(_ enabledList: [TrackedProvider], snap: PaceSnapshot, activeProv: TrackedProvider) -> some View {
+    private func providerSwitcher(_ enabledAccounts: [ProviderAccount], snap: PaceSnapshot, activeID: String) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 3) {
-                ForEach(enabledList) { prov in
-                    let selected = prov == activeProv
-                    let hasLive = snap.providers[prov] != nil
+                ForEach(enabledAccounts) { account in
+                    let selected = account.id == activeID || (account.isDefault && activeID == account.provider.rawValue)
+                    let hasLive = snap.quota(forAccountID: account.id) != nil
                     Button {
-                        model.menuBarPrefs.selectedProvider = prov
+                        model.menuBarPrefs.selectedAccountID = account.id
+                        model.menuBarPrefs.selectedProvider = account.provider
                         model.saveMenuBarPrefs()
                     } label: {
                         HStack(spacing: 5) {
-                            ProviderIconView(provider: prov, size: 13)
-                            Text(prov.displayName)
+                            ProviderIconView(provider: account.provider, size: 13)
+                            Text(account.isDefault ? account.provider.displayName : account.displayName)
                                 .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                             Circle()
                                 .fill(hasLive ? StudioTheme.accentGreen : Color.secondary.opacity(0.35))
@@ -1868,17 +1924,15 @@ struct OverviewPane: View {
     @ObservedObject var model: StudioViewModel
     @Environment(\.colorScheme) private var colorScheme
 
-    private var liveProviders: [TrackedProvider] {
+    private var liveProviders: [ProviderQuota] {
         let projected = model.liveSnapshot.projected(at: model.clockNow)
-        return TrackedProvider.allCases.filter { prov in
-            model.displaySettings.isProviderEnabled(prov) && projected.providers[prov] != nil
-        }
+        return projected.orderedProviders
     }
 
     private var unavailableProviders: [TrackedProvider] {
         let projected = model.liveSnapshot.projected(at: model.clockNow)
         return TrackedProvider.allCases.filter { prov in
-            model.displaySettings.isProviderEnabled(prov) && projected.providers[prov] == nil
+            model.displaySettings.isProviderEnabled(prov) && projected.quotas(for: prov).isEmpty
         }
     }
 
@@ -1917,18 +1971,16 @@ struct OverviewPane: View {
                     emptyStateCard
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 340, maximum: 520), spacing: 14, alignment: .top)], spacing: 14) {
-                        ForEach(liveProviders) { prov in
-                            if let quota = projected.quota(for: prov) {
-                                OverviewQuotaCard(
-                                    provider: prov,
-                                    quota: quota,
-                                    source: model.fetchResults.first(where: { $0.provider == prov })?.source,
-                                    now: model.clockNow,
-                                    settings: model.displaySettings,
-                                    palette: palette,
-                                    onOpen: { model.selection = .provider(prov) }
-                                )
-                            }
+                        ForEach(liveProviders) { quota in
+                            OverviewQuotaCard(
+                                provider: quota.provider,
+                                quota: quota,
+                                source: model.result(for: quota.provider, accountID: quota.accountID)?.source,
+                                now: model.clockNow,
+                                settings: model.displaySettings,
+                                palette: palette,
+                                onOpen: { model.selection = .provider(quota.provider) }
+                            )
                         }
                     }
                 }
@@ -2039,7 +2091,7 @@ struct OverviewPane: View {
     }
 
     private func unavailableReason(_ prov: TrackedProvider) -> String {
-        if let note = model.fetchResults.first(where: { $0.provider == prov })?.note, !note.isEmpty {
+        if let note = model.result(for: prov)?.note, !note.isEmpty {
             return note.replacingOccurrences(of: "`", with: "")
         }
         switch prov {
@@ -2259,7 +2311,7 @@ private struct OverviewQuotaCard: View {
                         ProviderIconView(provider: provider, size: 22)
                     }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(provider.displayName)
+                        Text(quota.displayTitle)
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(StudioTheme.ink)
                         Text(sourceLine)
@@ -2299,7 +2351,7 @@ private struct OverviewQuotaCard: View {
         .onHover { hover in
             withAnimation(.easeOut(duration: 0.12)) { isHovering = hover }
         }
-        .help("Open \(provider.displayName) settings")
+        .help("Open \(quota.displayTitle) settings")
     }
 
     private func overviewWindowRow(_ w: QuotaWindowMetrics) -> some View {
@@ -3101,16 +3153,25 @@ struct MenuBarSettingsPane: View {
                         Divider()
 
                         HStack {
-                            Text("Pinned provider")
+                            Text("Pinned account")
                             Spacer()
-                            Picker("Pinned provider", selection: $model.menuBarPrefs.selectedProvider) {
-                                ForEach(TrackedProvider.allCases.filter { model.displaySettings.isProviderEnabled($0) }) { prov in
-                                    Text(prov.displayName).tag(prov)
+                            Picker("Pinned account", selection: Binding(
+                                get: { model.menuBarPrefs.selectedAccountID },
+                                set: { accountID in
+                                    model.menuBarPrefs.selectedAccountID = accountID
+                                    if let account = model.accounts.first(where: { $0.id == accountID }) {
+                                        model.menuBarPrefs.selectedProvider = account.provider
+                                    }
+                                    model.saveMenuBarPrefs()
+                                }
+                            )) {
+                                ForEach(model.accounts.filter { model.displaySettings.isProviderEnabled($0.provider) }) { account in
+                                    Text(account.accountDisplayTitle).tag(account.id)
                                 }
                             }
                             .pickerStyle(.menu)
                             .labelsHidden()
-                            .frame(width: 170)
+                            .frame(width: 210)
                         }
 
                         Divider()
@@ -3706,9 +3767,12 @@ struct ProviderDetailPane: View {
 
     var body: some View {
         let enabled = model.displaySettings.isProviderEnabled(provider)
-        let result = model.fetchResults.first(where: { $0.provider == provider })
-        let quota = model.liveSnapshot.projected(at: model.clockNow).quota(for: provider)
-        let isLive = model.liveSnapshot.providers[provider] != nil
+        let projected = model.liveSnapshot.projected(at: model.clockNow)
+        let result = model.result(for: provider)
+        let quotas = projected.quotas(for: provider)
+        let quota = quotas.first
+        let isLive = !quotas.isEmpty
+        let accountCount = model.accounts(for: provider).count
         let palette = PacePalette(colorScheme: colorScheme, theme: model.displaySettings.colorTheme, settings: model.displaySettings)
         let overrideBinding = Binding<ProviderWarningOverride>(
             get: { model.displaySettings.providerWarningOverrides[provider.rawValue] ?? ProviderWarningOverride() },
@@ -3721,7 +3785,7 @@ struct ProviderDetailPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 StudioPageHeader(
-                    eyebrow: "PROVIDER",
+                    eyebrow: "PROVIDER · \(accountCount) ACCOUNT\(accountCount == 1 ? "" : "S")",
                     title: provider.displayName,
                     subtitle: subtitleText(isLive: isLive, enabled: enabled, result: result)
                 ) {
@@ -3822,25 +3886,47 @@ struct ProviderDetailPane: View {
                             Spacer()
                             Button {
                                 model.menuBarPrefs.selectedProvider = provider
+                                model.menuBarPrefs.selectedAccountID = provider.rawValue
                                 model.saveMenuBarPrefs()
                                 model.showToast("Pinned \(provider.displayName) in Menu Bar")
                             } label: {
-                                let pinned = model.menuBarPrefs.selectedProvider == provider
+                                let pinned = model.menuBarPrefs.selectedAccountID == provider.rawValue
                                 Label(pinned ? "Pinned in Menu Bar" : "Pin in Menu Bar", systemImage: pinned ? "pin.fill" : "menubar.rectangle")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(model.menuBarPrefs.selectedProvider == provider)
+                            .disabled(model.menuBarPrefs.selectedAccountID == provider.rawValue)
                         }
                     }
                 }
 
+                // Multiple Accounts Management Card
+                ProviderAccountManagementCard(model: model, provider: provider)
+
                 // Live Usage & Depletion Forecasts Card
-                if let quota {
+                if !quotas.isEmpty {
                     SettingsCard("Live Usage & Forecast") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 12, alignment: .top)], spacing: 12) {
-                            providerUsageTile(quota.session, palette: palette)
-                            providerUsageTile(quota.weekly, palette: palette)
+                        VStack(alignment: .leading, spacing: 16) {
+                            ForEach(quotas) { accountQuota in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if quotas.count > 1 {
+                                        HStack(spacing: 7) {
+                                            ProviderIconView(provider: provider, size: 14)
+                                            Text(accountQuota.displayTitle)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(StudioTheme.ink)
+                                            if let source = model.result(for: provider, accountID: accountQuota.accountID)?.source {
+                                                StudioPill(text: source.rawValue, color: source.isStandalone ? StudioTheme.accentGreen : StudioTheme.muted)
+                                            }
+                                            Spacer()
+                                        }
+                                    }
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 12, alignment: .top)], spacing: 12) {
+                                        providerUsageTile(accountQuota.session, palette: palette)
+                                        providerUsageTile(accountQuota.weekly, palette: palette)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else if enabled {
@@ -4047,6 +4133,185 @@ struct ProviderDetailPane: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(StudioTheme.cardBorder, lineWidth: 0.8)
         )
+    }
+}
+
+private struct ProviderAccountManagementCard: View {
+    @ObservedObject var model: StudioViewModel
+    let provider: TrackedProvider
+
+    var body: some View {
+        let accounts = model.accounts(for: provider)
+        let projected = model.liveSnapshot.projected(at: model.clockNow)
+        SettingsCard("Accounts") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Track several \(provider.displayName) accounts side by side. Extra accounts use their own config folder or zero-credential JSON hook, so credentials never mix. Changes take effect on the next refresh.")
+                    .font(.caption)
+                    .foregroundStyle(StudioTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ForEach(accounts) { account in
+                    ProviderAccountRow(
+                        model: model,
+                        provider: provider,
+                        account: account,
+                        quota: projected.quota(forAccountID: account.id),
+                        result: model.result(for: provider, accountID: account.id)
+                    )
+                    if account.id != accounts.last?.id {
+                        Divider().opacity(0.55)
+                    }
+                }
+
+                HStack {
+                    Button {
+                        model.addAccount(for: provider)
+                    } label: {
+                        Label("Add Another \(provider.displayName) Account", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(StudioTheme.accentBlue)
+                    .controlSize(.small)
+                    .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
+
+                    Text("\(accounts.count) of \(ProviderAccountStore.maxAccountsPerProvider)")
+                        .font(.caption)
+                        .foregroundStyle(StudioTheme.muted)
+                    Spacer()
+                }
+            }
+        }
+    }
+}
+
+private struct ProviderAccountRow: View {
+    @ObservedObject var model: StudioViewModel
+    let provider: TrackedProvider
+    let account: ProviderAccount
+    let quota: ProviderQuota?
+    let result: ProviderFetchResult?
+
+    private var labelBinding: Binding<String> {
+        Binding(
+            get: { account.label },
+            set: { newValue in
+                var updated = account
+                updated.label = newValue
+                model.updateAccount(updated)
+            }
+        )
+    }
+
+    private var configBinding: Binding<String> {
+        Binding(
+            get: { account.configDirectory ?? "" },
+            set: { newValue in
+                var updated = account
+                updated.configDirectory = newValue
+                model.updateAccount(updated)
+            }
+        )
+    }
+
+    private var dropInBinding: Binding<String> {
+        Binding(
+            get: { account.customDropInPath ?? "" },
+            set: { newValue in
+                var updated = account
+                updated.customDropInPath = newValue
+                model.updateAccount(updated)
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                ProviderIconView(provider: provider, size: 16)
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(StudioTheme.softFill))
+                if account.isDefault {
+                    Text(provider.displayName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(StudioTheme.ink)
+                    StudioPill(text: "Primary", color: StudioTheme.accentBlue)
+                } else {
+                    TextField("Account name", text: labelBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .frame(maxWidth: 190)
+                    StudioPill(text: account.displayName, color: StudioTheme.muted)
+                }
+                Spacer(minLength: 8)
+                if let quota {
+                    Text("\(quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent))% · \(quota.weekly.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent))%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(StudioTheme.ink)
+                        .help("Session · Weekly remaining")
+                }
+                StudioPill(
+                    text: quota != nil ? "Live" : (result?.source == .unavailable ? "No data" : "Checking"),
+                    color: quota != nil ? StudioTheme.accentGreen : StudioTheme.accentAmber
+                )
+                if !account.isDefault {
+                    Button {
+                        model.removeAccount(id: account.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(StudioTheme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove this account from AgentPace")
+                }
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Config folder (optional)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(StudioTheme.muted)
+                    TextField(provider.configDirectoryPlaceholder, text: configBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Drop-in JSON path (optional)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(StudioTheme.muted)
+                    TextField(account.dropInPath, text: dropInBinding)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+                Button {
+                    model.copyToPasteboard(account.dropInPath, toast: "Copied hook path")
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(StudioTheme.muted)
+                }
+                .buttonStyle(.plain)
+                .help("Copy drop-in JSON path")
+                .padding(.top, 14)
+            }
+
+            if let note = result?.note, !note.isEmpty, quota == nil {
+                Text(note.replacingOccurrences(of: "`", with: ""))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(StudioTheme.muted)
+            }
+        }
+    }
+}
+
+private extension TrackedProvider {
+    var configDirectoryPlaceholder: String {
+        switch self {
+        case .codex: return "~/.codex-work"
+        case .claude: return "~/.claude-work"
+        case .copilot: return "~/.config/gh-work"
+        default: return "Optional — use drop-in JSON below"
+        }
     }
 }
 
@@ -4468,8 +4733,11 @@ struct WidgetInspectorSheet: View {
         guard baseSnapshot.quota(for: provider) != nil else { return nil }
         let sessReset = now.addingTimeInterval((sessionTimeLeft / 100.0) * 300 * 60)
         let wkReset = now.addingTimeInterval((weeklyTimeLeft / 100.0) * 10080 * 60)
+        let base = baseSnapshot.quota(for: provider)
         return ProviderQuota(
             provider: provider,
+            accountID: base?.accountID,
+            accountLabel: base?.accountBadgeLabel,
             session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: sessionLeft, timeLeftPercent: sessionTimeLeft, resetsAt: sessReset, windowMinutes: 300),
             weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: weeklyLeft, timeLeftPercent: weeklyTimeLeft, resetsAt: wkReset, windowMinutes: 10080),
             updatedAt: now
@@ -4479,7 +4747,7 @@ struct WidgetInspectorSheet: View {
     private var simulatedSnapshot: PaceSnapshot {
         guard let simulatedQuota else { return baseSnapshot }
         var map = baseSnapshot.providers
-        map[provider] = simulatedQuota
+        map[simulatedQuota.accountID] = simulatedQuota
         return PaceSnapshot(generatedAt: now, providers: map, isLiveData: false, settings: baseSnapshot.settings)
     }
 

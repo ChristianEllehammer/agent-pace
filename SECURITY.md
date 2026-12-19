@@ -20,7 +20,7 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
 3. **Hardened Subprocess Execution (Codex, Antigravity & Copilot)**
    - Never spawns a shell (`/bin/sh -c`, `/bin/zsh -c`).
    - Resolves CLI binaries (`codex`, `agy`, `gh`) strictly from trusted directories (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `~/.local/bin`), verifying via `stat(2)` that the target is a regular executable file owned by `root` or the current user, **not group- or world-writable**, and that every ancestor directory of the resolved binary is owned by `root`/the current user and not world-writable.
-   - Passes a minimal sanitized environment (`PATH`, `HOME`, `USER`, `LANG`, `NO_COLOR`) and runs children from the read-only `/` directory so project-local config can never be injected through the working directory.
+   - Passes a minimal sanitized environment (`PATH`, `HOME`, `USER`, `LANG`, `NO_COLOR`) and runs children from the read-only `/` directory so project-local config can never be injected through the working directory. Extra accounts may add only a user-configured `CODEX_HOME` or `GH_CONFIG_DIR` path.
    - Discards stderr to avoid pipe-buffer deadlocks; enforces strict execution timeouts (3–8s), bounded output caps (256 KB), and guaranteed termination (`SIGTERM` → `SIGKILL`) with process reaping.
 
 4. **Hardened Networking (Optional Direct OAuth / API)**
@@ -33,8 +33,8 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
    - Can be disabled completely in **Sources & Security** in favor of the zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`).
 
 5. **Minimal Zero-PII Local Persistence**
-   - The snapshot written to the widget container (`agentpace-snapshot.json`) stores **only** numeric `leftPercent`, `windowMinutes`, and `resetsAtEpoch` timestamps (plus optional display settings).
-   - Account IDs, email addresses, API tokens, spend history, and prompt transcripts are **never** written to disk.
+   - The snapshot written to the widget container (`agentpace-snapshot.json`) stores **only** numeric `leftPercent`, `windowMinutes`, and `resetsAtEpoch` timestamps (plus optional display settings, opaque local account profile IDs, and optional user-chosen account labels).
+   - Provider account IDs, email addresses, API tokens, spend history, and prompt transcripts are **never** written to disk.
    - Decoding validates schema version, provider count, finite numbers, clamps ranges, and sanitizes display settings (known providers only, valid color hex values).
    - Reads and writes use descriptor-based `O_NOFOLLOW` + `fstat` checks, an `O_EXCL` temp file, `fsync`, and atomic `rename(2)` with POSIX mode **`0600`** inside a symlink-checked **`0700`** directory, rejecting symlink or untrusted-owner destinations without following links.
 

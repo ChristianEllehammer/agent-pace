@@ -64,12 +64,50 @@ enum IOSTimeFormatChoice: String, AppEnum {
     }
 }
 
+struct IOSWidgetAccountEntity: AppEntity, Identifiable {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation {
+        TypeDisplayRepresentation(name: "Account")
+    }
+    static var defaultQuery = IOSWidgetAccountQuery()
+
+    let id: String
+    let title: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)")
+    }
+}
+
+struct IOSWidgetAccountQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [IOSWidgetAccountEntity] {
+        guard let snap = SnapshotStore.loadSnapshot() else { return [] }
+        return identifiers.compactMap { id in
+            guard let quota = snap.quota(forAccountID: id) else { return nil }
+            return IOSWidgetAccountEntity(id: quota.accountID, title: quota.displayTitle)
+        }
+    }
+
+    func suggestedEntities() async throws -> [IOSWidgetAccountEntity] {
+        guard let snap = SnapshotStore.loadSnapshot() else { return [] }
+        return snap.allAccounts.map { IOSWidgetAccountEntity(id: $0.accountID, title: $0.displayTitle) }
+    }
+
+    func defaultResult() async -> IOSWidgetAccountEntity? {
+        guard let snap = SnapshotStore.loadSnapshot(),
+              let quota = snap.quota(for: .codex) else { return nil }
+        return IOSWidgetAccountEntity(id: quota.accountID, title: quota.displayTitle)
+    }
+}
+
 struct SelectIOSProviderIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource { "Widget Settings" }
     static var description: IntentDescription { "Choose provider and time format." }
 
     @Parameter(title: "Provider", default: .codex)
     var provider: IOSProviderChoice
+
+    @Parameter(title: "Account")
+    var account: IOSWidgetAccountEntity?
 
     @Parameter(title: "Time Format", default: .appDefault)
     var timeFormat: IOSTimeFormatChoice
@@ -100,17 +138,24 @@ struct IOSSingleTimelineProvider: AppIntentTimelineProvider {
         return IOSSingleEntry(date: now, quota: nil, settings: WidgetDisplaySettings())
     }
 
+    private func resolveQuota(for configuration: SelectIOSProviderIntent, in snap: PaceSnapshot) -> ProviderQuota? {
+        if let account = configuration.account, let exact = snap.quota(forAccountID: account.id) {
+            return exact
+        }
+        return snap.quota(for: configuration.provider.tracked)
+    }
+
     func snapshot(for configuration: SelectIOSProviderIntent, in context: Context) async -> IOSSingleEntry {
         let now = Date()
         let snap = SnapshotStore.loadSnapshot(now: now) ?? .unavailable
         let settings = configuration.timeFormat.apply(to: snap.settings)
-        return IOSSingleEntry(date: now, quota: snap.quota(for: configuration.provider.tracked), settings: settings)
+        return IOSSingleEntry(date: now, quota: resolveQuota(for: configuration, in: snap), settings: settings)
     }
 
     func timeline(for configuration: SelectIOSProviderIntent, in context: Context) async -> Timeline<IOSSingleEntry> {
         let now = Date()
         let baseSnap = SnapshotStore.loadSnapshot(now: now) ?? .unavailable
-        let baseQuota = baseSnap.quota(for: configuration.provider.tracked)
+        let baseQuota = resolveQuota(for: configuration, in: baseSnap)
         let settings = configuration.timeFormat.apply(to: baseSnap.settings)
         let entries = (0..<15).map { step -> IOSSingleEntry in
             let d = now.addingTimeInterval(Double(step) * 120)

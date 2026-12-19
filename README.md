@@ -101,6 +101,8 @@ AgentPace fetches core providers **in parallel** using official first-party CLIs
 | **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects, 5-min in-memory token cache) | Drop-in JSON (`~/.config/agentpace/providers/copilot.json`) |
 | **Gemini, Cursor, Windsurf, OpenRouter** | Universal drop-in JSON hook (`~/.config/agentpace/providers/<provider>.json`) | Local CLI / custom script |
 
+Additional accounts for any provider use their own drop-in hook at `~/.config/agentpace/providers/<provider>/<account-id>.json` (shown in the app with a copy button), or a dedicated config folder for Codex, Claude, and Copilot.
+
 ---
 
 ## AgentPace Studio & Menu Bar App
@@ -113,6 +115,7 @@ Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS 
   - **Text & Labels:** Toggle header title, header subtitle, section/column headers, window durations (`5h`/`7d`), provider names, percentage numbers, reset times, `"over / on / under pace"` pills, and depletion forecast text
   - **Visual Elements:** Toggle provider icons, even-pace vertical tick/dot, deficit hatch strip, subtle **weekly workday ticks**, **warning threshold markers**, and color palette (**Raycast / OpenAI Mono / Provider Brand / Classic**)
   - **Pacing Schedule & Time:** Switch **7 calendar days** vs. **5 workdays (Mon–Fri)**, **Remaining %** vs. **Used %**, reset format (**Countdown + Clock**, **Countdown only**, **Clock only**), and **24h / 12h** clock (also editable per-widget via **Edit Widget**)
+- **Multiple Accounts per Provider:** Add extra accounts for the same provider (up to 8 each) from any provider's detail pane. Each account gets its own config folder (`CODEX_HOME`, Claude credentials folder, `GH_CONFIG_DIR`) or zero-credential JSON hook (`~/.config/agentpace/providers/<provider>/<account-id>.json`), so quota cards, widgets, alerts, and the menu bar can track personal and work logins side by side.
 - **Per-Provider Detail Panes:** Enable/disable individual providers, inspect live sources & latency, customize brand accent colors, and set per-provider alert overrides (**Global / Custom / Off**).
 - **Transition-Based macOS Alerts:** Native notifications for quota depleted/restored, customizable Session & Weekly warning/critical thresholds, pace risk warnings, and window resets.
 - **General, Privacy & Localhost iPhone Sync:** Start at login (`SMAppService`), configurable refresh interval (`1m / 3m / 5m / 15m`), Low Power Mode throttle, dotfiles-safe **Export / Import Preferences** JSON (zero credentials), **Install `agentpace` CLI**, **Disable Keychain access** privacy kill-switch, and an opt-in **127.0.0.1 Bearer-token HTTP snapshot server** ready for `tailscale serve` → iPhone sync.

@@ -88,6 +88,188 @@ public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiab
     }
 }
 
+// MARK: - Multiple Accounts per Provider
+
+public struct ProviderAccount: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public let provider: TrackedProvider
+    public var label: String
+    public var configDirectory: String?
+    public var customDropInPath: String?
+
+    public init(
+        id: String? = nil,
+        provider: TrackedProvider,
+        label: String = "",
+        configDirectory: String? = nil,
+        customDropInPath: String? = nil
+    ) {
+        let trimmedID = id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.id = trimmedID.isEmpty ? Self.makeID(for: provider) : trimmedID
+        self.provider = provider
+        self.label = Self.sanitizedLabel(label, provider: provider, isDefault: self.id == provider.rawValue)
+        self.configDirectory = Self.normalizedOptional(configDirectory)
+        self.customDropInPath = Self.normalizedOptional(customDropInPath)
+    }
+
+    public static func makeID(for provider: TrackedProvider) -> String {
+        "\(provider.rawValue)-\(UUID().uuidString.prefix(8).lowercased())"
+    }
+
+    public static func defaultAccount(for provider: TrackedProvider) -> ProviderAccount {
+        ProviderAccount(id: provider.rawValue, provider: provider, label: provider.displayName)
+    }
+
+    public var isDefault: Bool { id == provider.rawValue }
+
+    /// User-facing name for this account. The primary account keeps the provider name.
+    public var displayName: String {
+        isDefault ? provider.displayName : (label.isEmpty ? "\(provider.displayName) Account" : label)
+    }
+
+    /// Compact title used when several accounts share a provider (e.g. "Codex · Work").
+    public var accountDisplayTitle: String {
+        isDefault ? provider.displayName : "\(provider.displayName) · \(displayName)"
+    }
+
+    /// Zero-credential JSON hook path for this account.
+    public var dropInPath: String {
+        if let custom = customDropInPath, !custom.isEmpty { return custom }
+        if isDefault { return "~/.config/agentpace/providers/\(provider.rawValue).json" }
+        return "~/.config/agentpace/providers/\(provider.rawValue)/\(id).json"
+    }
+
+    public var expandedDropInURL: URL {
+        Self.expandTilde(dropInPath)
+    }
+
+    public var expandedConfigDirectoryURL: URL? {
+        guard let configDirectory, !configDirectory.isEmpty else { return nil }
+        return Self.expandTilde(configDirectory)
+    }
+
+    public static func expandTilde(_ path: String) -> URL {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        if trimmed == "~" {
+            return home
+        }
+        if trimmed.hasPrefix("~/") {
+            return home.appendingPathComponent(String(trimmed.dropFirst(2)), isDirectory: true)
+        }
+        return URL(fileURLWithPath: trimmed, isDirectory: true)
+    }
+
+    private static func sanitizedLabel(_ raw: String, provider: TrackedProvider, isDefault: Bool) -> String {
+        let scalars = raw.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F && !(0x80...0x9F).contains(scalar.value)
+        }
+        let trimmed = String(String.UnicodeScalarView(scalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return isDefault ? provider.displayName : "" }
+        return String(trimmed.prefix(32))
+    }
+
+    private static func normalizedOptional(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(512))
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let providerRaw = try c.decode(String.self, forKey: .provider)
+        guard let provider = TrackedProvider(rawValue: providerRaw) else {
+            throw DecodingError.dataCorruptedError(forKey: .provider, in: c, debugDescription: "Unknown provider")
+        }
+        let label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        let config = try c.decodeIfPresent(String.self, forKey: .configDirectory)
+        let dropIn = try c.decodeIfPresent(String.self, forKey: .customDropInPath)
+        self.init(id: id, provider: provider, label: label, configDirectory: config, customDropInPath: dropIn)
+    }
+}
+
+public enum ProviderAccountStore {
+    public static let defaultsKey = "agentpace.accounts.v1"
+    public static let maxAccountsPerProvider = 8
+
+    public static func defaultAccounts() -> [ProviderAccount] {
+        TrackedProvider.allCases.map { ProviderAccount.defaultAccount(for: $0) }
+    }
+
+    /// Loads configured accounts, always guaranteeing the primary account for every provider exists.
+    public static func loadFromDefaults() -> [ProviderAccount] {
+        var stored: [ProviderAccount] = []
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let decoded = try? JSONDecoder().decode([ProviderAccount].self, from: data) {
+            stored = decoded
+        }
+        var seenIDs = Set<String>()
+        var result: [ProviderAccount] = []
+        for account in stored {
+            guard seenIDs.insert(account.id).inserted else { continue }
+            if let existingDefaultIndex = result.firstIndex(where: { $0.provider == account.provider && $0.isDefault }) {
+                // A non-default account collided with the canonical default ID; skip it.
+                if account.isDefault { result[existingDefaultIndex] = account }
+                continue
+            }
+            result.append(account)
+        }
+        for provider in TrackedProvider.allCases where !result.contains(where: { $0.provider == provider && $0.isDefault }) {
+            result.insert(ProviderAccount.defaultAccount(for: provider), at: 0)
+        }
+        return sorted(result)
+    }
+
+    public static func saveToDefaults(_ accounts: [ProviderAccount]) {
+        if let data = try? JSONEncoder().encode(sorted(accounts)) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+
+    public static func accounts(for provider: TrackedProvider, in accounts: [ProviderAccount]) -> [ProviderAccount] {
+        sorted(accounts.filter { $0.provider == provider })
+    }
+
+    public static func addAccount(
+        for provider: TrackedProvider,
+        label: String,
+        configDirectory: String? = nil,
+        customDropInPath: String? = nil,
+        to existingAccounts: [ProviderAccount]
+    ) -> (accounts: [ProviderAccount], account: ProviderAccount)? {
+        guard accounts(for: provider, in: existingAccounts).count < maxAccountsPerProvider else { return nil }
+        let account = ProviderAccount(
+            id: ProviderAccount.makeID(for: provider),
+            provider: provider,
+            label: label,
+            configDirectory: configDirectory,
+            customDropInPath: customDropInPath
+        )
+        return (sorted(existingAccounts + [account]), account)
+    }
+
+    public static func removeAccount(id: String, from accounts: [ProviderAccount]) -> [ProviderAccount] {
+        guard let target = accounts.first(where: { $0.id == id }), !target.isDefault else { return accounts }
+        return accounts.filter { $0.id != id }
+    }
+
+    public static func sorted(_ accounts: [ProviderAccount]) -> [ProviderAccount] {
+        let providerOrder = Dictionary(uniqueKeysWithValues: TrackedProvider.allCases.enumerated().map { ($1, $0) })
+        return accounts.sorted { lhs, rhs in
+            let lp = providerOrder[lhs.provider] ?? 0
+            let rp = providerOrder[rhs.provider] ?? 0
+            if lp != rp { return lp < rp }
+            if lhs.isDefault != rhs.isDefault { return lhs.isDefault }
+            let ll = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
+            if ll != .orderedSame { return ll == .orderedAscending }
+            return lhs.id < rhs.id
+        }
+    }
+}
+
 public extension Color {
     init?(agentPaceHex hex: String) {
         let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
@@ -850,17 +1032,43 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
 }
 
 public struct ProviderQuota: Sendable, Equatable, Identifiable {
-    public var id: String { provider.rawValue }
+    public var id: String { accountID }
     public let provider: TrackedProvider
+    public let accountID: String
+    public let accountLabel: String?
     public let session: QuotaWindowMetrics
     public let weekly: QuotaWindowMetrics
     public let updatedAt: Date?
 
-    public init(provider: TrackedProvider, session: QuotaWindowMetrics, weekly: QuotaWindowMetrics, updatedAt: Date?) {
+    public init(
+        provider: TrackedProvider,
+        accountID: String? = nil,
+        accountLabel: String? = nil,
+        session: QuotaWindowMetrics,
+        weekly: QuotaWindowMetrics,
+        updatedAt: Date?
+    ) {
         self.provider = provider
+        self.accountID = accountID ?? provider.rawValue
+        let trimmedLabel = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accountLabel = (trimmedLabel?.isEmpty ?? true) ? nil : trimmedLabel
         self.session = session
         self.weekly = weekly
         self.updatedAt = updatedAt
+    }
+
+    public var isDefaultAccount: Bool { accountID == provider.rawValue }
+
+    /// Display title for this account ("Codex" for the primary account, "Codex · Work" for extras).
+    public var displayTitle: String {
+        if isDefaultAccount { return provider.displayName }
+        let label = accountLabel ?? "Account"
+        return "\(provider.displayName) · \(label)"
+    }
+
+    /// Short account badge text, nil for the primary account.
+    public var accountBadgeLabel: String? {
+        isDefaultAccount ? nil : (accountLabel ?? "Account")
     }
 
     func hasValidTiming(at now: Date) -> Bool {
@@ -876,6 +1084,8 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
     public func projected(at date: Date) -> ProviderQuota {
         ProviderQuota(
             provider: provider,
+            accountID: accountID,
+            accountLabel: accountLabel,
             session: session.projected(at: date),
             weekly: weekly.projected(at: date),
             updatedAt: updatedAt
@@ -885,13 +1095,15 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
 
 public struct PaceSnapshot: Sendable, Equatable {
     public let generatedAt: Date?
-    public let providers: [TrackedProvider: ProviderQuota]
+    /// Keyed by opaque account ID. The primary account for a provider uses the provider raw value
+    /// (e.g. "codex"), so snapshots saved before multi-account support decode unchanged.
+    public let providers: [String: ProviderQuota]
     public let isLiveData: Bool
     public let settings: WidgetDisplaySettings
 
     public init(
         generatedAt: Date?,
-        providers: [TrackedProvider: ProviderQuota],
+        providers: [String: ProviderQuota],
         isLiveData: Bool = true,
         settings: WidgetDisplaySettings = WidgetDisplaySettings()
     ) {
@@ -901,12 +1113,26 @@ public struct PaceSnapshot: Sendable, Equatable {
         self.settings = settings
     }
 
+    public init(
+        generatedAt: Date?,
+        providerQuotas: [ProviderQuota],
+        isLiveData: Bool = true,
+        settings: WidgetDisplaySettings = WidgetDisplaySettings()
+    ) {
+        var map: [String: ProviderQuota] = [:]
+        map.reserveCapacity(providerQuotas.count)
+        for quota in providerQuotas {
+            map[quota.accountID] = quota
+        }
+        self.init(generatedAt: generatedAt, providers: map, isLiveData: isLiveData, settings: settings)
+    }
+
     public func withSettings(_ newSettings: WidgetDisplaySettings) -> PaceSnapshot {
         PaceSnapshot(generatedAt: generatedAt, providers: providers, isLiveData: isLiveData, settings: newSettings)
     }
 
     public func projected(at date: Date) -> PaceSnapshot {
-        var projectedProviders: [TrackedProvider: ProviderQuota] = [:]
+        var projectedProviders: [String: ProviderQuota] = [:]
         projectedProviders.reserveCapacity(providers.count)
         for (key, value) in providers {
             projectedProviders[key] = value.projected(at: date)
@@ -916,16 +1142,52 @@ public struct PaceSnapshot: Sendable, Equatable {
 
     public static let unavailable = PaceSnapshot(generatedAt: nil, providers: [:], isLiveData: false)
 
-    public func quota(for provider: TrackedProvider) -> ProviderQuota? {
-        providers[provider]
+    /// Returns the primary account for a provider, or a specific account when `accountID` is supplied.
+    public func quota(for provider: TrackedProvider, accountID: String? = nil) -> ProviderQuota? {
+        if let accountID, let exact = providers[accountID] { return exact }
+        if let primary = providers[provider.rawValue] { return primary }
+        return providers.values
+            .filter { $0.provider == provider }
+            .sorted { lhs, rhs in
+                if lhs.isDefaultAccount != rhs.isDefaultAccount { return lhs.isDefaultAccount }
+                return lhs.accountID < rhs.accountID
+            }
+            .first
     }
 
-    /// Shows actual enabled providers present in the snapshot, preserving canonical order.
+    public func quota(forAccountID accountID: String) -> ProviderQuota? {
+        providers[accountID]
+    }
+
+    /// All accounts for a provider in deterministic order (primary first).
+    public func quotas(for provider: TrackedProvider) -> [ProviderQuota] {
+        providers.values
+            .filter { $0.provider == provider }
+            .sorted { lhs, rhs in
+                if lhs.isDefaultAccount != rhs.isDefaultAccount { return lhs.isDefaultAccount }
+                let comparison = lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle)
+                if comparison != .orderedSame { return comparison == .orderedAscending }
+                return lhs.accountID < rhs.accountID
+            }
+    }
+
+    /// Shows every enabled provider account present in the snapshot, preserving provider order
+    /// and keeping the primary account first within each provider.
     public var orderedProviders: [ProviderQuota] {
-        TrackedProvider.allCases.compactMap { prov -> ProviderQuota? in
-            guard settings.isProviderEnabled(prov) else { return nil }
-            return providers[prov]
+        var result: [ProviderQuota] = []
+        for provider in TrackedProvider.allCases where settings.isProviderEnabled(provider) {
+            result.append(contentsOf: quotas(for: provider))
         }
+        return result
+    }
+
+    /// All accounts present in the snapshot regardless of enablement.
+    public var allAccounts: [ProviderQuota] {
+        var result: [ProviderQuota] = []
+        for provider in TrackedProvider.allCases {
+            result.append(contentsOf: quotas(for: provider))
+        }
+        return result
     }
 
     public func isStale(at now: Date, threshold: TimeInterval = 45 * 60) -> Bool {
@@ -949,19 +1211,19 @@ public struct PaceSnapshot: Sendable, Equatable {
             return PaceSnapshot(
                 generatedAt: now,
                 providers: [
-                    .codex: ProviderQuota(
+                    "codex": ProviderQuota(
                         provider: .codex,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 99, timeLeftPercent: 93, resetsAt: now.addingTimeInterval(4 * 3600 + 39 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 15, timeLeftPercent: 61, resetsAt: now.addingTimeInterval(4 * 86400 + 7 * 3600), windowMinutes: 10080),
                         updatedAt: now
                     ),
-                    .claude: ProviderQuota(
+                    "claude": ProviderQuota(
                         provider: .claude,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 99, timeLeftPercent: 89, resetsAt: now.addingTimeInterval(4 * 3600 + 26 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 1, timeLeftPercent: 40, resetsAt: now.addingTimeInterval(2 * 86400 + 19 * 3600), windowMinutes: 10080),
                         updatedAt: now
                     ),
-                    .antigravity: ProviderQuota(
+                    "antigravity": ProviderQuota(
                         provider: .antigravity,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 92, timeLeftPercent: 90, resetsAt: now.addingTimeInterval(4 * 3600 + 29 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 86, timeLeftPercent: 83, resetsAt: now.addingTimeInterval(5 * 86400 + 20 * 3600), windowMinutes: 10080),
@@ -974,19 +1236,19 @@ public struct PaceSnapshot: Sendable, Equatable {
             return PaceSnapshot(
                 generatedAt: now,
                 providers: [
-                    .codex: ProviderQuota(
+                    "codex": ProviderQuota(
                         provider: .codex,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 22, timeLeftPercent: 58, resetsAt: now.addingTimeInterval(2 * 3600 + 54 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 8, timeLeftPercent: 51, resetsAt: now.addingTimeInterval(3 * 86400 + 14 * 3600), windowMinutes: 10080),
                         updatedAt: now
                     ),
-                    .claude: ProviderQuota(
+                    "claude": ProviderQuota(
                         provider: .claude,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 14, timeLeftPercent: 46, resetsAt: now.addingTimeInterval(2 * 3600 + 18 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 3, timeLeftPercent: 38, resetsAt: now.addingTimeInterval(2 * 86400 + 15 * 3600), windowMinutes: 10080),
                         updatedAt: now
                     ),
-                    .antigravity: ProviderQuota(
+                    "antigravity": ProviderQuota(
                         provider: .antigravity,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 44, timeLeftPercent: 48, resetsAt: now.addingTimeInterval(2 * 3600 + 24 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 61, timeLeftPercent: 64, resetsAt: now.addingTimeInterval(4 * 86400 + 11 * 3600), windowMinutes: 10080),
@@ -999,19 +1261,19 @@ public struct PaceSnapshot: Sendable, Equatable {
             return PaceSnapshot(
                 generatedAt: now,
                 providers: [
-                    .codex: ProviderQuota(
+                    "codex": ProviderQuota(
                         provider: .codex,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 100, timeLeftPercent: 98, resetsAt: now.addingTimeInterval(4 * 3600 + 54 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 94, timeLeftPercent: 86, resetsAt: now.addingTimeInterval(6 * 86400 + 1 * 3600), windowMinutes: 10080),
                         updatedAt: now
                     ),
-                    .claude: ProviderQuota(
+                    "claude": ProviderQuota(
                         provider: .claude,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 97, timeLeftPercent: 88, resetsAt: now.addingTimeInterval(4 * 3600 + 24 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 88, timeLeftPercent: 82, resetsAt: now.addingTimeInterval(5 * 86400 + 18 * 3600), windowMinutes: 10080),
                         updatedAt: now
                     ),
-                    .antigravity: ProviderQuota(
+                    "antigravity": ProviderQuota(
                         provider: .antigravity,
                         session: QuotaWindowMetrics(label: "Session", shortWindow: "5h", leftPercent: 96, timeLeftPercent: 94, resetsAt: now.addingTimeInterval(4 * 3600 + 42 * 60), windowMinutes: 300),
                         weekly: QuotaWindowMetrics(label: "Weekly", shortWindow: "7d", leftPercent: 91, timeLeftPercent: 90, resetsAt: now.addingTimeInterval(6 * 86400 + 7 * 3600), windowMinutes: 10080),
