@@ -101,42 +101,55 @@ enum AgentPaceEntryPoint {
 // MARK: - SwiftUI macOS App (Main Studio Window + Live Menu Bar Extra)
 
 struct AgentPaceApp: App {
-    @StateObject private var model = StudioViewModel()
+    // Plain reference (NOT @StateObject on App) so UI state mutations never invalidate the macOS AppGraph scene list.
+    private let model = StudioViewModel.shared
+    @AppStorage("agentpace.menuBarEnabled.v2") private var menuBarEnabled: Bool = true
 
     var body: some Scene {
         WindowGroup("AgentPace", id: "studio") {
             StudioRootView(model: model)
                 .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
+                .task {
+                    await model.refreshOnLaunchIfNeeded()
+                }
         }
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("AgentPace") {
                 Button("Sync & Reload Now") {
-                    Task { await model.refreshNow(forceReload: true) }
+                    Task { await StudioViewModel.shared.refreshNow(forceReload: true) }
                 }
                 .keyboardShortcut("r", modifiers: .command)
 
                 Button("Export Retina Showcase PNG…") {
-                    model.exportShowcaseImage()
+                    StudioViewModel.shared.exportShowcaseImage()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             }
         }
 
-        MenuBarExtra(isInserted: $model.menuBarPrefs.enabled) {
+        MenuBarExtra(isInserted: $menuBarEnabled) {
             MenuBarPopoverView(model: model)
         } label: {
-            let quota = model.menuBarQuota
-            let img = MenuBarLabelRenderer.render(
-                quota: quota,
-                prefs: model.menuBarPrefs,
-                displaySettings: model.displaySettings,
-                now: model.clockNow
-            )
-            Image(nsImage: img)
+            MenuBarStatusLabelView(model: model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct MenuBarStatusLabelView: View {
+    @ObservedObject var model: StudioViewModel
+
+    var body: some View {
+        let quota = model.menuBarQuota
+        let img = MenuBarLabelRenderer.render(
+            quota: quota,
+            prefs: model.menuBarPrefs,
+            displaySettings: model.displaySettings,
+            now: model.clockNow
+        )
+        Image(nsImage: img)
     }
 }
 
@@ -295,6 +308,8 @@ enum ShowcaseWidgetKind: String, CaseIterable, Identifiable {
 
 @MainActor
 final class StudioViewModel: ObservableObject {
+    static let shared = StudioViewModel()
+
     @Published var selection: SidebarDestination? = .widgets
     @Published var sidebarSearch: String = ""
 
@@ -305,7 +320,7 @@ final class StudioViewModel: ObservableObject {
     @Published var backdrop: StageBackdrop = .sequoia
     @Published var appearance: WidgetAppearanceMode = .light
     @Published var isSyncing: Bool = false
-    @Published var lastSyncSummary: String = "Starting…"
+    @Published var lastSyncSummary: String = "Ready"
     @Published var lastSyncMs: Int?
     @Published var launchAgentInstalled: Bool = false
     @Published var launchAtLogin: Bool = SystemIntegrationHelper.isLaunchAtLoginEnabled
@@ -330,15 +345,23 @@ final class StudioViewModel: ObservableObject {
     private let watcher = SnapshotDirectoryWatcher()
     private var clockTimer: Timer?
     private var autoRefreshTimer: Timer?
+    private var hasRunInitialLaunchSync: Bool = false
 
     init() {
+        UserDefaults.standard.set(menuBarPrefs.enabled, forKey: "agentpace.menuBarEnabled.v2")
         checkLaunchAgent()
         startWatchers()
         if generalPrefs.httpServerEnabled {
             startHTTPServer()
         }
+    }
+
+    func refreshOnLaunchIfNeeded() async {
+        guard !hasRunInitialLaunchSync else { return }
+        hasRunInitialLaunchSync = true
         QuotaNotificationManager.shared.requestAuthorizationIfNeeded()
-        Task { await refreshNow(forceReload: true) }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        await refreshNow(forceReload: true)
     }
 
     var activeSnapshot: PaceSnapshot {
@@ -381,6 +404,7 @@ final class StudioViewModel: ObservableObject {
 
     func saveMenuBarPrefs() {
         menuBarPrefs.saveToDefaults()
+        UserDefaults.standard.set(menuBarPrefs.enabled, forKey: "agentpace.menuBarEnabled.v2")
     }
 
     func saveNotificationPrefs() {
