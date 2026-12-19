@@ -8,7 +8,7 @@ Cross-platform AgentPace targets share one zero-dependency TypeScript core for q
 | Shared Studio UI + widgets | [`ui/`](ui/) | Preact + Vite, 6 widget layouts |
 | Web / PWA | [`web/`](web/) | Installable dashboard deployed from the shared UI |
 | Desktop (Windows / Linux / macOS) | [`desktop/`](desktop/) | Tauri v2 tray app, Studio window, popover, floating widget windows |
-| Android | [`android/`](android/) | Tauri v2 shell + native Kotlin home-screen widget |
+| Android | [`android/`](android/) | Tauri v2 shell + native Kotlin home-screen widget (Keystore-encrypted secrets, CI APK) |
 
 ## Quick start
 
@@ -57,6 +57,9 @@ On desktop, the Widgets page can pin any layout to a borderless, always-on-top w
 - Typecheck: `npm run typecheck` and `npx tsc --noEmit -p ui`
 - Desktop check: `cargo check --manifest-path desktop/src-tauri/Cargo.toml`
 - Desktop smoke: `npx tauri build --debug --no-bundle` then run the binary
+- Android check (host typecheck): `cargo check --manifest-path android/src-tauri/Cargo.toml`
+- Android APK: `npx tauri android build --debug --apk --target aarch64` (requires Android SDK/NDK + JDK 21; built in CI on Ubuntu)
+- Android secrets: `SecretStore.kt` stores provider keys encrypted with an AES-256-GCM key held in Android Keystore; the Rust shell reaches it through the JNI bridge.
 - UI screenshots: `node scripts/screenshots.mjs` (requires the web build served on `127.0.0.1:5182` and Google Chrome or `CHROME_PATH`)
 
 Screenshots are written to `build/screenshots/cross-*.png` (gitignored).

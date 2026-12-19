@@ -1,0 +1,15 @@
+{
+  "name": "@agentpace/android",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri android dev",
+    "build": "tauri android build",
+    "init": "tauri android init --ci",
+    "typecheck": "cargo check --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

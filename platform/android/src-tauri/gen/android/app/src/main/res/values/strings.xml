@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">AgentPace</string>
+    <string name="main_activity_title">AgentPace</string>
+    <string name="widget_title">AgentPace</string>
+    <string name="widget_description">Session and weekly quota pace for your AI coding tools</string>
+    <string name="widget_empty">Open AgentPace to connect a provider</string>
+</resources>

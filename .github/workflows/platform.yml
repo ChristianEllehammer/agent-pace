@@ -72,3 +72,34 @@ jobs:
             platform/desktop/src-tauri/target/release/bundle/**
             platform/desktop/src-tauri/target/release/AgentPace*
           if-no-files-found: warn
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install Android platform, build tools and NDK
+        run: sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;29.0.13846066"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: platform/android/src-tauri
+      - run: npm ci --prefix platform
+      - name: Build Android APK
+        run: npm run build --prefix platform/android -- --debug --apk --target aarch64 --ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentpace-android
+          path: platform/android/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
