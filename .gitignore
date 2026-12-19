@@ -10,5 +10,6 @@ xcuserdata/
 ._*
 
 # Local config / temp
+.claude/
 *.tmp
 *.log

@@ -221,6 +221,8 @@ Pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first 
 
 AgentPace was inspired by **[CodexBar](https://github.com/steipete/CodexBar)** by **[Peter Steinberger (@steipete)](https://github.com/steipete)**. Huge thanks to Peter for pioneering macOS AI quota tracking and inspiring this minimal, standalone Notification Center & iPhone take.
 
+Provider names, logos, and brand icons are trademarks of their respective owners and are used only to identify the services AgentPace monitors. AgentPace is not affiliated with or endorsed by any of them.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
