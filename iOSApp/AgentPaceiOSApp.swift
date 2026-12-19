@@ -168,11 +168,14 @@ struct MobileWidgetsGalleryView: View {
                     }
 
                     // All 6 Home Screen Widgets
+                    widgetPreview("09 · Raycast Matrix (All 3)", height: 158) {
+                        CompactAllWidgetView(snapshot: snap, now: now)
+                    }
+                    widgetPreview("02 · Monochrome Split", height: 158) {
+                        DualSplitTilesWidgetView(quota: quota, now: now, settings: snap.settings)
+                    }
                     widgetPreview("01 · Pace-Tick Bars", height: 158) {
                         PaceTickBarsWidgetView(quota: quota, now: now, settings: snap.settings)
-                    }
-                    widgetPreview("02 · Dual Split Tiles", height: 158) {
-                        DualSplitTilesWidgetView(quota: quota, now: now, settings: snap.settings)
                     }
                     widgetPreview("03 · Native Twin Rings", height: 158) {
                         NativeTwinRingsWidgetView(quota: quota, now: now, settings: snap.settings)
@@ -180,10 +183,7 @@ struct MobileWidgetsGalleryView: View {
                     widgetPreview("08 · Countdown Timeline", height: 158) {
                         CountdownTimelineWidgetView(quota: quota, now: now, settings: snap.settings)
                     }
-                    widgetPreview("09 · 3-in-1 Compact Stack", height: 158) {
-                        CompactAllWidgetView(snapshot: snap, now: now)
-                    }
-                    widgetPreview("10 · All-in-One Overview (Large)", height: 332) {
+                    widgetPreview("10 · Raycast Matrix Large", height: 332) {
                         LargeAllWidgetView(snapshot: snap, now: now)
                     }
                 }
@@ -222,8 +222,8 @@ struct MobileWidgetsGalleryView: View {
                     .frame(height: height)
                     .background(
                         forceDark
-                            ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
-                            : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.96)
+                            ? LinearGradient(colors: [Color(red: 0.086, green: 0.090, blue: 0.106), Color(red: 0.063, green: 0.067, blue: 0.078)], startPoint: .top, endPoint: .bottom)
+                            : LinearGradient(colors: [Color.white, Color(red: 0.961, green: 0.965, blue: 0.973)], startPoint: .top, endPoint: .bottom)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
@@ -242,18 +242,18 @@ struct MobileSyncView: View {
                 Section("Presets") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
+                            Button("Raycast") {
+                                model.displaySettings = model.displaySettings.applyingPreset(.raycastPreset)
+                                model.applyDisplaySettings()
+                            }
+                            .buttonStyle(.bordered)
+                            Button("OpenAI Mono") {
+                                model.displaySettings = model.displaySettings.applyingPreset(.openAIMonoPreset)
+                                model.applyDisplaySettings()
+                            }
+                            .buttonStyle(.bordered)
                             Button("Minimal") {
                                 model.displaySettings = model.displaySettings.applyingPreset(.minimalPreset)
-                                model.applyDisplaySettings()
-                            }
-                            .buttonStyle(.bordered)
-                            Button("Icon Only") {
-                                model.displaySettings = model.displaySettings.applyingPreset(.iconOnlyPreset)
-                                model.applyDisplaySettings()
-                            }
-                            .buttonStyle(.bordered)
-                            Button("Ultra-Zen") {
-                                model.displaySettings = model.displaySettings.applyingPreset(.ultraZenPreset)
                                 model.applyDisplaySettings()
                             }
                             .buttonStyle(.bordered)
@@ -267,6 +267,11 @@ struct MobileSyncView: View {
                 }
 
                 Section("Text & Labels") {
+                    Picker("Window Label Style", selection: $model.displaySettings.windowLabelStyle) {
+                        ForEach(WindowLabelStyle.allCases) { style in
+                            Text(style.rawValue).tag(style)
+                        }
+                    }
                     Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
                     Toggle("Header subtitle", isOn: $model.displaySettings.showHeaderSubtitle)
                     Toggle("Section / column headers", isOn: $model.displaySettings.showColumnHeaders)
@@ -280,6 +285,7 @@ struct MobileSyncView: View {
 
                 Section("Visuals & Format") {
                     Toggle("Provider icons", isOn: $model.displaySettings.showProviderIcons)
+                    Toggle("Sculpted corner icon indent", isOn: $model.displaySettings.useSculptedIconNotch)
                     Toggle("Even-pace target tick", isOn: $model.displaySettings.showPaceTick)
                     Toggle("Deficit hatch strip", isOn: $model.displaySettings.showDeficitHatch)
                     Toggle("Weekly workday ticks", isOn: $model.displaySettings.showWorkdayTicks)

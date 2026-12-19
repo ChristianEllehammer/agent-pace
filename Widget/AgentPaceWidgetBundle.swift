@@ -189,8 +189,8 @@ struct DualSplitTilesWidget: Widget {
             DualSplitTilesWidgetView(quota: entry.quota, now: entry.date, settings: entry.settings)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("02 · Dual Split Tiles")
-        .description("Session and Weekly side-by-side with large scannable percentages.")
+        .configurationDisplayName("02 · Monochrome Split")
+        .description("Editorial monochrome Session & Weekly hero numerals with calm reset schedule.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -234,8 +234,8 @@ struct CompactAllWidget: Widget {
             CompactAllWidgetView(snapshot: entry.snapshot, now: entry.date)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("09 · 3-in-1 Compact Stack")
-        .description("Codex, Claude, and Antigravity together in one medium widget.")
+        .configurationDisplayName("09 · Raycast Matrix")
+        .description("Command-palette dense rows for Codex, Claude, and Antigravity with surgical pace bars.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -249,8 +249,8 @@ struct LargeAllWidget: Widget {
             LargeAllWidgetView(snapshot: entry.snapshot, now: entry.date)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("10 · All-in-One Overview")
-        .description("Full Session & Weekly remaining, pace, and resets for all 3 providers.")
+        .configurationDisplayName("10 · Raycast Matrix Large")
+        .description("Full Session & Weekly monochrome numerals, surgical pace bars, and resets for all 3 providers.")
         .supportedFamilies([.systemLarge])
         .contentMarginsDisabled()
     }

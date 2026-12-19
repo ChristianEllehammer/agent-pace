@@ -260,34 +260,34 @@ enum DataPreviewMode: String, CaseIterable, Identifiable {
 }
 
 enum ShowcaseWidgetKind: String, CaseIterable, Identifiable {
-    case paceTickBars = "01"
+    case compactAll = "09"
     case dualSplitTiles = "02"
+    case paceTickBars = "01"
     case nativeTwinRings = "03"
     case countdownTimeline = "08"
-    case compactAll = "09"
     case largeAll = "10"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .compactAll: return "09 · Raycast Matrix"
+        case .dualSplitTiles: return "02 · Monochrome Split"
         case .paceTickBars: return "01 · Pace-Tick Bars"
-        case .dualSplitTiles: return "02 · Dual Split Tiles"
         case .nativeTwinRings: return "03 · Native Twin Rings"
         case .countdownTimeline: return "08 · Countdown Timeline"
-        case .compactAll: return "09 · 3-in-1 Compact Stack"
-        case .largeAll: return "10 · All-in-One Overview"
+        case .largeAll: return "10 · Raycast Matrix Large"
         }
     }
 
     var tagline: String {
         switch self {
-        case .paceTickBars: return "Remaining %, even-pace tick, hatched deficit, exact reset."
-        case .dualSplitTiles: return "Side-by-side Session & Weekly hero numerals."
+        case .compactAll: return "Command-palette rows for all 3 providers · pure ink numerals & surgical bars."
+        case .dualSplitTiles: return "OpenAI-inspired monochrome editorial split · calm hero numerals & pill bars."
+        case .paceTickBars: return "Clean hairline-split Session & Weekly bars with mono reset times."
         case .nativeTwinRings: return "Apple Watch rings with an even-pace dot on each track."
         case .countdownTimeline: return "Reset schedule front-and-center with quota & pace."
-        case .compactAll: return "All 3 providers in a single Medium widget."
-        case .largeAll: return "One Large widget with full resets & pace for all 3."
+        case .largeAll: return "Spacious Large matrix with full countdowns & reset clocks for all 3."
         }
     }
 
@@ -1358,18 +1358,18 @@ struct CustomizePane: View {
                     }
                     Spacer()
                     HStack(spacing: 6) {
+                        Button("Raycast") {
+                            model.displaySettings = model.displaySettings.applyingPreset(.raycastPreset)
+                            model.applyDisplaySettings()
+                        }
+                        .buttonStyle(.bordered)
+                        Button("OpenAI Mono") {
+                            model.displaySettings = model.displaySettings.applyingPreset(.openAIMonoPreset)
+                            model.applyDisplaySettings()
+                        }
+                        .buttonStyle(.bordered)
                         Button("Minimal") {
                             model.displaySettings = model.displaySettings.applyingPreset(.minimalPreset)
-                            model.applyDisplaySettings()
-                        }
-                        .buttonStyle(.bordered)
-                        Button("Icon Only") {
-                            model.displaySettings = model.displaySettings.applyingPreset(.iconOnlyPreset)
-                            model.applyDisplaySettings()
-                        }
-                        .buttonStyle(.bordered)
-                        Button("Ultra-Zen") {
-                            model.displaySettings = model.displaySettings.applyingPreset(.ultraZenPreset)
                             model.applyDisplaySettings()
                         }
                         .buttonStyle(.bordered)
@@ -1400,11 +1400,16 @@ struct CustomizePane: View {
                             )
                         WidgetKindRouter(kind: previewKind, snapshot: snap, quota: quota, now: model.clockNow)
                             .frame(width: 338, height: 158)
-                            .background(Color(nsColor: .windowBackgroundColor).opacity(0.95))
+                            .background(
+                                model.appearance == .light
+                                    ? LinearGradient(colors: [Color.white, Color(red: 0.961, green: 0.965, blue: 0.973)], startPoint: .top, endPoint: .bottom)
+                                    : LinearGradient(colors: [Color(red: 0.086, green: 0.090, blue: 0.106), Color(red: 0.063, green: 0.067, blue: 0.078)], startPoint: .top, endPoint: .bottom)
+                            )
+                            .environment(\.colorScheme, model.appearance == .light ? .light : .dark)
                             .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
+                                    .strokeBorder(model.appearance == .light ? Color.black.opacity(0.08) : Color.white.opacity(0.12), lineWidth: 0.8)
                             )
                             .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
                             .padding(12)
@@ -1413,6 +1418,26 @@ struct CustomizePane: View {
 
                 SettingsCard("Text & Labels") {
                     VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Window label style")
+                                Text("Choose subtle icons, micro 5H/7D tags, whisper text, or full Session/Weekly labels.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Picker("Window label style", selection: $model.displaySettings.windowLabelStyle) {
+                                ForEach(WindowLabelStyle.allCases) { style in
+                                    Text(style.rawValue).tag(style)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .frame(width: 175)
+                        }
+
+                        Divider()
+
                         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 10) {
                             Toggle("Header title", isOn: $model.displaySettings.showHeaderTitle)
                             Toggle("Header subtitle", isOn: $model.displaySettings.showHeaderSubtitle)
@@ -1424,7 +1449,7 @@ struct CustomizePane: View {
                             Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
                             Toggle("Depletion forecast text", isOn: $model.displaySettings.showForecastText)
                         }
-                        Text("Tip: Turn off \"Provider names\" (or click \"Icon Only\") to collapse the top header row and tuck the icon inline with zero wasted space.")
+                        Text("Tip: Raycast uses pure monochrome ink numerals with surgical status bars; switch to OpenAI Mono for pure ink bars too.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -1434,6 +1459,7 @@ struct CustomizePane: View {
                     VStack(alignment: .leading, spacing: 12) {
                         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 10) {
                             Toggle("Provider icons", isOn: $model.displaySettings.showProviderIcons)
+                            Toggle("Sculpted corner icon indent", isOn: $model.displaySettings.useSculptedIconNotch)
                             Toggle("Even-pace target tick / dot", isOn: $model.displaySettings.showPaceTick)
                             Toggle("Deficit hatch strip", isOn: $model.displaySettings.showDeficitHatch)
                             Toggle("Weekly workday ticks", isOn: $model.displaySettings.showWorkdayTicks)
@@ -1451,7 +1477,7 @@ struct CustomizePane: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 310)
+                            .frame(width: 390)
                         }
                     }
                 }
@@ -2485,9 +2511,17 @@ struct ShowcaseCardView: View {
     @ViewBuilder
     private var widgetSurface: some View {
         if preferredScheme == .dark {
-            Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.94)
+            LinearGradient(
+                colors: [Color(red: 0.086, green: 0.090, blue: 0.106), Color(red: 0.063, green: 0.067, blue: 0.078)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         } else if preferredScheme == .light {
-            Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.95)
+            LinearGradient(
+                colors: [Color.white, Color(red: 0.961, green: 0.965, blue: 0.973)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         } else {
             Rectangle().fill(.regularMaterial)
         }
@@ -2648,8 +2682,8 @@ struct WidgetInspectorSheet: View {
                     .frame(width: kind.widgetSize.width, height: kind.widgetSize.height)
                     .background(
                         scheme == .dark
-                            ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
-                            : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.95)
+                            ? LinearGradient(colors: [Color(red: 0.086, green: 0.090, blue: 0.106), Color(red: 0.063, green: 0.067, blue: 0.078)], startPoint: .top, endPoint: .bottom)
+                            : LinearGradient(colors: [Color.white, Color(red: 0.961, green: 0.965, blue: 0.973)], startPoint: .top, endPoint: .bottom)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                     .overlay(
@@ -2719,25 +2753,22 @@ enum ShowcaseExporter {
 
                 HStack(alignment: .top, spacing: 20) {
                     VStack(spacing: 18) {
-                        exportCard("01 · Pace-Tick Bars", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            PaceTickBarsWidgetView(quota: quota, now: now, settings: snapshot.settings)
+                        exportCard("09 · Raycast Matrix (All 3)", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
+                            CompactAllWidgetView(snapshot: snapshot, now: now)
                         }
-                        exportCard("02 · Dual Split Tiles", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
+                        exportCard("02 · Monochrome Split", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
                             DualSplitTilesWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
-                        exportCard("03 · Native Twin Rings", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            NativeTwinRingsWidgetView(quota: quota, now: now, settings: snapshot.settings)
+                        exportCard("01 · Pace-Tick Bars", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
+                            PaceTickBarsWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
                     }
 
                     VStack(spacing: 18) {
-                        exportCard("08 · Countdown Timeline", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            CountdownTimelineWidgetView(quota: quota, now: now, settings: snapshot.settings)
+                        exportCard("03 · Native Twin Rings", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
+                            NativeTwinRingsWidgetView(quota: quota, now: now, settings: snapshot.settings)
                         }
-                        exportCard("09 · 3-in-1 Compact Stack", size: CGSize(width: 338, height: 158), scheme: colorScheme) {
-                            CompactAllWidgetView(snapshot: snapshot, now: now)
-                        }
-                        exportCard("10 · All-in-One Overview (Large)", size: CGSize(width: 338, height: 332), scheme: colorScheme) {
+                        exportCard("10 · Raycast Matrix Large", size: CGSize(width: 338, height: 334), scheme: colorScheme) {
                             LargeAllWidgetView(snapshot: snapshot, now: now)
                         }
                     }
@@ -2781,13 +2812,13 @@ enum ShowcaseExporter {
                 .frame(width: size.width, height: size.height)
                 .background(
                     scheme == .dark
-                        ? Color(red: 0.118, green: 0.125, blue: 0.149).opacity(0.95)
-                        : Color(red: 0.988, green: 0.988, blue: 0.996).opacity(0.96)
+                        ? LinearGradient(colors: [Color(red: 0.086, green: 0.090, blue: 0.106), Color(red: 0.063, green: 0.067, blue: 0.078)], startPoint: .top, endPoint: .bottom)
+                        : LinearGradient(colors: [Color.white, Color(red: 0.961, green: 0.965, blue: 0.973)], startPoint: .top, endPoint: .bottom)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: WidgetLayout.outerRadius, style: .continuous)
-                        .stroke(Color.white.opacity(scheme == .dark ? 0.15 : 0.72), lineWidth: 1)
+                        .stroke(Color.white.opacity(scheme == .dark ? 0.12 : 0.72), lineWidth: 1)
                 )
                 .shadow(color: .black.opacity(0.32), radius: 14, y: 7)
         }

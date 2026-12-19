@@ -114,11 +114,28 @@ public enum ResetTimeStyle: String, CaseIterable, Codable, Sendable, Identifiabl
 }
 
 public enum PaceColorTheme: String, CaseIterable, Codable, Sendable, Identifiable {
-    case semantic = "Traffic Light"
+    case surgical = "Raycast"
+    case monochrome = "OpenAI Mono"
     case brand = "Provider Brand"
-    case monochrome = "Monochrome"
+    case semantic = "Classic"
 
     public var id: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "Raycast", "surgical":
+            self = .surgical
+        case "OpenAI Mono", "Monochrome", "monochrome":
+            self = .monochrome
+        case "Provider Brand", "brand":
+            self = .brand
+        case "Classic", "Traffic Light", "semantic":
+            self = .semantic
+        default:
+            self = .surgical
+        }
+    }
 }
 
 public enum PaceScheduleMode: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -133,6 +150,17 @@ public enum PaceScheduleMode: String, CaseIterable, Codable, Sendable, Identifia
         case .workdays5: return "5 workdays"
         }
     }
+}
+
+public enum WindowLabelStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case iconAndDuration = "Icon + 5h/7d"
+    case iconsOnly = "Pure Icons"
+    case microDuration = "5H / 7D"
+    case whisper = "Whisper (session)"
+    case standard = "Standard (Session)"
+    case hidden = "Hidden"
+
+    public var id: String { rawValue }
 }
 
 public struct QuotaWarningThresholds: Codable, Sendable, Equatable {
@@ -190,6 +218,7 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     public var showDeficitHatch: Bool
     public var showWorkdayTicks: Bool
     public var showWarningMarkers: Bool
+    public var useSculptedIconNotch: Bool
 
     // Format, Schedule & Palette
     public var showUsedPercent: Bool
@@ -197,6 +226,7 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     public var use24HourClock: Bool
     public var colorTheme: PaceColorTheme
     public var paceSchedule: PaceScheduleMode
+    public var windowLabelStyle: WindowLabelStyle
 
     // Provider Visibility, Accent Colors & Thresholds
     public var disabledProviders: [String]
@@ -205,25 +235,27 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     public var providerWarningOverrides: [String: ProviderWarningOverride]
 
     public init(
-        showHeaderTitle: Bool = true,
+        showHeaderTitle: Bool = false,
         showHeaderSubtitle: Bool = false,
-        showColumnHeaders: Bool = true,
+        showColumnHeaders: Bool = false,
         showWindowDurations: Bool = false,
-        showProviderNames: Bool = true,
+        showProviderNames: Bool = false,
         showPercentageText: Bool = true,
         showResetTime: Bool = true,
         showPaceLabels: Bool = false,
         showForecastText: Bool = false,
         showProviderIcons: Bool = true,
         showPaceTick: Bool = true,
-        showDeficitHatch: Bool = true,
+        showDeficitHatch: Bool = false,
         showWorkdayTicks: Bool = false,
         showWarningMarkers: Bool = false,
+        useSculptedIconNotch: Bool = false,
         showUsedPercent: Bool = false,
         resetTimeStyle: ResetTimeStyle = .both,
         use24HourClock: Bool = true,
-        colorTheme: PaceColorTheme = .semantic,
+        colorTheme: PaceColorTheme = .surgical,
         paceSchedule: PaceScheduleMode = .calendar7,
+        windowLabelStyle: WindowLabelStyle = .microDuration,
         disabledProviders: [String] = [],
         customAccentHex: [String: String] = [:],
         warningThresholds: QuotaWarningThresholds = QuotaWarningThresholds(),
@@ -243,11 +275,13 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         self.showDeficitHatch = showDeficitHatch
         self.showWorkdayTicks = showWorkdayTicks
         self.showWarningMarkers = showWarningMarkers
+        self.useSculptedIconNotch = useSculptedIconNotch
         self.showUsedPercent = showUsedPercent
         self.resetTimeStyle = resetTimeStyle
         self.use24HourClock = use24HourClock
         self.colorTheme = colorTheme
         self.paceSchedule = paceSchedule
+        self.windowLabelStyle = windowLabelStyle
         self.disabledProviders = disabledProviders
         self.customAccentHex = customAccentHex
         self.warningThresholds = warningThresholds
@@ -256,25 +290,27 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        showHeaderTitle = try c.decodeIfPresent(Bool.self, forKey: .showHeaderTitle) ?? true
+        showHeaderTitle = try c.decodeIfPresent(Bool.self, forKey: .showHeaderTitle) ?? false
         showHeaderSubtitle = try c.decodeIfPresent(Bool.self, forKey: .showHeaderSubtitle) ?? false
-        showColumnHeaders = try c.decodeIfPresent(Bool.self, forKey: .showColumnHeaders) ?? true
+        showColumnHeaders = try c.decodeIfPresent(Bool.self, forKey: .showColumnHeaders) ?? false
         showWindowDurations = try c.decodeIfPresent(Bool.self, forKey: .showWindowDurations) ?? false
-        showProviderNames = try c.decodeIfPresent(Bool.self, forKey: .showProviderNames) ?? true
+        showProviderNames = try c.decodeIfPresent(Bool.self, forKey: .showProviderNames) ?? false
         showPercentageText = try c.decodeIfPresent(Bool.self, forKey: .showPercentageText) ?? true
         showResetTime = try c.decodeIfPresent(Bool.self, forKey: .showResetTime) ?? true
         showPaceLabels = try c.decodeIfPresent(Bool.self, forKey: .showPaceLabels) ?? false
         showForecastText = try c.decodeIfPresent(Bool.self, forKey: .showForecastText) ?? false
         showProviderIcons = try c.decodeIfPresent(Bool.self, forKey: .showProviderIcons) ?? true
         showPaceTick = try c.decodeIfPresent(Bool.self, forKey: .showPaceTick) ?? true
-        showDeficitHatch = try c.decodeIfPresent(Bool.self, forKey: .showDeficitHatch) ?? true
+        showDeficitHatch = try c.decodeIfPresent(Bool.self, forKey: .showDeficitHatch) ?? false
         showWorkdayTicks = try c.decodeIfPresent(Bool.self, forKey: .showWorkdayTicks) ?? false
         showWarningMarkers = try c.decodeIfPresent(Bool.self, forKey: .showWarningMarkers) ?? false
+        useSculptedIconNotch = try c.decodeIfPresent(Bool.self, forKey: .useSculptedIconNotch) ?? false
         showUsedPercent = try c.decodeIfPresent(Bool.self, forKey: .showUsedPercent) ?? false
         resetTimeStyle = try c.decodeIfPresent(ResetTimeStyle.self, forKey: .resetTimeStyle) ?? .both
         use24HourClock = try c.decodeIfPresent(Bool.self, forKey: .use24HourClock) ?? true
-        colorTheme = try c.decodeIfPresent(PaceColorTheme.self, forKey: .colorTheme) ?? .semantic
+        colorTheme = try c.decodeIfPresent(PaceColorTheme.self, forKey: .colorTheme) ?? .surgical
         paceSchedule = try c.decodeIfPresent(PaceScheduleMode.self, forKey: .paceSchedule) ?? .calendar7
+        windowLabelStyle = try c.decodeIfPresent(WindowLabelStyle.self, forKey: .windowLabelStyle) ?? .microDuration
         disabledProviders = try c.decodeIfPresent([String].self, forKey: .disabledProviders) ?? []
         customAccentHex = try c.decodeIfPresent([String: String].self, forKey: .customAccentHex) ?? [:]
         warningThresholds = try c.decodeIfPresent(QuotaWarningThresholds.self, forKey: .warningThresholds) ?? QuotaWarningThresholds()
@@ -304,12 +340,14 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
     }
 
     // One-click curated presets (preserve user's provider enablement & custom colors)
-    public static var minimalPreset: WidgetDisplaySettings {
+
+    /// Default Raycast Matrix precision: pure ink numerals, surgical status bars, zero dead space.
+    public static var raycastPreset: WidgetDisplaySettings {
         WidgetDisplaySettings()
     }
 
-    /// Shows only the provider icon inline (collapses top header row so zero space is wasted).
-    public static var iconOnlyPreset: WidgetDisplaySettings {
+    /// OpenAI Brand radical monochrome restraint: pure ink numerals, pure ink pill tracks, calm editorial rhythm.
+    public static var openAIMonoPreset: WidgetDisplaySettings {
         WidgetDisplaySettings(
             showHeaderTitle: false,
             showHeaderSubtitle: false,
@@ -322,29 +360,45 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
             showForecastText: false,
             showProviderIcons: true,
             showPaceTick: true,
-            showDeficitHatch: true,
+            showDeficitHatch: false,
             showWorkdayTicks: false,
-            showWarningMarkers: false
+            showWarningMarkers: false,
+            useSculptedIconNotch: false,
+            colorTheme: .monochrome,
+            windowLabelStyle: .microDuration
         )
     }
 
-    public static var ultraZenPreset: WidgetDisplaySettings {
+    /// Minimal preset with provider names & subtle 5h/7d headers.
+    public static var minimalPreset: WidgetDisplaySettings {
         WidgetDisplaySettings(
-            showHeaderTitle: false,
+            showHeaderTitle: true,
             showHeaderSubtitle: false,
-            showColumnHeaders: false,
+            showColumnHeaders: true,
             showWindowDurations: false,
-            showProviderNames: false,
+            showProviderNames: true,
             showPercentageText: true,
             showResetTime: true,
             showPaceLabels: false,
             showForecastText: false,
             showProviderIcons: true,
             showPaceTick: true,
-            showDeficitHatch: true,
+            showDeficitHatch: false,
             showWorkdayTicks: false,
-            showWarningMarkers: false
+            showWarningMarkers: false,
+            useSculptedIconNotch: false,
+            colorTheme: .surgical,
+            windowLabelStyle: .microDuration
         )
+    }
+
+    /// Sculpted top-left corner icon indent (zero wasted top strip) with subtle icon + 5h/7d window labels.
+    public static var iconOnlyPreset: WidgetDisplaySettings {
+        raycastPreset
+    }
+
+    public static var ultraZenPreset: WidgetDisplaySettings {
+        openAIMonoPreset
     }
 
     public static var detailedPreset: WidgetDisplaySettings {
@@ -362,7 +416,10 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
             showPaceTick: true,
             showDeficitHatch: true,
             showWorkdayTicks: true,
-            showWarningMarkers: true
+            showWarningMarkers: true,
+            useSculptedIconNotch: false,
+            colorTheme: .surgical,
+            windowLabelStyle: .standard
         )
     }
 
@@ -377,14 +434,28 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable {
         return copy
     }
 
-    public static let defaultsKey = "agentpace.displaySettings.v1"
+    public static let defaultsKey = "agentpace.displaySettings.v2"
+    private static let legacyDefaultsKey = "agentpace.displaySettings.v1"
 
     public static func loadFromDefaults() -> WidgetDisplaySettings {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode(WidgetDisplaySettings.self, from: data) else {
-            return WidgetDisplaySettings()
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let decoded = try? JSONDecoder().decode(WidgetDisplaySettings.self, from: data) {
+            return decoded
         }
-        return decoded
+        // Migrate provider enablement, custom colors, clock & pace schedule from v1 while adopting the new Raycast default aesthetic.
+        if let legacyData = UserDefaults.standard.data(forKey: legacyDefaultsKey),
+           let legacy = try? JSONDecoder().decode(WidgetDisplaySettings.self, from: legacyData) {
+            var migrated = WidgetDisplaySettings.raycastPreset
+            migrated.disabledProviders = legacy.disabledProviders
+            migrated.customAccentHex = legacy.customAccentHex
+            migrated.warningThresholds = legacy.warningThresholds
+            migrated.providerWarningOverrides = legacy.providerWarningOverrides
+            migrated.use24HourClock = legacy.use24HourClock
+            migrated.paceSchedule = legacy.paceSchedule
+            migrated.saveToDefaults()
+            return migrated
+        }
+        return WidgetDisplaySettings()
     }
 
     public func saveToDefaults() {

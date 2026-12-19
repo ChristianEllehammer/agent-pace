@@ -51,7 +51,7 @@ public struct PacePalette {
     public let theme: PaceColorTheme
     public let settings: WidgetDisplaySettings?
 
-    public init(colorScheme: ColorScheme, theme: PaceColorTheme = .semantic, settings: WidgetDisplaySettings? = nil) {
+    public init(colorScheme: ColorScheme, theme: PaceColorTheme = .surgical, settings: WidgetDisplaySettings? = nil) {
         self.colorScheme = colorScheme
         self.theme = theme
         self.settings = settings
@@ -60,57 +60,89 @@ public struct PacePalette {
     public var isDark: Bool { colorScheme == .dark }
 
     public var ink: Color {
-        isDark ? Color(red: 0.953, green: 0.961, blue: 0.973) : Color(red: 0.078, green: 0.090, blue: 0.110)
+        isDark ? Color(red: 0.961, green: 0.961, blue: 0.969) : Color(red: 0.078, green: 0.082, blue: 0.094)
     }
 
     public var muted: Color {
-        isDark ? Color(red: 0.631, green: 0.659, blue: 0.710) : Color(red: 0.392, green: 0.420, blue: 0.467)
+        isDark ? Color(red: 0.557, green: 0.573, blue: 0.608) : Color(red: 0.400, green: 0.420, blue: 0.459)
     }
 
     public var faint: Color {
-        isDark ? Color(red: 0.482, green: 0.510, blue: 0.565) : Color(red: 0.545, green: 0.576, blue: 0.627)
+        isDark ? Color.white.opacity(0.40) : Color.black.opacity(0.38)
     }
 
     public var tileBackground: Color {
-        // Dark mode depth via lighter elevated surface (Rule 8)
-        isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.042)
+        // Raycast / Linear stepped neutral surface elevation
+        isDark ? Color.white.opacity(0.052) : Color.black.opacity(0.034)
     }
 
     public var tileBorder: Color {
-        // Alpha border blends naturally into any background (Rule 2)
-        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
+        // Alpha hairline border blends cleanly into any background
+        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
     }
 
     public var trackBackground: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
     }
 
     public var tickColor: Color {
-        isDark ? Color.white.opacity(0.92) : Color(red: 0.118, green: 0.141, blue: 0.188).opacity(0.85)
+        isDark ? Color.white.opacity(0.88) : Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.82)
     }
 
     public var tickHalo: Color {
-        isDark ? Color(red: 0.13, green: 0.14, blue: 0.17) : Color.white
+        isDark ? Color(red: 0.09, green: 0.10, blue: 0.12) : Color.white
     }
 
-    public func foreground(for status: PaceStatus, provider: TrackedProvider? = nil) -> Color {
+    /// Pure monochrome ink numerals in Raycast / OpenAI Mono / Provider Brand themes; colored only in Classic mode.
+    public func numeralColor(for status: PaceStatus, provider: TrackedProvider? = nil) -> Color {
         switch theme {
-        case .monochrome:
-            return ink.opacity(status == .hot ? 0.95 : 0.78)
-        case .brand:
-            if let provider {
-                let brandCol = settings.map { provider.resolvedAccentColor(settings: $0) } ?? provider.accentColor
-                return status == .hot ? hotColor : brandCol
-            }
-            return semanticColor(for: status)
+        case .surgical, .monochrome, .brand:
+            return ink
         case .semantic:
             return semanticColor(for: status)
         }
     }
 
-    /// OKLCH-calibrated equal-lightness semantic colors (Light L=0.56 C=0.155, Dark L=0.74 C=0.145)
+    /// Bar, ring, and status dot fill color.
+    public func foreground(for status: PaceStatus, provider: TrackedProvider? = nil) -> Color {
+        switch theme {
+        case .surgical:
+            return surgicalColor(for: status)
+        case .monochrome:
+            return isDark ? Color.white : Color(red: 0.051, green: 0.051, blue: 0.051)
+        case .brand:
+            if let provider {
+                let brandCol = settings.map { provider.resolvedAccentColor(settings: $0) } ?? provider.accentColor
+                return status == .hot ? surgicalHotColor : brandCol
+            }
+            return surgicalColor(for: status)
+        case .semantic:
+            return semanticColor(for: status)
+        }
+    }
+
+    /// Surgical Raycast status accents: emerald #34D399, sky #60A5FA, coral #F25F5C (dark) and OKLCH-calibrated light equivalents.
     public var hotColor: Color {
+        theme == .semantic ? classicHotColor : surgicalHotColor
+    }
+
+    private var surgicalHotColor: Color {
+        isDark ? Color(red: 0.949, green: 0.373, blue: 0.361) : Color(red: 0.863, green: 0.231, blue: 0.212)
+    }
+
+    private var classicHotColor: Color {
         isDark ? Color(red: 0.957, green: 0.478, blue: 0.400) : Color(red: 0.761, green: 0.255, blue: 0.188)
+    }
+
+    private func surgicalColor(for status: PaceStatus) -> Color {
+        switch status {
+        case .good:
+            return isDark ? Color(red: 0.204, green: 0.827, blue: 0.600) : Color(red: 0.063, green: 0.620, blue: 0.420)
+        case .pace:
+            return isDark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
+        case .hot:
+            return surgicalHotColor
+        }
     }
 
     private func semanticColor(for status: PaceStatus) -> Color {
@@ -120,7 +152,7 @@ public struct PacePalette {
         case .pace:
             return isDark ? Color(red: 0.471, green: 0.678, blue: 0.996) : Color(red: 0.208, green: 0.451, blue: 0.859)
         case .hot:
-            return hotColor
+            return classicHotColor
         }
     }
 
@@ -348,19 +380,17 @@ public struct PaceTickBarView: View {
                 }
 
                 if settings.showPaceTick {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(palette.tickColor)
-                        .frame(width: 2.2, height: height + 6)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 1.5)
-                                .stroke(palette.tickHalo, lineWidth: 0.8)
-                        )
-                        .offset(x: tickX - 1.1)
+                    let tickW: CGFloat = height <= 4 ? 1.5 : 1.7
+                    let tickH: CGFloat = height + (height <= 4 ? 5 : 6)
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(palette.theme == .monochrome ? palette.muted : palette.tickColor)
+                        .frame(width: tickW, height: tickH)
+                        .offset(x: tickX - tickW / 2)
                 }
             }
-            .frame(height: height + 6, alignment: .center)
+            .frame(height: height + (height <= 4 ? 5 : 6), alignment: .center)
         }
-        .frame(height: height + 6)
+        .frame(height: height + (height <= 4 ? 5 : 6))
     }
 }
 
@@ -444,6 +474,135 @@ private func usesInlineIconOnlyHeader(_ settings: WidgetDisplaySettings) -> Bool
     settings.showProviderIcons && !(settings.showHeaderTitle && settings.showProviderNames) && !settings.showHeaderSubtitle
 }
 
+// MARK: - Sculpted Top-Left Corner Indent Shape & Concentric Provider Badge
+
+public struct TopLeftNotchShape: InsettableShape {
+    public var cornerRadius: CGFloat = WidgetLayout.innerRadius
+    public var notchSize: CGFloat = 36
+    public var shoulderRadius: CGFloat = 10
+    public var concaveRadius: CGFloat = 18
+    public var insetAmount: CGFloat = 0
+
+    public init(
+        cornerRadius: CGFloat = WidgetLayout.innerRadius,
+        notchSize: CGFloat = 36,
+        shoulderRadius: CGFloat = 10,
+        concaveRadius: CGFloat = 18
+    ) {
+        self.cornerRadius = cornerRadius
+        self.notchSize = notchSize
+        self.shoulderRadius = shoulderRadius
+        self.concaveRadius = concaveRadius
+    }
+
+    public func inset(by amount: CGFloat) -> TopLeftNotchShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let b = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard b.width > 16, b.height > 16 else {
+            return Path(roundedRect: b, cornerRadius: cornerRadius)
+        }
+        let x0 = b.minX
+        let y0 = b.minY
+        let x1 = b.maxX
+        let y1 = b.maxY
+
+        let r = max(2, min(cornerRadius - insetAmount, b.width * 0.25, b.height * 0.25))
+        let cut = max(24, min(notchSize, b.width * 0.42, b.height * 0.45))
+        let s = max(4, min(shoulderRadius, (cut - 6) * 0.4))
+        let c = max(8, min(concaveRadius, cut - s))
+
+        var p = Path()
+        p.move(to: CGPoint(x: x0 + cut + s, y: y0))
+        p.addLine(to: CGPoint(x: x1 - r, y: y0))
+        p.addArc(center: CGPoint(x: x1 - r, y: y0 + r), radius: r, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: x1, y: y1 - r))
+        p.addArc(center: CGPoint(x: x1 - r, y: y1 - r), radius: r, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: x0 + r, y: y1))
+        p.addArc(center: CGPoint(x: x0 + r, y: y1 - r), radius: r, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: x0, y: y0 + cut + s))
+        p.addQuadCurve(to: CGPoint(x: x0 + s, y: y0 + cut), control: CGPoint(x: x0, y: y0 + cut))
+        p.addLine(to: CGPoint(x: x0 + cut - c, y: y0 + cut))
+        p.addArc(center: CGPoint(x: x0 + cut - c, y: y0 + cut - c), radius: c, startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true)
+        p.addLine(to: CGPoint(x: x0 + cut, y: y0 + s))
+        p.addQuadCurve(to: CGPoint(x: x0 + cut + s, y: y0), control: CGPoint(x: x0 + cut, y: y0))
+        p.closeSubpath()
+        return p
+    }
+}
+
+public struct CornerProviderBadge: View {
+    let provider: TrackedProvider
+    let palette: PacePalette
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .fill(palette.isDark ? Color(red: 0.22, green: 0.235, blue: 0.27) : Color.white)
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.22 : 0.08), radius: 3, y: 1)
+            Circle()
+                .strokeBorder(palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.7)
+            ProviderIconView(provider: provider, size: 17)
+        }
+        .frame(width: 29, height: 29)
+    }
+}
+
+// MARK: - Subtle Window Label View (Icon + 5h/7d, Pure Icons, 5H/7D, Whisper, Standard, Hidden)
+
+public struct WindowLabelView: View {
+    let metrics: QuotaWindowMetrics
+    let settings: WidgetDisplaySettings
+    let palette: PacePalette
+    var compact: Bool = false
+
+    private var symbolName: String {
+        metrics.isWeeklyWindow ? "calendar" : "clock"
+    }
+
+    public var body: some View {
+        if settings.showColumnHeaders && settings.windowLabelStyle != .hidden {
+            switch settings.windowLabelStyle {
+            case .iconAndDuration:
+                HStack(spacing: 3) {
+                    Image(systemName: symbolName)
+                        .font(.system(size: compact ? 9.2 : 10, weight: .medium))
+                    Text(metrics.shortWindow)
+                        .font(.system(size: compact ? 9.5 : 10, weight: .semibold).monospacedDigit())
+                }
+                .foregroundStyle(palette.faint)
+                .lineLimit(1)
+            case .iconsOnly:
+                Image(systemName: symbolName)
+                    .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
+                    .foregroundStyle(palette.faint)
+            case .microDuration:
+                Text(metrics.shortWindow.uppercased())
+                    .font(.system(size: compact ? 8.8 : 9.2, weight: .semibold).monospacedDigit())
+                    .tracking(0.6)
+                    .foregroundStyle(palette.faint)
+                    .lineLimit(1)
+            case .whisper:
+                Text(metrics.label.lowercased())
+                    .font(.system(size: compact ? 9.5 : 10, weight: .medium))
+                    .foregroundStyle(palette.faint.opacity(0.9))
+                    .lineLimit(1)
+            case .standard:
+                Text(windowHeading(metrics, settings: settings))
+                    .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
+                    .foregroundStyle(palette.muted)
+                    .lineLimit(1)
+            case .hidden:
+                EmptyView()
+            }
+        }
+    }
+}
+
 // MARK: - Design 01: Pace-Tick Bars (Medium · Single Provider)
 
 public struct PaceTickBarsWidgetView: View {
@@ -463,86 +622,152 @@ public struct PaceTickBarsWidgetView: View {
         let sub = settings.showUsedPercent ? "Used" : "Remaining"
         let inlineIcon = usesInlineIconOnlyHeader(settings)
 
-        VStack(alignment: .leading, spacing: 0) {
-            if !inlineIcon {
-                ProviderHeaderView(
-                    title: quota.provider.displayName,
-                    provider: quota.provider,
-                    showIcon: settings.showProviderIcons,
-                    showTitle: settings.showHeaderTitle && settings.showProviderNames,
-                    subtitle: settings.showPaceTick ? "\(sub) · Pace tick" : sub,
-                    showSubtitle: settings.showHeaderSubtitle,
-                    palette: p
-                )
+        if inlineIcon && settings.useSculptedIconNotch {
+            // Sculpted unified split card with concave top-left icon indent + crisp horizontal divider
+            ZStack(alignment: .topLeading) {
+                TopLeftNotchShape()
+                    .fill(p.tileBackground)
+                    .overlay(TopLeftNotchShape().strokeBorder(p.tileBorder, lineWidth: 0.7))
+
+                VStack(spacing: 0) {
+                    sculptedRow(quota.session, indentLeading: true, palette: p)
+                    Rectangle()
+                        .fill(p.isDark ? Color(red: 0.118, green: 0.125, blue: 0.149) : Color.white.opacity(0.92))
+                        .frame(height: 2)
+                    sculptedRow(quota.weekly, indentLeading: false, palette: p)
+                }
+
+                CornerProviderBadge(provider: quota.provider, palette: p)
             }
+            .padding(WidgetLayout.outerPadding)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                if !inlineIcon {
+                    ProviderHeaderView(
+                        title: quota.provider.displayName,
+                        provider: quota.provider,
+                        showIcon: settings.showProviderIcons,
+                        showTitle: settings.showHeaderTitle && settings.showProviderNames,
+                        subtitle: settings.showPaceTick ? "\(sub) · Pace tick" : sub,
+                        showSubtitle: settings.showHeaderSubtitle,
+                        palette: p
+                    )
+                }
 
-            Spacer(minLength: inlineIcon ? 0 : WidgetLayout.microGap)
+                Spacer(minLength: inlineIcon ? 0 : WidgetLayout.microGap)
 
-            VStack(spacing: inlineIcon ? 14 : WidgetLayout.sectionGap) {
-                row(quota.session, showInlineIcon: inlineIcon, palette: p)
-                row(quota.weekly, showInlineIcon: false, palette: p)
+                VStack(spacing: inlineIcon ? 12 : WidgetLayout.sectionGap) {
+                    row(quota.session, showInlineIcon: inlineIcon, palette: p)
+                    if inlineIcon {
+                        Rectangle()
+                            .fill(p.tileBorder)
+                            .frame(height: 1)
+                    }
+                    row(quota.weekly, showInlineIcon: false, palette: p)
+                }
+
+                Spacer(minLength: 0)
             }
-
-            Spacer(minLength: 0)
+            .padding(WidgetLayout.outerPadding)
         }
-        .padding(WidgetLayout.outerPadding)
+    }
+
+    private func sculptedRow(_ w: QuotaWindowMetrics, indentLeading: Bool, palette p: PacePalette) -> some View {
+        let status = w.status(at: now, schedule: settings.paceSchedule)
+        return VStack(alignment: .leading, spacing: WidgetLayout.microGap) {
+            HStack(alignment: .center, spacing: 6) {
+                WindowLabelView(metrics: w, settings: settings, palette: p)
+                if settings.showPercentageText {
+                    Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
+                        .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(p.numeralColor(for: status, provider: quota.provider))
+                }
+                Spacer(minLength: WidgetLayout.microGap)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                } else if settings.showResetTime {
+                    Text(w.formattedReset(from: now, settings: settings))
+                        .font(.system(size: 9.8, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                        .lineLimit(1)
+                }
+            }
+
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 4.5)
+
+            if settings.showPaceLabels && settings.showResetTime {
+                Text(w.formattedReset(from: now, settings: settings))
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(p.muted)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.leading, indentLeading ? 44 : WidgetLayout.tilePaddingH)
+        .padding(.trailing, WidgetLayout.tilePaddingH)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func row(_ w: QuotaWindowMetrics, showInlineIcon: Bool, palette p: PacePalette) -> some View {
-        let hasTopLine = showInlineIcon || settings.showColumnHeaders || settings.showPercentageText || settings.showPaceLabels
+        let showLabel = settings.showColumnHeaders && settings.windowLabelStyle != .hidden
+        let hasTopLine = showInlineIcon || showLabel || settings.showPercentageText || settings.showPaceLabels || settings.showResetTime
         let status = w.status(at: now, schedule: settings.paceSchedule)
-        return VStack(alignment: .leading, spacing: WidgetLayout.microGap) {
+        return VStack(alignment: .leading, spacing: 5) {
             if hasTopLine {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if showInlineIcon {
-                        ProviderIconView(provider: quota.provider, size: 15)
-                    }
-                    if settings.showColumnHeaders {
-                        Text(windowHeading(w, settings: settings))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.muted)
+                        ProviderIconView(provider: quota.provider, size: 14)
+                            .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - 2 }
                     }
                     if settings.showPercentageText {
                         Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
-                            .font(.system(size: 16, weight: .bold).monospacedDigit())
-                            .foregroundStyle(p.foreground(for: status, provider: quota.provider))
+                            .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                            .tracking(-0.5)
+                            .foregroundStyle(p.numeralColor(for: status, provider: quota.provider))
+                    }
+                    if showLabel {
+                        WindowLabelView(metrics: w, settings: settings, palette: p, compact: true)
+                    } else {
+                        Text(w.shortWindow)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(p.faint)
                     }
                     Spacer(minLength: WidgetLayout.microGap)
                     if settings.showPaceLabels {
-                        PacePillView(text: w.paceBadgeLong(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                        PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                    } else if settings.showResetTime {
+                        Text(w.formattedReset(from: now, settings: settings))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(p.muted)
+                            .lineLimit(1)
                     }
                 }
             }
 
-            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 7)
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 4.5)
 
-            if settings.showResetTime || settings.showForecastText {
+            if (settings.showPaceLabels && settings.showResetTime) || settings.showForecastText {
                 HStack(spacing: WidgetLayout.microGap) {
-                    if settings.showResetTime {
-                        HStack(spacing: 3) {
-                            Text(settings.resetTimeStyle == .clockOnly ? "Resets" : "Resets in")
-                                .foregroundStyle(p.muted)
-                            Text(w.formattedReset(from: now, settings: settings))
-                                .fontWeight(.medium)
-                                .foregroundStyle(p.ink.opacity(0.82))
-                        }
+                    if settings.showPaceLabels && settings.showResetTime {
+                        Text(w.formattedReset(from: now, settings: settings))
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(p.muted)
                     }
-                    if settings.showResetTime && settings.showForecastText {
+                    if settings.showPaceLabels && settings.showResetTime && settings.showForecastText {
                         Text("·").foregroundStyle(p.faint)
                     }
                     if settings.showForecastText {
                         Text(w.forecastSummary(from: now, schedule: settings.paceSchedule, compact: true))
+                            .font(.system(size: 9.8, weight: .medium))
                             .foregroundStyle(p.muted)
                     }
                 }
-                .font(.system(size: 10).monospacedDigit())
                 .lineLimit(1)
             }
         }
     }
 }
 
-// MARK: - Design 02: Dual Split Tiles (Medium · Single Provider)
+// MARK: - Design 02: Monochrome Split (OpenAI Brand / Raycast Editorial · Medium · Single Provider)
 
 public struct DualSplitTilesWidgetView: View {
     let quota: ProviderQuota
@@ -559,72 +784,141 @@ public struct DualSplitTilesWidgetView: View {
     public var body: some View {
         let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme, settings: settings)
         let inlineIcon = usesInlineIconOnlyHeader(settings)
+        let sculpted = inlineIcon && settings.useSculptedIconNotch
 
-        VStack(alignment: .leading, spacing: WidgetLayout.gutter) {
-            if !inlineIcon {
-                ProviderHeaderView(
-                    title: quota.provider.displayName,
-                    provider: quota.provider,
-                    showIcon: settings.showProviderIcons,
-                    showTitle: settings.showHeaderTitle && settings.showProviderNames,
-                    subtitle: settings.showUsedPercent ? "5h & 7d Used" : "5h & 7d Left",
-                    showSubtitle: settings.showHeaderSubtitle,
-                    palette: p
-                )
+        if sculpted {
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: WidgetLayout.gutter) {
+                    sculptedTile(quota.session, sculptedNotch: true, palette: p)
+                    sculptedTile(quota.weekly, sculptedNotch: false, palette: p)
+                }
+                CornerProviderBadge(provider: quota.provider, palette: p)
             }
-
-            HStack(spacing: WidgetLayout.gutter) {
-                tile(quota.session, showInlineIcon: inlineIcon, expanded: inlineIcon, palette: p)
-                tile(quota.weekly, showInlineIcon: false, expanded: inlineIcon, palette: p)
-            }
-        }
-        .padding(WidgetLayout.outerPadding)
-    }
-
-    private func tile(_ w: QuotaWindowMetrics, showInlineIcon: Bool, expanded: Bool, palette p: PacePalette) -> some View {
-        let status = w.status(at: now, schedule: settings.paceSchedule)
-        let col = p.foreground(for: status, provider: quota.provider)
-        let hasTopRow = showInlineIcon || settings.showColumnHeaders || settings.showPaceLabels || settings.showWindowDurations
-
-        return VStack(alignment: .leading, spacing: 0) {
-            if hasTopRow {
-                HStack(alignment: .center, spacing: WidgetLayout.microGap) {
-                    if showInlineIcon {
+            .padding(WidgetLayout.outerPadding)
+        } else {
+            // OpenAI Brand / Raycast Editorial Split: clean open surface, zero boxy double-cards, pure ink numerals
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 6) {
+                    if settings.showProviderIcons {
                         ProviderIconView(provider: quota.provider, size: 15)
                     }
-                    if settings.showColumnHeaders {
-                        Text(w.label)
-                            .font(.system(size: 11, weight: .semibold))
+                    if settings.showHeaderTitle && settings.showProviderNames {
+                        Text(quota.provider.displayName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if settings.showHeaderSubtitle {
+                        Text(settings.showUsedPercent ? "5h & 7d Used" : "5h & 7d Left")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(p.muted)
+                            .lineLimit(1)
+                    } else if settings.showResetTime && settings.resetTimeStyle == .both {
+                        Text("\(quota.session.countdownString(from: now)) · \(quota.weekly.countdownString(from: now))")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(p.muted)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 2)
-                    if settings.showPaceLabels {
-                        PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
-                    } else if settings.showWindowDurations {
-                        Text(w.shortWindow)
-                            .font(.system(size: 9.5, weight: .semibold))
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(alignment: .bottom, spacing: 18) {
+                    editorialColumn(quota.session, palette: p)
+                    editorialColumn(quota.weekly, palette: p)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+    }
+
+    private func editorialColumn(_ w: QuotaWindowMetrics, palette p: PacePalette) -> some View {
+        let status = w.status(at: now, schedule: settings.paceSchedule)
+        let numColor = p.numeralColor(for: status, provider: quota.provider)
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                if settings.showPercentageText {
+                    HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))")
+                            .font(.system(size: 36, weight: .medium).monospacedDigit())
+                            .tracking(-1.5)
+                            .foregroundStyle(numColor)
+                        Text("%")
+                            .font(.system(size: 15, weight: .regular))
                             .foregroundStyle(p.faint)
                     }
                 }
+                Spacer(minLength: 2)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                } else if settings.showColumnHeaders && settings.windowLabelStyle != .hidden {
+                    WindowLabelView(metrics: w, settings: settings, palette: p, compact: true)
+                } else {
+                    Text(w.shortWindow)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.faint)
+                }
             }
 
-            Spacer(minLength: WidgetLayout.microGap)
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 5.5)
+
+            if settings.showResetTime {
+                let resetLabel: String = {
+                    switch settings.resetTimeStyle {
+                    case .both, .clockOnly:
+                        return "Resets \(w.resetClockString(from: now, use24Hour: settings.use24HourClock))"
+                    case .countdownOnly:
+                        return "Resets in \(w.countdownString(from: now))"
+                    }
+                }()
+                Text(resetLabel)
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(p.muted)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func sculptedTile(_ w: QuotaWindowMetrics, sculptedNotch: Bool, palette p: PacePalette) -> some View {
+        let status = w.status(at: now, schedule: settings.paceSchedule)
+        let numColor = p.numeralColor(for: status, provider: quota.provider)
+
+        let content = VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: WidgetLayout.microGap) {
+                Spacer(minLength: 2)
+                if settings.showPaceLabels {
+                    PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                } else if settings.showColumnHeaders && settings.windowLabelStyle != .hidden {
+                    WindowLabelView(metrics: w, settings: settings, palette: p, compact: true)
+                } else {
+                    Text(w.shortWindow.uppercased())
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.faint)
+                }
+            }
+            .frame(minHeight: 16)
+
+            Spacer(minLength: 6)
 
             if settings.showPercentageText {
                 HStack(alignment: .firstTextBaseline, spacing: 1) {
                     Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))")
-                        .font(.system(size: expanded ? 30 : 27, weight: .bold).monospacedDigit())
-                        .foregroundStyle(col)
+                        .font(.system(size: 32, weight: .medium).monospacedDigit())
+                        .tracking(-1.2)
+                        .foregroundStyle(numColor)
                     Text("%")
-                        .font(.system(size: expanded ? 14 : 13, weight: .semibold))
-                        .foregroundStyle(col.opacity(0.65))
+                        .font(.system(size: 14, weight: .regular))
+                        .foregroundStyle(p.faint)
                 }
             }
 
             Spacer(minLength: WidgetLayout.microGap)
 
-            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 6)
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 4)
 
             if settings.showResetTime {
                 HStack {
@@ -634,22 +928,32 @@ public struct DualSplitTilesWidgetView: View {
                         Spacer(minLength: 2)
                         Text(w.resetClockString(from: now, use24Hour: settings.use24HourClock))
                     case .countdownOnly:
-                        Text("Resets in \(w.countdownString(from: now))")
+                        Text(w.countdownString(from: now))
                     case .clockOnly:
-                        Text("Resets \(w.resetClockString(from: now, use24Hour: settings.use24HourClock))")
+                        Text(w.resetClockString(from: now, use24Hour: settings.use24HourClock))
                     }
                 }
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(p.muted)
                 .lineLimit(1)
                 .padding(.top, WidgetLayout.microGap)
             }
         }
         .padding(.horizontal, WidgetLayout.tilePaddingH)
-        .padding(.vertical, expanded ? 12 : WidgetLayout.tilePaddingV)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
-        .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.6))
+
+        return Group {
+            if sculptedNotch {
+                content
+                    .background(TopLeftNotchShape().fill(p.tileBackground))
+                    .overlay(TopLeftNotchShape().strokeBorder(p.tileBorder, lineWidth: 0.7))
+            } else {
+                content
+                    .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
+                    .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.7))
+            }
+        }
     }
 }
 
@@ -670,55 +974,72 @@ public struct NativeTwinRingsWidgetView: View {
     public var body: some View {
         let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme, settings: settings)
         let inlineIcon = usesInlineIconOnlyHeader(settings)
-        let hasRightText = settings.showColumnHeaders || settings.showPaceLabels || settings.showResetTime
+        let sculpted = inlineIcon && settings.useSculptedIconNotch
+        let hasRightText = (settings.showColumnHeaders && settings.windowLabelStyle != .hidden) || settings.showPaceLabels || settings.showResetTime
 
-        VStack(alignment: .leading, spacing: 0) {
-            if !inlineIcon {
-                ProviderHeaderView(
-                    title: quota.provider.displayName,
-                    provider: quota.provider,
-                    showIcon: settings.showProviderIcons,
-                    showTitle: settings.showHeaderTitle && settings.showProviderNames,
-                    subtitle: settings.showPaceTick ? "Dot = even pace" : "5h & 7d Quotas",
-                    showSubtitle: settings.showHeaderSubtitle,
-                    palette: p
-                )
-            }
+        if sculpted {
+            ZStack(alignment: .topLeading) {
+                TopLeftNotchShape()
+                    .fill(p.tileBackground)
+                    .overlay(TopLeftNotchShape().strokeBorder(p.tileBorder, lineWidth: 0.7))
 
-            Spacer(minLength: inlineIcon ? 0 : WidgetLayout.gutter)
-
-            HStack(spacing: WidgetLayout.gutter) {
-                ringBlock(quota.session, showInlineIcon: inlineIcon && hasRightText, expanded: inlineIcon, palette: p)
-                if inlineIcon && !hasRightText {
-                    ProviderIconView(provider: quota.provider, size: 18)
+                HStack(spacing: WidgetLayout.gutter) {
+                    ringBlock(quota.session, showInlineIcon: false, expanded: true, palette: p)
+                    ringBlock(quota.weekly, showInlineIcon: false, expanded: true, palette: p)
                 }
-                ringBlock(quota.weekly, showInlineIcon: false, expanded: inlineIcon, palette: p)
+                .padding(.leading, 32)
+                .padding(.trailing, WidgetLayout.tilePaddingH)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                CornerProviderBadge(provider: quota.provider, palette: p)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(WidgetLayout.outerPadding)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                if !inlineIcon {
+                    ProviderHeaderView(
+                        title: quota.provider.displayName,
+                        provider: quota.provider,
+                        showIcon: settings.showProviderIcons,
+                        showTitle: settings.showHeaderTitle && settings.showProviderNames,
+                        subtitle: settings.showPaceTick ? "Dot = even pace" : "5h & 7d Quotas",
+                        showSubtitle: settings.showHeaderSubtitle,
+                        palette: p
+                    )
+                }
+
+                Spacer(minLength: inlineIcon ? 0 : WidgetLayout.gutter)
+
+                HStack(spacing: WidgetLayout.gutter) {
+                    ringBlock(quota.session, showInlineIcon: inlineIcon && hasRightText, expanded: inlineIcon, palette: p)
+                    if inlineIcon && !hasRightText {
+                        ProviderIconView(provider: quota.provider, size: 18)
+                    }
+                    ringBlock(quota.weekly, showInlineIcon: false, expanded: inlineIcon, palette: p)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding(WidgetLayout.outerPadding)
         }
-        .padding(WidgetLayout.outerPadding)
     }
 
     private func ringBlock(_ w: QuotaWindowMetrics, showInlineIcon: Bool, expanded: Bool, palette p: PacePalette) -> some View {
-        let hasRightText = settings.showColumnHeaders || settings.showPaceLabels || settings.showResetTime
+        let showLabel = settings.showColumnHeaders && settings.windowLabelStyle != .hidden
+        let hasRightText = showLabel || settings.showPaceLabels || settings.showResetTime
         let status = w.status(at: now, schedule: settings.paceSchedule)
-        let ringSize: CGFloat = hasRightText ? (expanded ? 72 : 64) : (expanded ? 84 : 76)
+        let ringSize: CGFloat = hasRightText ? (expanded ? 68 : 64) : (expanded ? 80 : 76)
 
         return HStack(spacing: WidgetLayout.gutter) {
-            PaceRingView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, size: ringSize, lineWidth: expanded ? 7 : 6.5)
+            PaceRingView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, size: ringSize, lineWidth: expanded ? 6.8 : 6.5)
 
             if hasRightText {
                 VStack(alignment: .leading, spacing: WidgetLayout.microGap) {
-                    if showInlineIcon || settings.showColumnHeaders {
+                    if showInlineIcon || showLabel {
                         HStack(spacing: WidgetLayout.microGap) {
                             if showInlineIcon {
                                 ProviderIconView(provider: quota.provider, size: 14)
                             }
-                            if settings.showColumnHeaders {
-                                Text(windowHeading(w, settings: settings))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(p.ink)
-                            }
+                            WindowLabelView(metrics: w, settings: settings, palette: p, compact: true)
                         }
                     }
                     if settings.showPaceLabels {
@@ -763,46 +1084,68 @@ public struct CountdownTimelineWidgetView: View {
         let p = PacePalette(colorScheme: colorScheme, theme: settings.colorTheme, settings: settings)
         let inlineIcon = usesInlineIconOnlyHeader(settings)
 
-        VStack(alignment: .leading, spacing: 0) {
-            if !inlineIcon {
-                ProviderHeaderView(
-                    title: quota.provider.displayName,
-                    provider: quota.provider,
-                    showIcon: settings.showProviderIcons,
-                    showTitle: settings.showHeaderTitle && settings.showProviderNames,
-                    subtitle: "Reset Schedule",
-                    showSubtitle: settings.showHeaderSubtitle,
-                    palette: p
-                )
-            }
+        if inlineIcon && settings.useSculptedIconNotch {
+            ZStack(alignment: .topLeading) {
+                TopLeftNotchShape()
+                    .fill(p.tileBackground)
+                    .overlay(TopLeftNotchShape().strokeBorder(p.tileBorder, lineWidth: 0.7))
 
-            Spacer(minLength: inlineIcon ? 0 : WidgetLayout.gutter)
+                VStack(spacing: 0) {
+                    timelineRow(quota.session, showInlineIcon: false, indentLeading: true, palette: p)
+                        .frame(maxHeight: .infinity)
+                    Rectangle()
+                        .fill(p.isDark ? Color(red: 0.118, green: 0.125, blue: 0.149) : Color.white.opacity(0.92))
+                        .frame(height: 2)
+                    timelineRow(quota.weekly, showInlineIcon: false, indentLeading: false, palette: p)
+                        .frame(maxHeight: .infinity)
+                }
 
-            VStack(spacing: inlineIcon ? 16 : WidgetLayout.sectionGap) {
-                timelineRow(quota.session, showInlineIcon: inlineIcon, palette: p)
-                timelineRow(quota.weekly, showInlineIcon: false, palette: p)
+                CornerProviderBadge(provider: quota.provider, palette: p)
             }
-            Spacer(minLength: 0)
+            .padding(WidgetLayout.outerPadding)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                if !inlineIcon {
+                    ProviderHeaderView(
+                        title: quota.provider.displayName,
+                        provider: quota.provider,
+                        showIcon: settings.showProviderIcons,
+                        showTitle: settings.showHeaderTitle && settings.showProviderNames,
+                        subtitle: "Reset Schedule",
+                        showSubtitle: settings.showHeaderSubtitle,
+                        palette: p
+                    )
+                }
+
+                Spacer(minLength: inlineIcon ? 0 : WidgetLayout.gutter)
+
+                VStack(spacing: inlineIcon ? 16 : WidgetLayout.sectionGap) {
+                    timelineRow(quota.session, showInlineIcon: inlineIcon, indentLeading: false, palette: p)
+                    timelineRow(quota.weekly, showInlineIcon: false, indentLeading: false, palette: p)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(WidgetLayout.outerPadding)
         }
-        .padding(WidgetLayout.outerPadding)
     }
 
-    private func timelineRow(_ w: QuotaWindowMetrics, showInlineIcon: Bool, palette p: PacePalette) -> some View {
+    private func timelineRow(_ w: QuotaWindowMetrics, showInlineIcon: Bool, indentLeading: Bool, palette p: PacePalette) -> some View {
         let status = w.status(at: now, schedule: settings.paceSchedule)
+        let showLabel = settings.showColumnHeaders && settings.windowLabelStyle != .hidden
         return VStack(alignment: .leading, spacing: WidgetLayout.microGap) {
-            if showInlineIcon || settings.showColumnHeaders || settings.showResetTime || settings.showPaceLabels {
+            if showInlineIcon || showLabel || settings.showResetTime || settings.showPaceLabels {
                 HStack(alignment: .center, spacing: 6) {
                     if showInlineIcon {
                         ProviderIconView(provider: quota.provider, size: 15)
                     }
+                    WindowLabelView(metrics: w, settings: settings, palette: p, compact: true)
                     if settings.showResetTime {
-                        let prefix = settings.showColumnHeaders ? "\(windowHeading(w, settings: settings)): " : ""
                         if settings.resetTimeStyle == .clockOnly {
-                            Text("\(prefix)\(w.resetClockString(from: now, use24Hour: settings.use24HourClock))")
+                            Text(w.resetClockString(from: now, use24Hour: settings.use24HourClock))
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(p.ink)
                         } else {
-                            Text("\(prefix)\(w.countdownString(from: now))")
+                            Text(w.countdownString(from: now))
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(p.ink)
                             if settings.resetTimeStyle == .both {
@@ -811,10 +1154,6 @@ public struct CountdownTimelineWidgetView: View {
                                     .foregroundStyle(p.muted)
                             }
                         }
-                    } else if settings.showColumnHeaders {
-                        Text(windowHeading(w, settings: settings))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.ink)
                     }
                     Spacer(minLength: WidgetLayout.microGap)
                     if settings.showPaceLabels {
@@ -827,24 +1166,26 @@ public struct CountdownTimelineWidgetView: View {
             HStack(spacing: WidgetLayout.gutter) {
                 if settings.showPercentageText {
                     Text("\(w.displayedRoundedPercent(showUsed: settings.showUsedPercent))%")
-                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(p.foreground(for: status, provider: quota.provider))
-                        .frame(width: 34, alignment: .leading)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(p.numeralColor(for: status, provider: quota.provider))
+                        .frame(width: 36, alignment: .leading)
                 }
 
-                PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 7)
+                PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 4.5)
 
-                if settings.showColumnHeaders {
+                if settings.showColumnHeaders && settings.windowLabelStyle == .standard {
                     Text("Reset")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(p.muted)
                 }
             }
         }
+        .padding(.leading, indentLeading ? 44 : (settings.useSculptedIconNotch && usesInlineIconOnlyHeader(settings) ? WidgetLayout.tilePaddingH : 0))
+        .padding(.trailing, settings.useSculptedIconNotch && usesInlineIconOnlyHeader(settings) ? WidgetLayout.tilePaddingH : 0)
     }
 }
 
-// MARK: - Design 09: 3-in-1 Compact Stack (Medium · All Providers)
+// MARK: - Design 09: Raycast Matrix (Medium · All 3 Providers)
 
 public struct CompactAllWidgetView: View {
     let snapshot: PaceSnapshot
@@ -862,86 +1203,92 @@ public struct CompactAllWidgetView: View {
         let list = Array(snapshot.orderedProviders.prefix(3))
         let isStale = snapshot.isStale(at: now)
         let subtitle = isStale ? "Stale · open app" : "\(list.count) providers · \(s.showUsedPercent ? "used" : "left")"
-        let providerColWidth: CGFloat = s.showProviderNames ? 82 : (s.showProviderIcons ? 16 : 0)
+        let providerColWidth: CGFloat = s.showProviderNames ? 78 : (s.showProviderIcons ? 18 : 0)
 
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             if isStale || s.showHeaderSubtitle {
                 HStack {
                     Spacer()
                     Text(subtitle)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(p.muted)
                         .lineLimit(1)
                 }
-                .padding(.bottom, WidgetLayout.microGap)
             }
 
-            Spacer(minLength: 0)
-
-            if s.showColumnHeaders {
-                HStack(spacing: WidgetLayout.gutter) {
+            if s.showColumnHeaders && s.windowLabelStyle != .hidden {
+                HStack(spacing: 10) {
                     if providerColWidth > 0 {
                         Color.clear.frame(width: providerColWidth, height: 1)
                     }
-                    Text(s.showWindowDurations ? "SESSION (5H)" : "SESSION")
-                        .frame(width: s.showProviderNames ? 94 : nil, alignment: .leading)
-                        .frame(maxWidth: s.showProviderNames ? nil : .infinity, alignment: .leading)
-                    Text(s.showWindowDurations ? "WEEKLY (7D)" : "WEEKLY")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    WindowLabelView(
+                        metrics: list.first?.session ?? PaceSnapshot.placeholderQuota(for: .codex).session,
+                        settings: s,
+                        palette: p,
+                        compact: true
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    WindowLabelView(
+                        metrics: list.first?.weekly ?? PaceSnapshot.placeholderQuota(for: .codex).weekly,
+                        settings: s,
+                        palette: p,
+                        compact: true
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(p.faint)
-                .tracking(0.4)
-                .padding(.bottom, WidgetLayout.gutter)
+                .padding(.horizontal, 8)
             }
 
-            VStack(spacing: s.showColumnHeaders ? 10 : WidgetLayout.sectionGap) {
-                ForEach(list) { item in
-                    HStack(spacing: WidgetLayout.gutter) {
-                        if providerColWidth > 0 {
-                            HStack(spacing: WidgetLayout.microGap) {
-                                if s.showProviderIcons {
-                                    ProviderIconView(provider: item.provider, size: s.showProviderNames ? 13 : 16)
-                                }
-                                if s.showProviderNames {
-                                    Text(item.provider.displayName)
-                                        .font(.system(size: 11.2, weight: .semibold))
-                                        .foregroundStyle(p.ink)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.9)
-                                }
+            ForEach(list) { item in
+                HStack(spacing: 10) {
+                    if providerColWidth > 0 {
+                        HStack(spacing: 5) {
+                            if s.showProviderIcons {
+                                ProviderIconView(provider: item.provider, size: s.showProviderNames ? 13.5 : 15)
                             }
-                            .frame(width: providerColWidth, alignment: .leading)
+                            if s.showProviderNames {
+                                Text(item.provider.displayName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(p.ink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.88)
+                            }
                         }
-
-                        compactCell(item.session, provider: item.provider, settings: s, palette: p)
-                            .frame(width: s.showProviderNames ? 94 : nil)
-                            .frame(maxWidth: s.showProviderNames ? nil : .infinity)
-                        compactCell(item.weekly, provider: item.provider, settings: s, palette: p)
-                            .frame(maxWidth: .infinity)
+                        .frame(width: providerColWidth, alignment: .leading)
                     }
+
+                    raycastCell(item.session, provider: item.provider, settings: s, palette: p)
+                        .frame(maxWidth: .infinity)
+                    raycastCell(item.weekly, provider: item.provider, settings: s, palette: p)
+                        .frame(maxWidth: .infinity)
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.tileBackground))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.75))
             }
-            Spacer(minLength: 0)
         }
-        .padding(WidgetLayout.outerPadding)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
-    private func compactCell(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
+    private func raycastCell(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
         let status = w.status(at: now, schedule: s.paceSchedule)
-        return VStack(spacing: 2) {
+        return VStack(spacing: 4) {
             if s.showPercentageText || s.showResetTime {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     if s.showPercentageText {
                         Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(p.foreground(for: status, provider: provider))
+                            .font(.system(size: 12.2, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(p.numeralColor(for: status, provider: provider))
                             .fixedSize()
                     }
                     Spacer(minLength: 2)
                     if s.showResetTime {
                         Text(s.resetTimeStyle == .countdownOnly ? w.countdownString(from: now) : w.resetClockString(from: now, use24Hour: s.use24HourClock))
-                            .font(.system(size: 9.2, weight: .medium).monospacedDigit())
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
                             .foregroundStyle(p.muted)
                             .minimumScaleFactor(0.82)
                     }
@@ -949,12 +1296,12 @@ public struct CompactAllWidgetView: View {
                 .lineLimit(1)
             }
 
-            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, now: now, height: 5)
+            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, now: now, height: 3.2)
         }
     }
 }
 
-// MARK: - Design 10: All-in-One Large Overview (Large · All Providers)
+// MARK: - Design 10: Raycast Matrix Large (Large · All 3 Providers)
 
 public struct LargeAllWidgetView: View {
     let snapshot: PaceSnapshot
@@ -971,33 +1318,33 @@ public struct LargeAllWidgetView: View {
         let p = PacePalette(colorScheme: colorScheme, theme: s.colorTheme, settings: s)
         let list = Array(snapshot.orderedProviders.prefix(3))
         let isStale = snapshot.isStale(at: now)
-        let subtitle = isStale ? "Stale · open app" : "Session · Weekly · \(s.showUsedPercent ? "Used" : "Left")"
+        let subtitle = isStale ? "Stale · open app" : "5h · 7d · \(s.showUsedPercent ? "used" : "left")"
         let leadingIconOnly = s.showProviderIcons && !s.showProviderNames && !s.showPaceLabels
 
-        VStack(alignment: .leading, spacing: WidgetLayout.gutter) {
+        VStack(alignment: .leading, spacing: 8) {
             if isStale || s.showHeaderSubtitle {
                 HStack {
                     Spacer()
                     Text(subtitle)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(p.muted)
                         .lineLimit(1)
                 }
             }
 
-            VStack(spacing: WidgetLayout.gutter) {
+            VStack(spacing: 8) {
                 ForEach(list) { item in
                     Group {
                         if leadingIconOnly {
-                            HStack(spacing: WidgetLayout.sectionGap) {
+                            HStack(spacing: 12) {
                                 ProviderIconView(provider: item.provider, size: 18)
-                                HStack(spacing: WidgetLayout.sectionGap) {
+                                HStack(spacing: 14) {
                                     largeCol(item.session, provider: item.provider, settings: s, palette: p)
                                     largeCol(item.weekly, provider: item.provider, settings: s, palette: p)
                                 }
                             }
                         } else {
-                            VStack(alignment: .leading, spacing: WidgetLayout.gutter) {
+                            VStack(alignment: .leading, spacing: 8) {
                                 if s.showProviderIcons || s.showProviderNames || s.showPaceLabels {
                                     HStack {
                                         HStack(spacing: 6) {
@@ -1017,18 +1364,18 @@ public struct LargeAllWidgetView: View {
                                     }
                                 }
 
-                                HStack(spacing: WidgetLayout.sectionGap) {
+                                HStack(spacing: 14) {
                                     largeCol(item.session, provider: item.provider, settings: s, palette: p)
                                     largeCol(item.weekly, provider: item.provider, settings: s, palette: p)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, WidgetLayout.tilePaddingH)
-                    .padding(.vertical, WidgetLayout.tilePaddingV)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
-                    .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.6))
+                    .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.75))
                 }
             }
         }
@@ -1037,24 +1384,28 @@ public struct LargeAllWidgetView: View {
 
     private func largeCol(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
         let status = w.status(at: now, schedule: s.paceSchedule)
-        return VStack(spacing: 2.5) {
-            if s.showColumnHeaders || s.showPercentageText {
+        let showLabel = s.showColumnHeaders && s.windowLabelStyle != .hidden
+        return VStack(spacing: 4) {
+            if showLabel || s.showPercentageText {
                 HStack(alignment: .firstTextBaseline) {
-                    if s.showColumnHeaders {
-                        Text(windowHeading(w, settings: s))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(p.muted)
-                    }
-                    Spacer(minLength: 2)
                     if s.showPercentageText {
                         Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
-                            .font(.system(size: 13.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(p.foreground(for: status, provider: provider))
+                            .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                            .tracking(-0.3)
+                            .foregroundStyle(p.numeralColor(for: status, provider: provider))
+                    }
+                    Spacer(minLength: 2)
+                    if showLabel {
+                        WindowLabelView(metrics: w, settings: s, palette: p, compact: true)
+                    } else {
+                        Text(w.shortWindow)
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(p.faint)
                     }
                 }
             }
 
-            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, now: now, height: 5.5)
+            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, now: now, height: 3.8)
 
             if s.showResetTime {
                 HStack {
@@ -1069,7 +1420,7 @@ public struct LargeAllWidgetView: View {
                         Text(w.resetClockString(from: now, use24Hour: s.use24HourClock))
                     }
                 }
-                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                .font(.system(size: 9.2, weight: .medium, design: .monospaced))
                 .foregroundStyle(p.muted)
                 .lineLimit(1)
             }
