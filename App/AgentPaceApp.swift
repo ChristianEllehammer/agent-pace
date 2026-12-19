@@ -14,14 +14,10 @@ enum AgentPaceEntryPoint {
         if args.contains("--sync-once") {
             let sem = DispatchSemaphore(value: 0)
             var exitCode: Int32 = 1
-            let noCodexBar = args.contains("--no-codexbar")
             let forceReload = args.contains("--force")
 
             Task.detached(priority: .userInitiated) {
-                var prefs = FetchPreferences.loadFromDefaults()
-                if noCodexBar {
-                    prefs.allowCodexBarFallback = false
-                }
+                let prefs = FetchPreferences.loadFromDefaults()
                 let general = GeneralPreferences.loadFromDefaults()
                 if general.lowPowerModeThrottle && ProcessInfo.processInfo.isLowPowerModeEnabled && !forceReload {
                     // Throttle background syncs under Low Power Mode to at most once every 30 min
@@ -98,58 +94,199 @@ enum AgentPaceEntryPoint {
     }
 }
 
-// MARK: - SwiftUI macOS App (Main Studio Window + Live Menu Bar Extra)
+// MARK: - SwiftUI macOS App (Static Scene Graph + Native AppKit Menu Bar Controller)
 
 struct AgentPaceApp: App {
-    // Plain reference (NOT @StateObject on App) so UI state mutations never invalidate the macOS AppGraph scene list.
-    private let model = StudioViewModel.shared
-    @AppStorage("agentpace.menuBarEnabled.v2") private var menuBarEnabled: Bool = true
+    @NSApplicationDelegateAdaptor(AgentPaceAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup("AgentPace", id: "studio") {
-            StudioRootView(model: model)
+            StudioRootView(model: StudioViewModel.shared)
                 .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
                 .task {
-                    await model.refreshOnLaunchIfNeeded()
+                    await StudioViewModel.shared.refreshOnLaunchIfNeeded()
                 }
         }
         .windowResizability(.contentMinSize)
-        .commands {
-            CommandGroup(replacing: .newItem) {}
-            CommandMenu("AgentPace") {
-                Button("Sync & Reload Now") {
-                    Task { await StudioViewModel.shared.refreshNow(forceReload: true) }
-                }
-                .keyboardShortcut("r", modifiers: .command)
-
-                Button("Export Retina Showcase PNG…") {
-                    StudioViewModel.shared.exportShowcaseImage()
-                }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-            }
-        }
-
-        MenuBarExtra(isInserted: $menuBarEnabled) {
-            MenuBarPopoverView(model: model)
-        } label: {
-            MenuBarStatusLabelView(model: model)
-        }
-        .menuBarExtraStyle(.window)
     }
 }
 
-private struct MenuBarStatusLabelView: View {
-    @ObservedObject var model: StudioViewModel
+// MARK: - Native AppKit AppDelegate & Menu Bar Controller (Zero SwiftUI AppGraph Churn)
 
-    var body: some View {
+@MainActor
+final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
+    private var fallbackStudioWindow: NSWindow?
+    private var lastRenderKey: String = ""
+    private var appearanceObserver: NSKeyValueObservation?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installNativeMenuItems()
+        StatusBarBridge.shared.onUpdate = { [weak self] in
+            self?.syncStatusBar()
+        }
+        appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.lastRenderKey = ""
+                self?.syncStatusBar()
+            }
+        }
+        syncStatusBar()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        appearanceObserver?.invalidate()
+        appearanceObserver = nil
+        popover?.close()
+        popover = nil
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+    }
+
+    func syncStatusBar() {
+        let model = StudioViewModel.shared
+        guard model.menuBarPrefs.enabled else {
+            popover?.close()
+            popover = nil
+            if let item = statusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                statusItem = nil
+                lastRenderKey = ""
+            }
+            return
+        }
+
+        if statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            if let btn = item.button {
+                btn.target = self
+                btn.action = #selector(togglePopover(_:))
+                btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            }
+            statusItem = item
+            lastRenderKey = ""
+        }
+
         let quota = model.menuBarQuota
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let sPct = quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
+        let wPct = quota.weekly.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
+        let sDelta = quota.session.signedPaceDeltaString(
+            reserveIsPositive: model.menuBarPrefs.reserveIsPositive,
+            at: model.clockNow,
+            schedule: model.displaySettings.paceSchedule
+        )
+        let wDelta = quota.weekly.signedPaceDeltaString(
+            reserveIsPositive: model.menuBarPrefs.reserveIsPositive,
+            at: model.clockNow,
+            schedule: model.displaySettings.paceSchedule
+        )
+        let key = "\(quota.provider.rawValue)|\(model.menuBarPrefs.style.rawValue)|\(model.menuBarPrefs.showPaceDelta)|\(model.menuBarPrefs.colorPaceIndicator)|\(sPct)|\(wPct)|\(sDelta)|\(wDelta)|\(isDark)"
+        guard key != lastRenderKey else { return }
+        lastRenderKey = key
+
         let img = MenuBarLabelRenderer.render(
             quota: quota,
             prefs: model.menuBarPrefs,
             displaySettings: model.displaySettings,
-            now: model.clockNow
+            now: model.clockNow,
+            forDarkBackground: isDark
         )
-        Image(nsImage: img)
+        statusItem?.button?.image = img
+    }
+
+    @objc private func togglePopover(_ sender: AnyObject?) {
+        guard let button = statusItem?.button else { return }
+        if let pop = popover, pop.isShown {
+            pop.performClose(sender)
+            return
+        }
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
+        let contentView = MenuBarPopoverView(model: StudioViewModel.shared) { [weak self] in
+            self?.popover?.performClose(nil)
+            self?.openStudioWindow()
+        }
+        let host = NSHostingController(rootView: contentView)
+        pop.contentViewController = host
+        popover = pop
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        pop.contentViewController?.view.window?.makeKey()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // Release the SwiftUI hosting tree immediately when closed so background RAM stays minimal.
+        popover?.contentViewController = nil
+        popover = nil
+    }
+
+    func openStudioWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        for win in NSApp.windows where !(win is NSPanel) && win.title == "AgentPace" {
+            win.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let existing = fallbackStudioWindow {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let host = NSHostingController(
+            rootView: StudioRootView(model: StudioViewModel.shared)
+                .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
+        )
+        let win = NSWindow(contentViewController: host)
+        win.title = "AgentPace"
+        win.setContentSize(NSSize(width: 1080, height: 820))
+        win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        win.isReleasedWhenClosed = false
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        fallbackStudioWindow = win
+    }
+
+    private func installNativeMenuItems() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        if mainMenu.items.contains(where: { $0.title == "AgentPace" && $0 != mainMenu.items.first }) {
+            return
+        }
+        let item = NSMenuItem(title: "AgentPace", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "AgentPace")
+
+        let syncItem = NSMenuItem(title: "Sync & Reload Now", action: #selector(menuSyncNow), keyEquivalent: "r")
+        syncItem.target = self
+        submenu.addItem(syncItem)
+
+        let exportItem = NSMenuItem(title: "Export Retina Showcase PNG…", action: #selector(menuExportPNG), keyEquivalent: "E")
+        exportItem.keyEquivalentModifierMask = [.command, .shift]
+        exportItem.target = self
+        submenu.addItem(exportItem)
+
+        item.submenu = submenu
+        let insertIndex = min(2, mainMenu.items.count)
+        mainMenu.insertItem(item, at: insertIndex)
+    }
+
+    @objc private func menuSyncNow() {
+        Task { await StudioViewModel.shared.refreshNow(forceReload: true) }
+    }
+
+    @objc private func menuExportPNG() {
+        StudioViewModel.shared.exportShowcaseImage()
+    }
+}
+
+@MainActor
+final class StatusBarBridge {
+    static let shared = StatusBarBridge()
+    var onUpdate: (() -> Void)?
+    func notifyChanged() {
+        onUpdate?()
     }
 }
 
@@ -326,7 +463,6 @@ final class StudioViewModel: ObservableObject {
     @Published var launchAtLogin: Bool = SystemIntegrationHelper.isLaunchAtLoginEnabled
 
     @Published var allowClaudeKeychainOAuth: Bool = FetchPreferences.loadFromDefaults().allowClaudeKeychainOAuth
-    @Published var allowCodexBarFallback: Bool = FetchPreferences.loadFromDefaults().allowCodexBarFallback
     @Published var disableKeychainAccess: Bool = FetchPreferences.loadFromDefaults().disableKeychainAccess
 
     @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
@@ -348,7 +484,6 @@ final class StudioViewModel: ObservableObject {
     private var hasRunInitialLaunchSync: Bool = false
 
     init() {
-        UserDefaults.standard.set(menuBarPrefs.enabled, forKey: "agentpace.menuBarEnabled.v2")
         checkLaunchAgent()
         startWatchers()
         if generalPrefs.httpServerEnabled {
@@ -400,11 +535,12 @@ final class StudioViewModel: ObservableObject {
             _ = try? SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
             WidgetCenter.shared.reloadAllTimelines()
         }
+        StatusBarBridge.shared.notifyChanged()
     }
 
     func saveMenuBarPrefs() {
         menuBarPrefs.saveToDefaults()
-        UserDefaults.standard.set(menuBarPrefs.enabled, forKey: "agentpace.menuBarEnabled.v2")
+        StatusBarBridge.shared.notifyChanged()
     }
 
     func saveNotificationPrefs() {
@@ -423,7 +559,6 @@ final class StudioViewModel: ObservableObject {
     func updateFetchPreferences() {
         FetchPreferences(
             allowClaudeKeychainOAuth: allowClaudeKeychainOAuth,
-            allowCodexBarFallback: allowCodexBarFallback,
             disableKeychainAccess: disableKeychainAccess
         ).saveToDefaults()
         Task { await refreshNow(forceReload: true) }
@@ -447,7 +582,6 @@ final class StudioViewModel: ObservableObject {
 
         let prefs = FetchPreferences(
             allowClaudeKeychainOAuth: allowClaudeKeychainOAuth,
-            allowCodexBarFallback: allowCodexBarFallback,
             disableKeychainAccess: disableKeychainAccess
         )
         let start = CFAbsoluteTimeGetCurrent()
@@ -478,6 +612,7 @@ final class StudioViewModel: ObservableObject {
             lastSyncSummary = "No live provider detected — showing demo"
         }
         checkLaunchAgent()
+        StatusBarBridge.shared.notifyChanged()
     }
 
     func toggleLaunchAgent() {
@@ -493,6 +628,7 @@ final class StudioViewModel: ObservableObject {
             showToast("LaunchAgent error: \(error.localizedDescription)")
         }
         checkLaunchAgent()
+        StatusBarBridge.shared.notifyChanged()
     }
 
     // MARK: - Localhost HTTP Sync Server
@@ -646,8 +782,9 @@ final class StudioViewModel: ObservableObject {
     }
 
     private func startWatchers() {
-        if let codexBarURL = SnapshotPaths.codexBarSnapshotURL {
-            watcher.start(watching: codexBarURL) { [weak self] in
+        let localDir = SnapshotPaths.localConfigDirectoryURL
+        if FileManager.default.fileExists(atPath: localDir.path) {
+            watcher.start(watching: SnapshotPaths.claudeLocalCacheURL) { [weak self] in
                 Task { @MainActor [weak self] in
                     await self?.refreshNow(forceReload: false)
                 }
@@ -656,6 +793,7 @@ final class StudioViewModel: ObservableObject {
         clockTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.clockNow = Date()
+                StatusBarBridge.shared.notifyChanged()
             }
         }
         scheduleAutoRefreshTimer()
@@ -682,8 +820,8 @@ final class StudioViewModel: ObservableObject {
 
 struct MenuBarPopoverView: View {
     @ObservedObject var model: StudioViewModel
+    var onOpenStudio: () -> Void = {}
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let snap = model.liveSnapshot.projected(at: model.clockNow).withSettings(model.displaySettings)
@@ -800,8 +938,7 @@ struct MenuBarPopoverView: View {
                 .disabled(model.isSyncing)
 
                 popoverActionRow("Open AgentPace Studio…", systemImage: "macwindow", shortcut: "⌘,") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "studio")
+                    onOpenStudio()
                 }
 
                 popoverActionRow("Quit AgentPace", systemImage: "power", shortcut: "⌘Q") {
@@ -1966,11 +2103,6 @@ struct SyncAndSecurityPane: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
-
-                        Divider()
-
-                        Toggle("Allow passive CodexBar snapshot fallback (only if direct source unavailable)", isOn: $model.allowCodexBarFallback)
-                            .onChange(of: model.allowCodexBarFallback) { _, _ in model.updateFetchPreferences() }
                     }
                 }
 
@@ -2238,6 +2370,21 @@ struct ProviderDetailPane: View {
                                 Spacer()
                                 Text("\(Int(res.elapsedMs)) ms")
                                     .font(.callout.monospacedDigit())
+                            }
+                        }
+
+                        if provider == .claude && !isLive && model.allowClaudeKeychainOAuth && !model.disableKeychainAccess {
+                            HStack(spacing: 10) {
+                                Text("Grant one-time Keychain access to Claude Code's login to fetch live Claude quotas directly.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Authorize Claude…") {
+                                    _ = StandaloneQuotaFetcher.readClaudeOAuthTokenFromKeychain(interactive: true)
+                                    Task { await model.refreshNow(forceReload: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
                             }
                         }
 

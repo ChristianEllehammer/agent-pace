@@ -58,13 +58,13 @@ Right-click **01, 02, 03, or 08** in Notification Center → **Edit Widget** to 
 
 AgentPace fetches all three providers **in parallel** using official first-party CLIs and secure opt-in APIs:
 
-| Provider | Primary Standalone Source | Fallback |
+| Provider | Primary Standalone Source | Secondary Local Source |
 | --- | --- | --- |
 | **Codex** | Official `codex app-server` JSON-RPC (`account/rateLimits/read`) | Latest local `~/.codex/sessions` rollout log |
-| **Antigravity** | Official `agy usage --json` CLI | Optional CodexBar snapshot (if installed) |
-| **Claude** | Zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`) or opt-in Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) | Optional CodexBar snapshot (if installed) |
-| **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects) | Drop-in JSON or CodexBar |
-| **Gemini, Cursor, Windsurf, OpenRouter** | Universal drop-in JSON hook (`~/.config/agentpace/providers/<provider>.json`) | Optional CodexBar snapshot (if installed) |
+| **Antigravity** | Official `agy usage --json` CLI | Drop-in JSON (`~/.config/agentpace/providers/antigravity.json`) |
+| **Claude** | Zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`) or `~/.claude/.credentials.json` | Direct Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) |
+| **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects) | Drop-in JSON (`~/.config/agentpace/providers/copilot.json`) |
+| **Gemini, Cursor, Windsurf, OpenRouter** | Universal drop-in JSON hook (`~/.config/agentpace/providers/<provider>.json`) | Local CLI / custom script |
 
 ---
 
@@ -119,8 +119,8 @@ Then open **Notification Center → Edit Widgets → search "AgentPace"**.
 ### CLI Flags
 
 ```bash
-# Sync all providers standalone (without CodexBar fallback) and print timing breakdown
-/Applications/AgentPace.app/Contents/MacOS/AgentPace --sync-once --no-codexbar --force
+# Sync all providers 100% standalone and print timing breakdown
+/Applications/AgentPace.app/Contents/MacOS/AgentPace --sync-once --force
 
 # Export a @2x Retina showcase banner PNG
 /Applications/AgentPace.app/Contents/MacOS/AgentPace --export-showcase docs/showcase-light.png --demo

@@ -12,11 +12,10 @@ public enum ProviderDataSource: String, Codable, Sendable {
     case claudeLocalCache = "Claude local cache"
     case copilotAPI = "GitHub Copilot API"
     case localDropIn = "Local JSON hook"
-    case codexBarFallback = "CodexBar snapshot"
     case unavailable = "Unavailable"
 
     public var isStandalone: Bool {
-        self != .codexBarFallback && self != .unavailable
+        self != .unavailable
     }
 }
 
@@ -30,16 +29,13 @@ public struct ProviderFetchResult: Sendable {
 
 public struct FetchPreferences: Sendable {
     public var allowClaudeKeychainOAuth: Bool
-    public var allowCodexBarFallback: Bool
     public var disableKeychainAccess: Bool
 
     public init(
         allowClaudeKeychainOAuth: Bool = true,
-        allowCodexBarFallback: Bool = true,
         disableKeychainAccess: Bool = false
     ) {
         self.allowClaudeKeychainOAuth = allowClaudeKeychainOAuth
-        self.allowCodexBarFallback = allowCodexBarFallback
         self.disableKeychainAccess = disableKeychainAccess
     }
 
@@ -50,11 +46,9 @@ public struct FetchPreferences: Sendable {
     public static func loadFromDefaults() -> FetchPreferences {
         let d = UserDefaults.standard
         let claude = d.object(forKey: "allowClaudeKeychainOAuth") as? Bool ?? true
-        let fallback = d.object(forKey: "allowCodexBarFallback") as? Bool ?? true
         let disableKC = d.object(forKey: "disableKeychainAccess") as? Bool ?? false
         return FetchPreferences(
             allowClaudeKeychainOAuth: claude,
-            allowCodexBarFallback: fallback,
             disableKeychainAccess: disableKC
         )
     }
@@ -62,7 +56,6 @@ public struct FetchPreferences: Sendable {
     public func saveToDefaults() {
         let d = UserDefaults.standard
         d.set(allowClaudeKeychainOAuth, forKey: "allowClaudeKeychainOAuth")
-        d.set(allowCodexBarFallback, forKey: "allowCodexBarFallback")
         d.set(disableKeychainAccess, forKey: "disableKeychainAccess")
     }
 }
@@ -241,7 +234,7 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
 
 public enum StandaloneQuotaFetcher {
     /// Fetches all supported providers concurrently using official first-party CLIs, local JSON drop-in hooks
-    /// (`~/.config/agentpace/providers/<id>.json`), and secure opt-in OAuth, with optional passive CodexBar fallback.
+    /// (`~/.config/agentpace/providers/<id>.json`), and direct TLS 1.3 OAuth — 100% standalone.
     public static func fetchAll(
         preferences: FetchPreferences = .loadFromDefaults(),
         now: Date = Date()
@@ -261,33 +254,6 @@ public enum StandaloneQuotaFetcher {
                 }
             } else if extra.quota != nil {
                 results.append(extra)
-            }
-        }
-
-        // Optional CodexBar passive fallback for any provider missing a direct source (supports all 8 providers)
-        if preferences.allowCodexBarFallback,
-           let fallbackSnap = SnapshotStore.loadCodexBarFallbackSnapshot(now: now) {
-            for prov in TrackedProvider.allCases {
-                guard let q = fallbackSnap.providers[prov] else { continue }
-                if let idx = results.firstIndex(where: { $0.provider == prov }) {
-                    if results[idx].quota == nil {
-                        results[idx] = ProviderFetchResult(
-                            provider: prov,
-                            quota: q,
-                            source: .codexBarFallback,
-                            elapsedMs: results[idx].elapsedMs,
-                            note: "Using CodexBar snapshot"
-                        )
-                    }
-                } else {
-                    results.append(ProviderFetchResult(
-                        provider: prov,
-                        quota: q,
-                        source: .codexBarFallback,
-                        elapsedMs: 1,
-                        note: "Using CodexBar snapshot"
-                    ))
-                }
             }
         }
 
@@ -788,8 +754,10 @@ public enum StandaloneQuotaFetcher {
             )
         }
 
-        // 2. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects, native Keychain)
-        if allowKeychainOAuth, let token = readClaudeOAuthTokenFromKeychain() {
+        // 2. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects)
+        // Reads from local ~/.claude/.credentials.json if present, or native macOS Keychain when allowed.
+        let token = readClaudeOAuthTokenFromLocalFile() ?? (allowKeychainOAuth ? readClaudeOAuthTokenFromKeychain() : nil)
+        if let token {
             if let quota = await fetchClaudeOAuthAPI(accessToken: token, now: now) {
                 let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
                 return ProviderFetchResult(
@@ -808,8 +776,23 @@ public enum StandaloneQuotaFetcher {
             quota: nil,
             source: .unavailable,
             elapsedMs: ms,
-            note: allowKeychainOAuth ? "Sign in via Claude Code (`claude`)" : "Enable Claude OAuth or local hook"
+            note: allowKeychainOAuth ? "Click Authorize Claude Keychain in Studio" : "Enable Claude OAuth or local hook"
         )
+    }
+
+    private static func readClaudeOAuthTokenFromLocalFile() -> String? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude/.credentials.json")
+        var st = stat()
+        guard lstat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0, st.st_size <= 65_536,
+              let data = try? Data(contentsOf: url),
+              let env = try? JSONDecoder().decode(ClaudeKeychainEnvelope.self, from: data),
+              let tok = env.claudeAiOauth?.accessToken, !tok.isEmpty else {
+            return nil
+        }
+        return tok
     }
 
     private static func loadClaudeLocalCache(now: Date) -> ProviderQuota? {

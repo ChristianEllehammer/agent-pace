@@ -27,29 +27,13 @@ public enum SnapshotPaths {
             .appendingPathComponent("Library/Containers/\(widgetBundleIdentifier)/Data/Library/Application Support/AgentPace/agentpace-snapshot.json")
     }
 
-    /// Optional passive fallback: CodexBar's local snapshot (auto-discovered only if installed).
-    public static var codexBarSnapshotURL: URL? {
-        let groupRoot = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Group Containers", isDirectory: true)
-
-        if let entries = try? FileManager.default.contentsOfDirectory(
-            at: groupRoot,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) {
-            for entry in entries where entry.lastPathComponent.hasSuffix(".com.steipete.codexbar") {
-                let candidate = entry.appendingPathComponent("widget-snapshot.json")
-                if FileManager.default.fileExists(atPath: candidate.path) {
-                    return candidate
-                }
-            }
-        }
-        return nil
+    public static var localConfigDirectoryURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/agentpace", isDirectory: true)
     }
 
     public static var claudeLocalCacheURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/agentpace/claude-usage.json")
+        localConfigDirectoryURL.appendingPathComponent("claude-usage.json")
     }
 
     public static var launchAgentURL: URL {
@@ -155,23 +139,8 @@ public enum SnapshotStore {
                 return parsed
             }
         }
-        #if os(macOS)
-        return loadCodexBarFallbackSnapshot(now: now)
-        #else
         return nil
-        #endif
     }
-
-    #if os(macOS)
-    /// Optional passive fallback to CodexBar's local snapshot when present.
-    public static func loadCodexBarFallbackSnapshot(now: Date = Date()) -> PaceSnapshot? {
-        guard let url = SnapshotPaths.codexBarSnapshotURL,
-              let data = readBoundedRegularFile(at: url) else {
-            return nil
-        }
-        return CodexBarSnapshotParser.parse(data: data, now: now)
-    }
-    #endif
 
     /// Atomically writes ONLY sanitized numeric quota metrics (no tokens, emails, account IDs, or spend)
     /// with strict `0600` owner-only permissions and symlink protection.
@@ -211,16 +180,16 @@ public enum SnapshotStore {
         return true
     }
 
-    /// Imports either a normalized AgentPace snapshot JSON or a CodexBar snapshot JSON (useful for iOS sync/import).
+    /// Imports a normalized AgentPace snapshot JSON (used for iOS HTTPS sync or clipboard import).
     public static func importJSON(data: Data, now: Date = Date()) throws -> PaceSnapshot {
         guard data.count <= SnapshotPaths.maxSnapshotBytes else {
             throw NSError(domain: "AgentPace.Security", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Snapshot exceeds 256 KB safety limit."
             ])
         }
-        guard let parsed = decodeNormalized(data: data, now: now) ?? CodexBarSnapshotParser.parse(data: data, now: now) else {
+        guard let parsed = decodeNormalized(data: data, now: now) else {
             throw NSError(domain: "AgentPace.Format", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "Unrecognized snapshot JSON."
+                NSLocalizedDescriptionKey: "Unrecognized AgentPace snapshot JSON."
             ])
         }
         try saveNormalizedSnapshot(parsed, forceWrite: true)
@@ -293,16 +262,13 @@ public enum SnapshotStore {
     }
 
     #if os(macOS)
-    // MARK: - Standalone LaunchAgent Management (Works With or Without CodexBar)
+    // MARK: - Standalone LaunchAgent Management
 
     public static func installLaunchAgent(intervalSeconds: Int = 180) throws {
         let executablePath = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
         let clampedInterval = max(60, min(3600, intervalSeconds))
 
         var watchPaths: [String] = []
-        if let codexBarURL = SnapshotPaths.codexBarSnapshotURL {
-            watchPaths.append(codexBarURL.path)
-        }
         let claudeCache = SnapshotPaths.claudeLocalCacheURL
         if FileManager.default.fileExists(atPath: claudeCache.path) {
             watchPaths.append(claudeCache.path)

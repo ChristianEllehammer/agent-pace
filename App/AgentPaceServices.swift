@@ -190,7 +190,41 @@ public struct PortablePreferencesEnvelope: Codable, Sendable {
 // MARK: - Retina Menu Bar Image Renderer (Pixel-Perfect 22pt Stacked Readout)
 
 enum MenuBarLabelRenderer {
-    /// Renders a crisp 2x/3x Retina NSImage suitable for macOS's 22pt menu bar height.
+    /// Renders directly into a 2x Retina NSBitmapImageRep with zero retained drawing closures.
+    private static func makeBitmapImage(size: NSSize, draw: () -> Void) -> NSImage {
+        let scale: CGFloat = 2.0
+        let pxW = max(1, Int(ceil(size.width * scale)))
+        let pxH = max(1, Int(ceil(size.height * scale)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return NSImage(size: size)
+        }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            draw()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let image = NSImage(size: size)
+        image.addRepresentation(rep)
+        image.isTemplate = false
+        return image
+    }
+
+    /// Renders a crisp 2x Retina NSImage suitable for macOS's 22pt menu bar height.
     static func render(
         quota: ProviderQuota,
         prefs: MenuBarPreferences,
@@ -207,9 +241,9 @@ enum MenuBarLabelRenderer {
 
         let primaryColor: NSColor = isDark ? .white : NSColor(white: 0.1, alpha: 1)
         let secondaryColor: NSColor = isDark ? NSColor(white: 0.88, alpha: 1) : NSColor(white: 0.18, alpha: 1)
-        let goodBarColor = NSColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1)
-        let hotBarColor = NSColor(red: 0.95, green: 0.31, blue: 0.25, alpha: 1)
-        let paceBarColor = NSColor(red: 0.32, green: 0.60, blue: 1.0, alpha: 1)
+        let goodBarColor = NSColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1)
+        let hotBarColor = NSColor(red: 0.949, green: 0.373, blue: 0.361, alpha: 1)
+        let paceBarColor = NSColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1)
 
         func barColor(for status: PaceStatus) -> NSColor {
             guard prefs.colorPaceIndicator else { return primaryColor.withAlphaComponent(0.65) }
@@ -225,12 +259,9 @@ enum MenuBarLabelRenderer {
 
         if prefs.style == .iconOnly {
             let size = NSSize(width: 20, height: barHeight)
-            let image = NSImage(size: size, flipped: false) { _ in
+            return makeBitmapImage(size: size) {
                 iconImg?.draw(in: NSRect(x: 2, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
-                return true
             }
-            image.isTemplate = false
-            return image
         }
 
         let showUsed = displaySettings.showUsedPercent
@@ -250,16 +281,13 @@ enum MenuBarLabelRenderer {
             let textSize = attrStr.size()
             let totalWidth = ceil(iconSize + 5 + textSize.width + 4)
 
-            let image = NSImage(size: NSSize(width: totalWidth, height: barHeight), flipped: false) { _ in
+            return makeBitmapImage(size: NSSize(width: totalWidth, height: barHeight)) {
                 iconImg?.draw(in: NSRect(x: 1, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
                 attrStr.draw(at: NSPoint(x: iconSize + 5, y: (barHeight - textSize.height) / 2))
-                return true
             }
-            image.isTemplate = false
-            return image
         }
 
-        // Stacked 2-line style (inspired by CodexBar screenshot #24)
+        // Stacked 2-line style (inspired by CodexBar)
         let lineFont = NSFont.monospacedDigitSystemFont(ofSize: 9.4, weight: .semibold)
         let pctAttrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: primaryColor]
         let deltaAttrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: secondaryColor]
@@ -275,7 +303,7 @@ enum MenuBarLabelRenderer {
         let textX: CGFloat = iconSize + 5
         let totalWidth = ceil(textX + maxPctW + (prefs.showPaceDelta ? (2.5 + pillW + 2.5 + maxDeltaW) : 0) + 2)
 
-        let image = NSImage(size: NSSize(width: totalWidth, height: barHeight), flipped: false) { _ in
+        return makeBitmapImage(size: NSSize(width: totalWidth, height: barHeight)) {
             iconImg?.draw(in: NSRect(x: 0.5, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
 
             // Line 1 (top = Session)
@@ -299,11 +327,7 @@ enum MenuBarLabelRenderer {
                 NSBezierPath(roundedRect: pillRect, xRadius: 1.2, yRadius: 1.2).fill()
                 wDeltaStr.draw(at: NSPoint(x: pillX + 5.0, y: botY))
             }
-
-            return true
         }
-        image.isTemplate = false
-        return image
     }
 }
 
