@@ -299,6 +299,16 @@ export function App() {
     tauriInvoke("update_tray", { title, tooltip }).catch(() => undefined);
   }, [state?.lastQuotas, state?.settings, isDemo]);
 
+  // Keep the widget preview pointed at an account with data when quotas arrive or change.
+  useEffect(() => {
+    if (!state || state.lastQuotas.length === 0) return;
+    if (state.lastQuotas.some((q) => q.accountID === selectedAccount)) return;
+    const first = state.lastQuotas[0];
+    if (state.accounts.some((a) => a.id === first.accountID)) {
+      setSelectedAccount(first.accountID);
+    }
+  }, [state?.lastQuotas, state?.accounts, selectedAccount]);
+
   // Refresh when the tray or another window asks for it, and support in-app navigation events.
   useEffect(() => {
     const onMessage = (ev: Event) => {

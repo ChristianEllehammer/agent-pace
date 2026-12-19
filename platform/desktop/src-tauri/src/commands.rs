@@ -665,3 +665,103 @@ pub fn open_widget_window(app: AppHandle, layout: String, account_id: Option<Str
     let _ = app.emit("agentpace-widget-opened", ());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("agentpace-test-{}-{}-{}", name, std::process::id(), mtime_ms(&fs::metadata(".").unwrap()) as u64));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn expands_tilde_paths() {
+        let home = home_dir_string();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/.codex"), format!("{}/.codex", home.trim_end_matches('/')));
+        assert_eq!(expand_tilde("/tmp/x"), "/tmp/x");
+    }
+
+    #[test]
+    fn reads_bounded_files_and_tails() {
+        let dir = temp_dir("read");
+        let path = dir.join("sample.jsonl");
+        fs::write(&path, "0123456789").unwrap();
+        let full = read_limited_string(&path, 100, false).unwrap();
+        assert_eq!(full.text, "0123456789");
+        assert!(full.mtime_ms > 0.0);
+        assert!(read_limited_string(&path, 5, false).is_none());
+        let tail = read_limited_string(&path, 4, true).unwrap();
+        assert_eq!(tail.text, "6789");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_and_group_writable_files() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = temp_dir("trust");
+        let real = dir.join("real.jsonl");
+        fs::write(&real, "ok").unwrap();
+        let link = dir.join("link.jsonl");
+        symlink(&real, &link).unwrap();
+        assert!(read_limited_string(&link, 100, false).is_none());
+
+        let loose = dir.join("loose.jsonl");
+        fs::write(&loose, "ok").unwrap();
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read_limited_string(&loose, 100, false).is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn picks_newest_jsonl_and_respects_age() {
+        let dir = temp_dir("newest");
+        let nested = dir.join("2026").join("12").join("19");
+        fs::create_dir_all(&nested).unwrap();
+        let older = nested.join("a.jsonl");
+        let newer = nested.join("b.jsonl");
+        fs::write(&older, "{}").unwrap();
+        fs::write(&newer, "{}").unwrap();
+        fs::write(nested.join("ignored.txt"), "{}").unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as f64;
+        let old_time = UNIX_EPOCH + Duration::from_millis((now - 60_000.0) as u64);
+        // Set explicit modification times so the assertion is deterministic.
+        let f = fs::OpenOptions::new().write(true).open(&older).unwrap();
+        f.set_modified(old_time).unwrap();
+        let result = list_newest_jsonl(dir.to_string_lossy().to_string(), None, Some(now), None).unwrap().unwrap();
+        assert!(result.path.ends_with("b.jsonl"), "got {}", result.path);
+        let fresh_only = list_newest_jsonl(
+            dir.to_string_lossy().to_string(),
+            None,
+            Some(now),
+            Some(30_000.0),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(fresh_only.path.ends_with("b.jsonl"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_dangerous_http_inputs_without_network() {
+        let none = |url: &str| http_get(url.to_string(), HashMap::new(), Some(500), None, None).unwrap().is_none();
+        assert!(none("http://api.github.com/copilot_internal/user"));
+        assert!(none("https://evil.example/steal"));
+        assert!(none("https://user:pass@api.github.com/x"));
+        assert!(none("https://api.github.com:8443/x"));
+        assert!(none("not a url"));
+    }
+
+    #[test]
+    fn validates_headers_and_binaries() {
+        assert!(valid_header("User-Agent", "AgentPace/1.0"));
+        assert!(!valid_header("Bad Header", "x"));
+        assert!(!valid_header("X-Test", "bad\r\nvalue"));
+        assert!(resolve_binary("not-a-real-binary").is_none());
+        assert!(resolve_binary("sh").is_none());
+    }
+}

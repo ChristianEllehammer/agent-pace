@@ -55,9 +55,11 @@ On desktop, the Widgets page can pin any layout to a borderless, always-on-top w
 
 - Core: `npm run test:core`
 - Typecheck: `npm run typecheck` and `npx tsc --noEmit -p ui`
+- Desktop Rust unit tests: `cargo test --manifest-path desktop/src-tauri/Cargo.toml --lib`
 - Desktop check: `cargo check --manifest-path desktop/src-tauri/Cargo.toml`
-- Desktop smoke: `npx tauri build --debug --no-bundle` then run the binary
 - Android check (host typecheck): `cargo check --manifest-path android/src-tauri/Cargo.toml`
+- Browser E2E: `node scripts/e2e-web.mjs` (32 checks: cold boot, manual usage, OpenRouter key, widgets, presets, pacing lab, snapshot import/export, theme persistence, tray + floating widget surfaces, PWA assets)
+- Apple snapshot parity: `scripts/parity-check.sh` (Swift encodes → TypeScript decodes and TypeScript encodes → Swift decodes using the real `Shared/` model and codec)
 - Android APK: `npx tauri android build --debug --apk --target aarch64` (requires Android SDK/NDK + JDK 21; built in CI on Ubuntu)
 - Android secrets: `SecretStore.kt` stores provider keys encrypted with an AES-256-GCM key held in Android Keystore; the Rust shell reaches it through the JNI bridge.
 - UI screenshots: `node scripts/screenshots.mjs` (requires the web build served on `127.0.0.1:5182` and Google Chrome or `CHROME_PATH`)
