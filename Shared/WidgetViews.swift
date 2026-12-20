@@ -472,7 +472,7 @@ private func windowHeading(_ w: QuotaWindowMetrics, settings: WidgetDisplaySetti
 }
 
 private func usesInlineIconOnlyHeader(_ settings: WidgetDisplaySettings) -> Bool {
-    settings.showProviderIcons && !(settings.showHeaderTitle && settings.showProviderNames) && !settings.showHeaderSubtitle
+    settings.showProviderIcons && !settings.showHeaderTitle && !settings.showHeaderSubtitle
 }
 
 // MARK: - Top-Left Corner Notch Shape & Provider Badge
@@ -666,7 +666,7 @@ public struct PaceTickBarsWidgetView: View {
                         title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
-                        showTitle: settings.showHeaderTitle && settings.showProviderNames,
+                        showTitle: settings.showHeaderTitle,
                         subtitle: settings.showPaceTick ? "\(sub) · Pace tick" : sub,
                         showSubtitle: settings.showHeaderSubtitle,
                         palette: p
@@ -821,7 +821,7 @@ public struct DualSplitTilesWidgetView: View {
                     if settings.showProviderIcons {
                         ProviderIconView(provider: quota.provider, size: 15)
                     }
-                    if settings.showHeaderTitle && settings.showProviderNames {
+                    if settings.showHeaderTitle {
                         Text(quota.displayTitle)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(p.ink)
@@ -1020,7 +1020,7 @@ public struct NativeTwinRingsWidgetView: View {
                         title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
-                        showTitle: settings.showHeaderTitle && settings.showProviderNames,
+                        showTitle: settings.showHeaderTitle,
                         subtitle: settings.showPaceTick ? "Dot = even pace" : "5h & 7d Quotas",
                         showSubtitle: settings.showHeaderSubtitle,
                         palette: p
@@ -1129,7 +1129,7 @@ public struct CountdownTimelineWidgetView: View {
                         title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
-                        showTitle: settings.showHeaderTitle && settings.showProviderNames,
+                        showTitle: settings.showHeaderTitle,
                         subtitle: "Reset Schedule",
                         showSubtitle: settings.showHeaderSubtitle,
                         palette: p

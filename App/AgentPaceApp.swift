@@ -387,6 +387,13 @@ enum SidebarDestination: Hashable, Identifiable {
     static let advanced: [Self] = [.general, .menuBar, .notifications, .security, .about]
 }
 
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case widgets = "Widgets"
+    case app = "Application"
+
+    var id: String { rawValue }
+}
+
 enum StageBackdrop: String, CaseIterable, Identifiable {
     case sequoia = "Sequoia"
     case midnight = "Midnight"
@@ -516,6 +523,7 @@ final class StudioViewModel: ObservableObject {
     static let shared = StudioViewModel()
 
     @Published var selection: SidebarDestination? = .overview
+    @Published var settingsSection: SettingsSection = .widgets
     @Published var sidebarSearch: String = ""
 
     @Published var liveSnapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
@@ -1390,7 +1398,7 @@ struct MenuBarSettingsPane: View {
                     model: model,
                     title: "Menu Bar",
                     subtitle: "Show quota usage in the macOS menu bar with a popover for details.",
-                    onBack: { model.selection = .customize }
+                    onBack: { model.returnToSettings() }
                 )
                 VStack(alignment: .leading, spacing: 15) {
                 // Live Menu Bar Preview Strip
@@ -1618,7 +1626,7 @@ struct GeneralSettingsPane: View {
                     model: model,
                     title: "General",
                     subtitle: "Startup behavior, refresh interval, preference export, and CLI setup.",
-                    onBack: { model.selection = .customize }
+                    onBack: { model.returnToSettings() }
                 )
                 VStack(alignment: .leading, spacing: 15) {
                 SettingsCard("Setup Guide") {
@@ -1798,7 +1806,7 @@ struct SyncAndSecurityPane: View {
                     model: model,
                     title: "Sync & Security",
                     subtitle: "Local credentials, Hardened Runtime, and no browser cookie access.",
-                    onBack: { model.selection = .customize }
+                    onBack: { model.returnToSettings() }
                 )
                 VStack(alignment: .leading, spacing: 15) {
                 SettingsCard("Privacy & Data Sources") {
@@ -1889,7 +1897,7 @@ struct AboutPane: View {
                     model: model,
                     title: "About AgentPace",
                     subtitle: "Local quota monitor and widgets for AI coding tools.",
-                    onBack: { model.selection = .customize }
+                    onBack: { model.returnToSettings() }
                 )
                 VStack(alignment: .leading, spacing: 15) {
                 heroCard

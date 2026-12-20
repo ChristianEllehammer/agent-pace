@@ -271,7 +271,7 @@ struct NotificationsSettingsPane: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading,spacing: 0) {
-                StudioHeader(model: model,title: "Alerts", onBack: { model.selection = .customize })
+                StudioHeader(model: model,title: "Alerts", onBack: { model.returnToSettings() })
                 HStack(alignment: .top,spacing: 16) {
                     VStack(spacing: 15) {
                         SettingsCard("Notifications") {
@@ -324,13 +324,14 @@ extension StudioViewModel {
 struct QuotaPicker: View {
     let quotas: [ProviderQuota]
     @Binding var selectedID: String
+    var maxWidth: CGFloat = 222
     var body: some View {
         if let first = quotas.first {
             Picker("Account",selection: Binding(get: {
                 quotas.contains { $0.id == selectedID } ? selectedID : first.id
             },set: { selectedID = $0 })) {
                 ForEach(quotas) { q in Text(q.displayTitle).tag(q.id) }
-            }.labelsHidden().frame(maxWidth: 222)
+            }.labelsHidden().frame(maxWidth: maxWidth)
         } else {
             Text("No snapshot yet").foregroundStyle(StudioTheme.muted)
         }
@@ -369,31 +370,28 @@ private struct WidgetPreview: View {
 private struct WidgetStage: View {
     @ObservedObject var model: StudioViewModel
     let kind: ShowcaseWidgetKind
-    var small = false
+    var compact = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let snapshot = small ? model.studioSnapshot : model.activeSnapshot
+        let snapshot = model.activeSnapshot
         let quota = snapshot.orderedProviders.first(where: { $0.id == model.widgetAccountID }) ?? snapshot.orderedProviders.first
         GeometryReader { geo in
             let size = kind.widgetSize
-            let factor = min((geo.size.width-32)/size.width,(geo.size.height-36)/size.height,1.65)
+            let factor = max(0.1, min((geo.size.width-32)/size.width,(geo.size.height-36)/size.height,1.65))
             ZStack {
                 StudioLandscape(backdrop: model.backdrop)
                 Button {
-                    if small {
-                        model.dataMode = .live
-                        model.widgetAccountID = quota?.id ?? ""
-                    }
                     model.inspectedWidget = kind
                 } label: {
                     WidgetPreview(kind: kind,snapshot: snapshot,quota: quota,now: model.clockNow,scheme: model.appearance.scheme ?? scheme)
+                        .scaleEffect(factor)
+                        .frame(width: size.width * factor,height: size.height * factor)
                         .shadow(color: .black.opacity(0.23),radius: 14,y: 8)
-                        .scaleEffect(max(0.1,factor))
                 }.buttonStyle(.plain).accessibilityLabel("Inspect \(kind.title)")
             }
         }
-        .frame(height: small ? 212 : 405)
+        .frame(height: compact ? 232 : 405)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(StudioTheme.cardBorder))
     }
@@ -462,7 +460,10 @@ struct WidgetsGalleryPane: View {
                     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }.padding(7).studioPanel()
-            Button { model.selection = .customize } label: {
+            Button {
+                model.settingsSection = .widgets
+                model.selection = .customize
+            } label: {
                 Label("Customize widgets",systemImage: "slider.horizontal.3").frame(maxWidth: .infinity)
             }.buttonStyle(StudioButton())
         }.frame(width: 214)
@@ -502,144 +503,445 @@ struct WidgetsGalleryPane: View {
 
 // MARK: - Settings
 
-struct CustomizePane: View {
-    @ObservedObject var model: StudioViewModel
-    @State private var advanced = false
+private enum WidgetPreset: String, CaseIterable, Identifiable {
+    case raycast = "Raycast"
+    case openAIMono = "OpenAI Mono"
+    case minimal = "Minimal"
+    case detailed = "Detailed"
 
-    private enum Preset: String,CaseIterable {
-        case minimal = "Minimal", ultra = "OpenAI Mono", detailed = "Detailed", raycast = "Raycast", custom = "Custom"
-        var settings: WidgetDisplaySettings? {
-            switch self {
-            case .minimal: .minimalPreset
-            case .ultra: .ultraZenPreset
-            case .detailed: .detailedPreset
-            case .raycast: .raycastPreset
-            case .custom: nil
-            }
+    var id: String { rawValue }
+
+    var settings: WidgetDisplaySettings {
+        switch self {
+        case .raycast: .raycastPreset
+        case .openAIMono: .openAIMonoPreset
+        case .minimal: .minimalPreset
+        case .detailed: .detailedPreset
         }
     }
 
-    private var preset: Binding<Preset> {
-        Binding(get: {
-            let current = model.displaySettings
-            return Preset.allCases.first { p in
-                guard let s = p.settings else { return false }
-                return current == current.applyingPreset(s)
-            } ?? .custom
-        },set: { p in
-            if let s = p.settings {
-                model.displaySettings = model.displaySettings.applyingPreset(s)
-                model.applyDisplaySettings()
-            } else { advanced = true }
-        })
+    var summary: String {
+        switch self {
+        case .raycast: return "Clean bars, neutral numerals"
+        case .openAIMono: return "Monochrome ink and tracks"
+        case .minimal: return "Provider names and 5H / 7D"
+        case .detailed: return "Every label, forecast, and marker"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .raycast: return "command"
+        case .openAIMono: return "circle.lefthalf.filled"
+        case .minimal: return "minus"
+        case .detailed: return "list.bullet"
+        }
+    }
+}
+
+private struct PresetChoiceTile: View {
+    let preset: WidgetPreset
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Image(systemName: preset.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(selected ? StudioTheme.accent : StudioTheme.sub)
+                    Text(preset.rawValue)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StudioTheme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(StudioTheme.accent)
+                    }
+                }
+                Text(preset.summary)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(StudioTheme.muted)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? StudioTheme.selection : (hovering ? StudioTheme.softFill : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(selected ? StudioTheme.selectionBorder : StudioTheme.cardBorder, lineWidth: selected ? 1.3 : 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct CustomizePane: View {
+    @ObservedObject var model: StudioViewModel
+
+    private var activePreset: WidgetPreset? {
+        let current = model.displaySettings
+        return WidgetPreset.allCases.first { current == current.applyingPreset($0.settings) }
+    }
+
+    private var iconOnlyHeader: Bool {
+        let s = model.displaySettings
+        return s.showProviderIcons && !s.showHeaderTitle && !s.showHeaderSubtitle
+    }
+
+    private var settingsSubtitle: String {
+        switch model.settingsSection {
+        case .widgets: return "Customize widget appearance. Changes preview live and save automatically."
+        case .app: return "Manage the app, menu bar, alerts, and local data."
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            StudioHeader(model: model,title: "Settings")
-            HStack(alignment: .top,spacing: 16) {
-                ScrollView {
-                    VStack(spacing: 15) {
-                        settingsNavigation
-                        customize
-                        SettingsCard("Details") {
-                            ForEach(DetailOption.allCases,id: \.self) { option in
-                                Toggle(option.rawValue,isOn: model.displayBinding(option.key))
-                            }
-                            StudioRule()
-                            DisclosureGroup("More widget options",isExpanded: $advanced) { options }
-                        }.toggleStyle(StudioSwitchToggleStyle())
-                    }.padding(3)
-                }.scrollBounceBehavior(.basedOnSize)
-                ScrollView {
-                    VStack(spacing: 15) {
-                        livePreview
-                    }.padding(3)
-                }.frame(maxWidth: 365).scrollBounceBehavior(.basedOnSize)
+            StudioHeader(model: model, title: "Settings", subtitle: settingsSubtitle)
+            Picker("Settings section", selection: $model.settingsSection) {
+                ForEach(SettingsSection.allCases) { section in
+                    Text(section.rawValue).tag(section)
+                }
             }
-        }.studioPage()
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 240)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 14)
+            switch model.settingsSection {
+            case .widgets:
+                widgetSettings
+            case .app:
+                appSettings
+            }
+        }
+        .studioPage()
     }
 
-    private var settingsNavigation: some View {
-        SettingsCard("Settings") {
-            ForEach(SidebarDestination.advanced) { page in
-                Button { model.selection = page } label: {
-                    HStack {
-                        Image(systemName: page.symbol).frame(width: 18)
-                        Text(page.title)
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(StudioTheme.muted)
+    // MARK: Widget settings
+
+    private var widgetSettings: some View {
+        HStack(alignment: .top, spacing: 16) {
+            ScrollView {
+                VStack(spacing: 15) {
+                    presetsCard
+                    formatCard
+                    headerCard
+                    labelsCard
+                    markersCard
+                }
+                .padding(.bottom, 8)
+                .padding(.trailing, 2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+
+            livePreview
+                .frame(width: 360)
+                .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private var presetsCard: some View {
+        SettingsCard {
+            HStack(spacing: 6) {
+                Text("Presets").studioHeading(13)
+                if activePreset == nil {
+                    StudioPill(text: "Custom", color: StudioTheme.accent)
+                }
+                Spacer()
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(WidgetPreset.allCases) { preset in
+                    PresetChoiceTile(preset: preset, selected: activePreset == preset) {
+                        applyPreset(preset)
                     }
-                    .padding(.vertical, 3)
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }
             }
+            Text("Presets reset text and detail options. Provider visibility, accents, clock, and pacing are kept.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(StudioTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var customize: some View {
-        SettingsCard("Customize widgets") {
-            Picker("Preset",selection: preset) {
-                ForEach(Preset.allCases,id: \.self) { Text($0.rawValue).tag($0) }
+    private var formatCard: some View {
+        SettingsCard("Format") {
+            pickerRow("Palette", selection: model.displayBinding(\.colorTheme)) {
+                ForEach(PaceColorTheme.allCases) { theme in
+                    Text(theme.rawValue).tag(theme)
+                }
             }
             StudioRule()
-            Picker("Palette",selection: model.displayBinding(\.colorTheme)) {
-                Text("Classic").tag(PaceColorTheme.semantic)
-                Text("Monochrome").tag(PaceColorTheme.monochrome)
-                Text("Provider brand").tag(PaceColorTheme.brand)
-                Text("Raycast").tag(PaceColorTheme.surgical)
+            HStack(spacing: 10) {
+                Text("Quota")
+                Spacer(minLength: 8)
+                Segments(second: model.displayBinding(\.showUsedPercent), firstTitle: "Remaining", secondTitle: "Used")
+                    .frame(width: 176)
             }
-            StudioRule()
-            LabeledContent("Quota") {
-                Segments(second: model.displayBinding(\.showUsedPercent),firstTitle: "Remaining",secondTitle: "Used").frame(width: 177)
-            }
-            LabeledContent("Clock") {
-                Segments(second: Binding(get: { !model.displaySettings.use24HourClock },set: {
+            HStack(spacing: 10) {
+                Text("Clock")
+                Spacer(minLength: 8)
+                Segments(second: Binding(get: { !model.displaySettings.use24HourClock }, set: {
                     model.displayBinding(\.use24HourClock).wrappedValue = !$0
-                }),firstTitle: "24-hour",secondTitle: "12-hour").frame(width: 177)
+                }), firstTitle: "24-hour", secondTitle: "12-hour")
+                    .frame(width: 176)
             }
             StudioRule()
-            Picker("Weekly pacing",selection: model.displayBinding(\.paceSchedule)) {
-                Text("7 calendar days").tag(PaceScheduleMode.calendar7)
-                Text("5 workdays").tag(PaceScheduleMode.workdays5)
+            pickerRow("Weekly pacing", selection: model.displayBinding(\.paceSchedule)) {
+                ForEach(PaceScheduleMode.allCases) { mode in
+                    Text(mode == .calendar7 ? "7 calendar days" : "5 workdays").tag(mode)
+                }
             }
+        }
+        .font(.system(size: 12.5))
+        .foregroundStyle(StudioTheme.ink)
+    }
+
+    private var headerCard: some View {
+        SettingsCard("Header & icons") {
+            toggleRow("Header title", \.showHeaderTitle)
+            toggleRow("Header subtitle", \.showHeaderSubtitle)
+            toggleRow("Provider icons", \.showProviderIcons)
+            toggleRow(
+                "Corner icon cutout",
+                \.useSculptedIconNotch,
+                note: iconOnlyHeader
+                    ? "Merges both windows into a single notched tile."
+                    : "Available with an icon-only header: Provider icons on, title and subtitle off.",
+                enabled: iconOnlyHeader
+            )
         }
     }
 
-    private var options: some View {
-        VStack(alignment: .leading,spacing: 12) {
-            Picker("Window labels",selection: model.displayBinding(\.windowLabelStyle)) {
-                ForEach(WindowLabelStyle.allCases) { Text($0.displayLabel).tag($0) }
+    private var labelsCard: some View {
+        SettingsCard("Labels & numbers") {
+            toggleRow("Column headers", \.showColumnHeaders)
+            dependentPickerRow("Window labels", selection: model.displayBinding(\.windowLabelStyle), enabled: model.displaySettings.showColumnHeaders) {
+                ForEach(WindowLabelStyle.allCases) { style in
+                    Text(style.displayLabel).tag(style)
+                }
             }
-            Picker("Reset format",selection: model.displayBinding(\.resetTimeStyle)) {
-                ForEach(ResetTimeStyle.allCases) { Text($0.rawValue).tag($0) }
+            toggleRow("Window durations", \.showWindowDurations)
+            toggleRow("Provider names", \.showProviderNames, note: "Used by multi-provider and Lock Screen widgets.")
+            toggleRow("Percentage numbers", \.showPercentageText)
+            StudioRule()
+            toggleRow("Reset countdown and clock", \.showResetTime)
+            dependentPickerRow("Reset format", selection: model.displayBinding(\.resetTimeStyle), enabled: model.displaySettings.showResetTime) {
+                ForEach(ResetTimeStyle.allCases) { style in
+                    Text(style.rawValue).tag(style)
+                }
             }
-            Toggle("Header title",isOn: model.displayBinding(\.showHeaderTitle))
-            Toggle("Header subtitle",isOn: model.displayBinding(\.showHeaderSubtitle))
-            Toggle("Column headers",isOn: model.displayBinding(\.showColumnHeaders))
-            Toggle("Window durations",isOn: model.displayBinding(\.showWindowDurations))
-            Toggle("Provider names",isOn: model.displayBinding(\.showProviderNames))
-            Toggle("Percentage numbers",isOn: model.displayBinding(\.showPercentageText))
-            Toggle("Forecast text",isOn: model.displayBinding(\.showForecastText))
-            Toggle("Warning markers",isOn: model.displayBinding(\.showWarningMarkers))
-            Toggle("Corner icon cutout",isOn: model.displayBinding(\.useSculptedIconNotch))
-        }.padding(.top,10)
+            toggleRow("Pace labels", \.showPaceLabels)
+            toggleRow("Forecast text", \.showForecastText, note: "Shown under the bars in Pace-Tick Bars.")
+        }
     }
+
+    private var markersCard: some View {
+        SettingsCard("Bars & markers") {
+            toggleRow("Pace tick", \.showPaceTick, note: "Marks the even-pace target on bars and rings.")
+            toggleRow("Day dividers", \.showWorkdayTicks, note: "Adds day boundaries to weekly bars.")
+            toggleRow("Deficit hatching", \.showDeficitHatch, note: "Hatches the gap when remaining quota is behind pace.")
+            toggleRow("Warning markers", \.showWarningMarkers, note: "Uses warning and critical thresholds from Alerts.")
+        }
+    }
+
+    private func applyPreset(_ preset: WidgetPreset) {
+        withAnimation(.easeOut(duration: 0.15)) {
+            model.displaySettings = model.displaySettings.applyingPreset(preset.settings)
+        }
+        model.applyDisplaySettings()
+    }
+
+    private func toggleRow(
+        _ title: String,
+        _ key: WritableKeyPath<WidgetDisplaySettings, Bool>,
+        note: String? = nil,
+        enabled: Bool = true
+    ) -> some View {
+        Toggle(isOn: model.displayBinding(key)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(StudioTheme.ink)
+                if let note {
+                    Text(note)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(StudioTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .toggleStyle(StudioSwitchToggleStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.55)
+    }
+
+    private func pickerRow<Value: Hashable, Options: View>(
+        _ title: String,
+        selection: Binding<Value>,
+        @ViewBuilder options: () -> Options
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Picker(title, selection: selection, content: options)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 168, alignment: .trailing)
+        }
+    }
+
+    private func dependentPickerRow<Value: Hashable, Options: View>(
+        _ title: String,
+        selection: Binding<Value>,
+        enabled: Bool,
+        @ViewBuilder options: () -> Options
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(StudioTheme.muted)
+                .frame(width: 13)
+            Text(title)
+            Spacer(minLength: 8)
+            Picker(title, selection: selection, content: options)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 156, alignment: .trailing)
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.42)
+    }
+
+    // MARK: Live preview
 
     private var livePreview: some View {
-        SettingsCard {
-            HStack {
+        let snapshot = model.activeSnapshot
+        return SettingsCard {
+            HStack(spacing: 8) {
                 Text("Live preview").studioHeading(15)
-                Spacer()
+                if model.dataMode != .live {
+                    StudioPill(text: "Demo data", color: StudioTheme.accentAmber)
+                }
+                Spacer(minLength: 4)
                 WidgetTheme(model: model)
             }
-            WidgetStage(model: model,kind: .paceTickBars,small: true)
-            HStack {
-                QuotaPicker(quotas: model.studioSnapshot.orderedProviders,selectedID: $model.widgetAccountID)
-                Spacer()
-                Button("All layouts ›") { model.dataMode = .live; model.selection = .widgets }.buttonStyle(.link)
+            layoutPicker
+            WidgetStage(model: model, kind: model.widgetKind, compact: true)
+            HStack(spacing: 8) {
+                QuotaPicker(quotas: snapshot.orderedProviders, selectedID: $model.widgetAccountID, maxWidth: 188)
+                Spacer(minLength: 4)
+                Button {
+                    model.selection = .widgets
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Open Widgets")
+                        Image(systemName: "arrow.up.right")
+                    }
+                }
+                .buttonStyle(.link)
+                .help("Open this layout in the Widgets gallery")
+            }
+            if model.dataMode != .live {
+                HStack(spacing: 6) {
+                    Text("Showing \(model.dataMode.rawValue.lowercased()) demo data.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(StudioTheme.muted)
+                    Spacer(minLength: 4)
+                    Button("Use live data") { model.dataMode = .live }
+                        .buttonStyle(.link)
+                        .font(.system(size: 10.5))
+                }
             }
         }
     }
 
+    private var layoutPicker: some View {
+        HStack(spacing: 10) {
+            Text("Layout")
+                .font(.system(size: 12.5))
+                .foregroundStyle(StudioTheme.ink)
+            Spacer(minLength: 8)
+            Picker("Layout", selection: $model.widgetKind) {
+                ForEach(ShowcaseWidgetKind.allCases) { kind in
+                    Text("\(kind.title) · \(kind.sizeLabel)").tag(kind)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 230, alignment: .trailing)
+            .help("Choose the widget layout to preview")
+        }
+    }
+
+    // MARK: Application settings
+
+    private var appSettings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 15) {
+                SettingsCard("Preferences") {
+                    appSettingsLink(.general, subtitle: "Startup, refresh interval, setup guide, preferences, and CLI.")
+                    StudioRule()
+                    appSettingsLink(.menuBar, subtitle: "Menu bar item, pinned account, and display style.")
+                    StudioRule()
+                    appSettingsLink(.notifications, subtitle: "Thresholds, pace warnings, and reset alerts.")
+                }
+                SettingsCard("Data & About") {
+                    appSettingsLink(.security, subtitle: "Credentials, local data sources, and snapshot sharing.")
+                    StudioRule()
+                    appSettingsLink(.about, subtitle: "Version, updates, links, and credits.")
+                }
+            }
+            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func appSettingsLink(_ page: SidebarDestination, subtitle: String) -> some View {
+        Button {
+            model.selection = page
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: page.symbol)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(StudioTheme.accent)
+                    .frame(width: 32, height: 32)
+                    .background(StudioTheme.selection, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(page.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(StudioTheme.ink)
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(StudioTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(StudioTheme.muted)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 }

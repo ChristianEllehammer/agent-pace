@@ -12,10 +12,11 @@ Every change that affects anything a person sees or interacts with — the macOS
 
 For each UI/UX change:
 
-1. **Build and run the changed surface**, and drive it to the exact changed state. Capture every relevant state: dark and light themes when color/theming changed, desktop and mobile widths for the website, empty/error/loading states, and onboarding steps/resume states.
-2. **Capture after the change.** Save working screenshots under `build/screenshots/` (gitignored), using descriptive names. Only write to `docs/` when updating shipped showcase assets.
-3. **Attach them to the PR** (PR description) and **show them to the user** in the final reply using absolute paths. For non-PR work, present the screenshot in chat. A UI change without a visible screenshot is incomplete.
-4. **Inspect the image yourself** and confirm the changed UI rendered as intended. A passing build or test is not visual verification. If a screenshot genuinely cannot be captured, say so explicitly and explain why.
+1. **Always capture before and after.** Build and run the base commit (`main` or the PR base) first and save matching before screenshots using the same demo data, theme, window size, and state. Then build the change and capture matching after screenshots.
+2. **Drive the surface to every relevant state**: dark and light themes when color/theming changed, desktop and mobile widths for the website, empty/error/loading states, and onboarding steps/resume states.
+3. **Save screenshots** under `build/screenshots/` (gitignored), using descriptive names that pair before/after (e.g. `settings-before-light.png` / `settings-widgets-light.png`). Only write to `docs/` when updating shipped showcase assets.
+4. **Attach them to the PR** (PR description) as before/after pairs and **show them to the user** in the final reply using absolute paths. For non-PR work, present the screenshots in chat. A UI change without visible before and after screenshots is incomplete.
+5. **Inspect the images yourself** and confirm the changed UI rendered as intended. A passing build or test is not visual verification. If a before or after screenshot genuinely cannot be captured, say so explicitly and explain why.
 
 Privacy: use demo or sample data. Never capture real credentials, tokens, emails, or account IDs from a live snapshot — use the built-in demo data or redact them first.
 

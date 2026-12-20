@@ -19,7 +19,7 @@
 - [ ] `xcodebuild -project AgentPace.xcodeproj -scheme AgentPaceiOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
 - [ ] `node --check site/assets/app.js`
 - [ ] Checked the website in a browser (if changed)
-- [ ] Attached screenshots for **every** UI/UX change (before/after where useful; dark+light and desktop+mobile where affected)
+- [ ] Attached **before and after** screenshots for **every** UI/UX change (dark+light and desktop+mobile where affected)
 
 ## Security checklist
 
