@@ -48,7 +48,7 @@ jobs:
         env:
           DISPATCH_CHANNEL: ${{ github.event.inputs.channel }}
           DISPATCH_VERSION: ${{ github.event.inputs.version }}
-          RELEASE_DATE: ${{ github.run_started_at }}
+          EVENT_TIMESTAMP: ${{ github.event.head_commit.timestamp }}
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -61,9 +61,14 @@ jobs:
             channel="beta"
           fi
 
+          release_date="${EVENT_TIMESTAMP:-}"
+          if [[ -z "$release_date" ]]; then
+            release_date="$(git show -s --format=%cI "$RELEASE_SHA")"
+          fi
+
           args=(
             --channel "$channel"
-            --date "$RELEASE_DATE"
+            --date "$release_date"
             --run "$RELEASE_RUN_NUMBER"
             --sha "$RELEASE_SHA"
             --github-output
