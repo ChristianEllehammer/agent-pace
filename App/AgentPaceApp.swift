@@ -607,7 +607,7 @@ final class StudioViewModel: ObservableObject {
         // A pinned account is exact: if it has no reading, show no data for it
         // rather than silently falling back to the primary account's quota.
         if let selectedID = menuBarPrefs.selectedAccountIDRaw, !selectedID.isEmpty,
-           let pinned = accounts.first(where: { $0.id == selectedID }),
+           let pinned = displayAccounts.first(where: { $0.id == selectedID }),
            displaySettings.isProviderEnabled(pinned.provider) {
             return snapshot.quota(forAccountID: pinned.id)
         }
@@ -618,8 +618,21 @@ final class StudioViewModel: ObservableObject {
         return snapshot.orderedProviders.first
     }
 
+    var allProviders: [TrackedProvider] {
+        liveSnapshot.availableProviders
+    }
+
+    /// Stored accounts plus synthesized primary accounts for discovered custom providers.
+    var displayAccounts: [ProviderAccount] {
+        let customDefaults = allProviders
+            .filter { $0.isCustom }
+            .map { ProviderAccount.defaultAccount(for: $0) }
+        let existing = Set(accounts.map(\.id))
+        return accounts + customDefaults.filter { !existing.contains($0.id) }
+    }
+
     var enabledProviderCount: Int {
-        TrackedProvider.allCases.filter { displaySettings.isProviderEnabled($0) }.count
+        allProviders.filter { displaySettings.isProviderEnabled($0) }.count
     }
 
     func isProviderLive(_ provider: TrackedProvider) -> Bool {
@@ -627,7 +640,11 @@ final class StudioViewModel: ObservableObject {
     }
 
     func accounts(for provider: TrackedProvider) -> [ProviderAccount] {
-        ProviderAccountStore.accounts(for: provider, in: accounts)
+        let resolved = ProviderAccountStore.accounts(for: provider, in: accounts)
+        if resolved.isEmpty {
+            return [ProviderAccount.defaultAccount(for: provider)]
+        }
+        return resolved
     }
 
     func result(for provider: TrackedProvider, accountID: String? = nil) -> ProviderFetchResult? {
@@ -639,6 +656,10 @@ final class StudioViewModel: ObservableObject {
     }
 
     func addAccount(for provider: TrackedProvider) {
+        guard !provider.isCustom else {
+            showToast("Custom providers use a single drop-in JSON file")
+            return
+        }
         guard let added = ProviderAccountStore.addAccount(for: provider, label: "", to: accounts) else {
             showToast("Up to \(ProviderAccountStore.maxAccountsPerProvider) accounts per provider")
             return
@@ -693,7 +714,8 @@ final class StudioViewModel: ObservableObject {
                 generatedAt: liveSnapshot.generatedAt,
                 providers: providers,
                 isLiveData: true,
-                settings: displaySettings
+                settings: displaySettings,
+                customProviders: liveSnapshot.customProviders
             )
             _ = try? SnapshotStore.saveNormalizedSnapshot(liveSnapshot, forceWrite: true)
         }
@@ -794,7 +816,8 @@ final class StudioViewModel: ObservableObject {
                         generatedAt: self.liveSnapshot.generatedAt ?? fetchNow,
                         providers: providers,
                         isLiveData: true,
-                        settings: self.displaySettings
+                        settings: self.displaySettings,
+                        customProviders: self.liveSnapshot.customProviders
                     )
                     if let idx = self.fetchResults.firstIndex(where: { $0.accountID == result.accountID }) {
                         self.fetchResults[idx] = result
@@ -1284,8 +1307,8 @@ struct ProviderSetupGuide {
 
 extension TrackedProvider {
     var connectGuide: ProviderSetupGuide {
-        switch self {
-        case .codex:
+        switch rawValue {
+        case "codex":
             return ProviderSetupGuide(
                 summary: "Reads Codex rate limits from the Codex CLI. No browser cookies or extra apps.",
                 steps: [
@@ -1301,7 +1324,7 @@ extension TrackedProvider {
                     ),
                 ]
             )
-        case .claude:
+        case "claude":
             return ProviderSetupGuide(
                 summary: "Use a local hook, or let AgentPace fetch Claude usage with your existing Claude Code login.",
                 steps: [
@@ -1317,7 +1340,7 @@ extension TrackedProvider {
                     ),
                 ]
             )
-        case .antigravity:
+        case "antigravity":
             return ProviderSetupGuide(
                 summary: "Reads quota from the official Antigravity CLI.",
                 steps: [
@@ -1333,7 +1356,7 @@ extension TrackedProvider {
                     ),
                 ]
             )
-        case .copilot:
+        case "copilot":
             return ProviderSetupGuide(
                 summary: "Reads GitHub Copilot quota using your existing GitHub CLI login.",
                 steps: [
@@ -1349,7 +1372,7 @@ extension TrackedProvider {
                     ),
                 ]
             )
-        case .openrouter:
+        case "openrouter":
             return ProviderSetupGuide(
                 summary: "Sign in with OpenRouter in your browser. AgentPace stores the key in your Keychain and fetches usage automatically.",
                 steps: [
@@ -1365,7 +1388,7 @@ extension TrackedProvider {
                     ),
                 ]
             )
-        case .gemini, .cursor, .windsurf:
+        case "gemini", "cursor", "windsurf":
             return ProviderSetupGuide(
                 summary: "\(displayName) has no personal usage API yet. Enter your current usage here.",
                 steps: [
@@ -1377,6 +1400,23 @@ extension TrackedProvider {
                     ProviderSetupStep(
                         title: "Save it in AgentPace",
                         detail: "Choose Set usage, drag the two sliders, and pick reset times. Widgets, alerts, and the menu bar update immediately.",
+                        command: nil
+                    ),
+                ]
+            )
+        default:
+            let path = "~/.config/agentpace/providers/\(rawValue).json"
+            return ProviderSetupGuide(
+                summary: "Custom providers are discovered automatically from drop-in JSON files in ~/.config/agentpace/providers.",
+                steps: [
+                    ProviderSetupStep(
+                        title: "Create the drop-in file",
+                        detail: "Save a JSON file at \(path) with sessionLeft/weeklyLeft and optional name, accent, statusPageURL, or dashboardURL fields.",
+                        command: nil
+                    ),
+                    ProviderSetupStep(
+                        title: "Refresh AgentPace",
+                        detail: "The provider flows through Studio, the menu bar, notifications, widgets, and iOS after the next sync.",
                         command: nil
                     ),
                 ]
@@ -1490,13 +1530,13 @@ struct MenuBarSettingsPane: View {
                                     get: { model.menuBarPrefs.selectedAccountID },
                                     set: { accountID in
                                         model.menuBarPrefs.selectedAccountID = accountID
-                                        if let account = model.accounts.first(where: { $0.id == accountID }) {
+                                        if let account = model.displayAccounts.first(where: { $0.id == accountID }) {
                                             model.menuBarPrefs.selectedProvider = account.provider
                                         }
                                         model.saveMenuBarPrefs()
                                     }
                                 )) {
-                                    ForEach(model.accounts.filter { model.displaySettings.isProviderEnabled($0.provider) }) { account in
+                                    ForEach(model.displayAccounts.filter { model.displaySettings.isProviderEnabled($0.provider) }) { account in
                                         Text(account.accountDisplayTitle).tag(account.id)
                                     }
                                 }
@@ -2161,7 +2201,9 @@ struct ProviderAccountManagementCard: View {
         let projected = model.studioSnapshot
         SettingsCard("Accounts") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Track multiple \(provider.displayName) accounts side by side. Each account keeps its own sign-in or usage values, so personal and work quotas stay separate.")
+                Text(provider.isCustom
+                     ? "This custom provider is read from a single drop-in JSON file."
+                     : "Track multiple \(provider.displayName) accounts side by side. Each account keeps its own sign-in or usage values, so personal and work quotas stay separate.")
                     .font(.caption)
                     .foregroundStyle(StudioTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2180,26 +2222,28 @@ struct ProviderAccountManagementCard: View {
                     }
                 }
 
-                HStack {
-                    Button {
-                        let before = Set(accounts.map(\.id))
-                        model.addAccount(for: provider)
-                        if provider.usesInAppConnection,
-                           let added = model.accounts(for: provider).first(where: { !before.contains($0.id) }) {
-                            onConfigure(added)
+                if !provider.isCustom {
+                    HStack {
+                        Button {
+                            let before = Set(accounts.map(\.id))
+                            model.addAccount(for: provider)
+                            if provider.usesInAppConnection,
+                               let added = model.accounts(for: provider).first(where: { !before.contains($0.id) }) {
+                                onConfigure(added)
+                            }
+                        } label: {
+                            Label("Add Another \(provider.displayName) Account", systemImage: "plus")
                         }
-                    } label: {
-                        Label("Add Another \(provider.displayName) Account", systemImage: "plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(StudioTheme.accentBlue)
-                    .controlSize(.small)
-                    .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
+                        .buttonStyle(.borderedProminent)
+                        .tint(StudioTheme.accentBlue)
+                        .controlSize(.small)
+                        .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
 
-                    Text("\(accounts.count) of \(ProviderAccountStore.maxAccountsPerProvider)")
-                        .font(.caption)
-                        .foregroundStyle(StudioTheme.muted)
-                    Spacer()
+                        Text("\(accounts.count) of \(ProviderAccountStore.maxAccountsPerProvider)")
+                            .font(.caption)
+                            .foregroundStyle(StudioTheme.muted)
+                        Spacer()
+                    }
                 }
             }
         }
@@ -2348,10 +2392,10 @@ private struct ProviderAccountRow: View {
 
 private extension TrackedProvider {
     var configDirectoryPlaceholder: String {
-        switch self {
-        case .codex: return "~/.codex-work"
-        case .claude: return "~/.claude-work"
-        case .copilot: return "~/.config/gh-work"
+        switch rawValue {
+        case "codex": return "~/.codex-work"
+        case "claude": return "~/.claude-work"
+        case "copilot": return "~/.config/gh-work"
         default: return "Optional"
         }
     }

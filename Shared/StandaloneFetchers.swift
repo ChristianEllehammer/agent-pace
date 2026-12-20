@@ -110,10 +110,11 @@ public enum ProviderConnectionStyle: Sendable, Equatable {
 
 public extension TrackedProvider {
     var connectionStyle: ProviderConnectionStyle {
-        switch self {
-        case .openrouter: return .openRouterSignIn
-        case .gemini, .cursor, .windsurf: return .inAppUsage
-        case .codex, .claude, .antigravity, .copilot: return .firstPartyCLI
+        switch rawValue {
+        case "openrouter": return .openRouterSignIn
+        case "gemini", "cursor", "windsurf": return .inAppUsage
+        case "codex", "claude", "antigravity", "copilot": return .firstPartyCLI
+        default: return .firstPartyCLI
         }
     }
 
@@ -531,12 +532,36 @@ public enum StandaloneQuotaFetcher {
         preferences: FetchPreferences,
         now: Date
     ) async -> ProviderFetchResult {
+        // Custom providers are fed exclusively by their drop-in JSON file.
+        if account.provider.isCustom {
+            let start = CFAbsoluteTimeGetCurrent()
+            if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+                return ProviderFetchResult(
+                    provider: account.provider,
+                    accountID: account.id,
+                    accountLabel: nil,
+                    quota: drop,
+                    source: .localDropIn,
+                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+                    note: nil
+                )
+            }
+            return ProviderFetchResult(
+                provider: account.provider,
+                accountID: account.id,
+                accountLabel: nil,
+                quota: nil,
+                source: .unavailable,
+                elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+                note: "No valid drop-in JSON at \(account.dropInPath)"
+            )
+        }
         // Extra accounts never silently reuse the primary account's CLI login unless a
         // dedicated config directory was configured.
         let supportsDedicatedConfig: Bool = {
-            switch account.provider {
-            case .codex, .claude, .copilot: return account.isDefault || account.configDirectory != nil
-            case .antigravity, .gemini, .cursor, .windsurf, .openrouter: return false
+            switch account.provider.rawValue {
+            case "codex", "claude", "copilot": return account.isDefault || account.configDirectory != nil
+            default: return false
             }
         }()
 
@@ -576,18 +601,18 @@ public enum StandaloneQuotaFetcher {
         now: Date
     ) async -> ProviderFetchResult {
         let result: ProviderFetchResult
-        switch account.provider {
-        case .codex:
+        switch account.provider.rawValue {
+        case "codex":
             result = await fetchCodex(account: account, preferences: preferences, now: now)
-        case .claude:
+        case "claude":
             result = await fetchClaude(account: account, preferences: preferences, now: now)
-        case .antigravity:
+        case "antigravity":
             result = await fetchAntigravity(account: account, preferences: preferences, now: now)
-        case .copilot:
+        case "copilot":
             result = await fetchCopilot(account: account, preferences: preferences, now: now)
-        case .openrouter:
+        case "openrouter":
             result = await fetchOpenRouter(account: account, preferences: preferences, now: now)
-        case .gemini, .cursor, .windsurf:
+        case "gemini", "cursor", "windsurf":
             let start = CFAbsoluteTimeGetCurrent()
             if let manual = fetchInAppUsage(account: account, now: now) {
                 result = manual
@@ -614,6 +639,16 @@ public enum StandaloneQuotaFetcher {
                     note: nil
                 )
             }
+        default:
+            result = ProviderFetchResult(
+                provider: account.provider,
+                accountID: account.id,
+                accountLabel: account.isDefault ? nil : account.displayName,
+                quota: nil,
+                source: .unavailable,
+                elapsedMs: 0,
+                note: nil
+            )
         }
         if result.accountID == account.id { return result }
         return ProviderFetchResult(
@@ -645,7 +680,14 @@ public enum StandaloneQuotaFetcher {
         // trips. Previously every configured account was fetched regardless of
         // the user's provider visibility settings.
         let displaySettings = WidgetDisplaySettings.loadFromDefaults()
-        let accountList = accounts.filter { displaySettings.isProviderEnabled($0.provider) }
+        let discoveredCustomProviders = discoverCustomProviders()
+        let customAccounts: [ProviderAccount] = discoveredCustomProviders.compactMap { definition in
+            guard let provider = TrackedProvider(definition: definition) else { return nil }
+            return ProviderAccount.defaultAccount(for: provider)
+        }
+        let existingIDs = Set(accounts.map(\.id))
+        let accountList = (accounts + customAccounts.filter { !existingIDs.contains($0.id) })
+            .filter { displaySettings.isProviderEnabled($0.provider) }
 
         let rawResults: [ProviderFetchResult] = await withTaskGroup(of: ProviderFetchResult.self) { group in
             for account in accountList {
@@ -710,7 +752,8 @@ public enum StandaloneQuotaFetcher {
             generatedAt: recentlyAttempted ? (previous?.generatedAt ?? now) : now,
             providers: map,
             isLiveData: !map.isEmpty,
-            settings: displaySettings
+            settings: displaySettings,
+            customProviders: discoveredCustomProviders
         )
         return (snapshot, results)
     }
@@ -1174,24 +1217,71 @@ public enum StandaloneQuotaFetcher {
         let weeklyResetsAt: String?
         let weeklyWindowMinutes: Int?
         let weeklyLabel: String?
+        let name: String?
+        let accent: String?
+        let accentHex: String?
+        let color: String?
+        let statusPageURL: String?
+        let dashboardURL: String?
+        let usageDashboardURL: String?
     }
 
-    private static func fetchDropInProviders(now: Date) async -> [ProviderFetchResult] {
-        var out: [ProviderFetchResult] = []
-        for prov in TrackedProvider.allCases {
-            let t0 = CFAbsoluteTimeGetCurrent()
-            let account = ProviderAccount.defaultAccount(for: prov)
-            if let q = loadDropInQuota(for: prov, account: account, now: now) {
-                out.append(ProviderFetchResult(
-                    provider: prov,
-                    quota: q,
-                    source: .localDropIn,
-                    elapsedMs: (CFAbsoluteTimeGetCurrent() - t0) * 1000,
-                    note: nil
-                ))
-            }
+    private static func dropInDirectoryURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/agentpace/providers", isDirectory: true)
+    }
+
+    private static func isTrustedDropInDirectory(_ url: URL) -> Bool {
+        var st = stat()
+        guard lstat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR,
+              (st.st_mode & S_IWOTH) == 0,
+              (st.st_uid == 0 || st.st_uid == getuid()) else {
+            return false
         }
-        return out
+        return true
+    }
+
+    /// Discovers custom providers from `~/.config/agentpace/providers/<id>.json`.
+    private static func discoverCustomProviders() -> [CustomProviderDefinition] {
+        let dir = dropInDirectoryURL()
+        guard isTrustedDropInDirectory(dir),
+              let entries = try? FileManager.default.contentsOfDirectory(
+                  at: dir,
+                  includingPropertiesForKeys: nil,
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+        var definitions: [CustomProviderDefinition] = []
+        var seenIDs = Set<String>()
+        for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).prefix(64) {
+            let lowered = url.lastPathComponent.lowercased()
+            guard lowered.hasSuffix(".json") else { continue }
+            let id = String(lowered.dropLast(5))
+            guard !TrackedProvider.builtInIDs.contains(id),
+                  TrackedProvider.isValidCustomProviderID(id) else { continue }
+            guard seenIDs.insert(id).inserted else { continue }
+            if definitions.count >= CustomProviderDefinition.maxCount {
+                logger.warning("Ignoring extra drop-in provider beyond the \(CustomProviderDefinition.maxCount)-provider limit.")
+                break
+            }
+            guard let file = SecureFile.read(at: url, maxBytes: 65_536),
+                  let d = try? JSONDecoder().decode(DropInProviderJSON.self, from: file.data),
+                  d.sessionLeft != nil || d.weeklyLeft != nil else { continue }
+            guard let definition = CustomProviderDefinition(
+                id: id,
+                name: d.name,
+                accentHex: d.accentHex ?? d.accent ?? d.color,
+                statusPageURL: d.statusPageURL,
+                usageDashboardURL: d.dashboardURL ?? d.usageDashboardURL
+            ) else {
+                logger.warning("Skipping invalid custom provider definition for \(id, privacy: .public).")
+                continue
+            }
+            definitions.append(definition)
+        }
+        return definitions
     }
 
     private static func sanitizedLabel(_ raw: String?, fallback: String) -> String {

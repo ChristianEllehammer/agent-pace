@@ -22,17 +22,82 @@ extension DefaultsStorable {
     }
 }
 
-public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiable {
-    case codex
-    case claude
-    case antigravity
-    case gemini
-    case copilot
-    case cursor
-    case windsurf
-    case openrouter
+public struct CustomProviderDefinition: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public static let maxCount = 16
+
+    public let id: String
+    public let name: String
+    public let accentHex: String?
+    public let statusPageURL: String?
+    public let usageDashboardURL: String?
+
+    public init?(
+        id: String,
+        name: String? = nil,
+        accentHex: String? = nil,
+        statusPageURL: String? = nil,
+        usageDashboardURL: String? = nil
+    ) {
+        guard TrackedProvider.isValidCustomProviderID(id) else { return nil }
+        self.id = id
+        let trimmedName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.name = trimmedName.isEmpty
+            ? TrackedProvider.prettifiedName(for: id)
+            : String(trimmedName.prefix(32))
+        self.accentHex = accentHex.flatMap { TrackedProvider.normalizedHex($0) }
+        self.statusPageURL = statusPageURL.flatMap { TrackedProvider.normalizedHTTPURLString($0) }
+        self.usageDashboardURL = usageDashboardURL.flatMap { TrackedProvider.normalizedHTTPURLString($0) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, accentHex, statusPageURL, usageDashboardURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let name = try c.decodeIfPresent(String.self, forKey: .name)
+        let accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex)
+        let statusPageURL = try c.decodeIfPresent(String.self, forKey: .statusPageURL)
+        let usageDashboardURL = try c.decodeIfPresent(String.self, forKey: .usageDashboardURL)
+        guard let definition = CustomProviderDefinition(
+            id: id,
+            name: name,
+            accentHex: accentHex,
+            statusPageURL: statusPageURL,
+            usageDashboardURL: usageDashboardURL
+        ) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .id,
+                in: c,
+                debugDescription: "Invalid custom provider definition."
+            )
+        }
+        self = definition
+    }
+}
+
+public struct TrackedProvider: Hashable, Sendable, Identifiable {
+    public let rawValue: String
+    private let customDefinition: CustomProviderDefinition?
 
     public var id: String { rawValue }
+    public var isCustom: Bool { customDefinition != nil || !Self.builtInIDs.contains(rawValue) }
+    public var isBuiltIn: Bool { Self.builtInIDs.contains(rawValue) }
+
+    public static let codex = TrackedProvider(builtIn: "codex")
+    public static let claude = TrackedProvider(builtIn: "claude")
+    public static let antigravity = TrackedProvider(builtIn: "antigravity")
+    public static let gemini = TrackedProvider(builtIn: "gemini")
+    public static let copilot = TrackedProvider(builtIn: "copilot")
+    public static let cursor = TrackedProvider(builtIn: "cursor")
+    public static let windsurf = TrackedProvider(builtIn: "windsurf")
+    public static let openrouter = TrackedProvider(builtIn: "openrouter")
+
+    public static let builtInCases: [TrackedProvider] = [
+        .codex, .claude, .antigravity, .gemini, .copilot, .cursor, .windsurf, .openrouter
+    ]
+    public static let builtInIDs: Set<String> = Set(builtInCases.map(\.rawValue))
 
     /// Core 3 providers featured by default in multi-provider widgets and demos.
     public static let primaryThree: [TrackedProvider] = [.codex, .claude, .antigravity]
@@ -42,42 +107,138 @@ public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiab
         .codex, .claude, .copilot, .cursor, .gemini, .openrouter, .antigravity, .windsurf
     ]
 
+    private init(builtIn raw: String) {
+        self.rawValue = raw
+        self.customDefinition = nil
+    }
+
+    private init(rawValue: String, definition: CustomProviderDefinition?) {
+        self.rawValue = rawValue
+        self.customDefinition = definition
+    }
+
+    public init?(rawValue: String) {
+        if Self.builtInIDs.contains(rawValue) {
+            self.init(rawValue: rawValue, definition: nil)
+        } else if Self.isValidCustomProviderID(rawValue) {
+            self.init(rawValue: rawValue, definition: nil)
+        } else {
+            return nil
+        }
+    }
+
+    public init?(definition: CustomProviderDefinition) {
+        guard Self.isValidCustomProviderID(definition.id) else { return nil }
+        self.init(rawValue: definition.id, definition: definition)
+    }
+
+    public static func == (lhs: TrackedProvider, rhs: TrackedProvider) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
+    }
+
+    public static func isValidCustomProviderID(_ raw: String) -> Bool {
+        guard (1...40).contains(raw.count), !builtInIDs.contains(raw) else { return false }
+        let scalars = Array(raw.unicodeScalars)
+        guard let first = scalars.first else { return false }
+        let firstIsAlnum = (first.value >= 48 && first.value <= 57) || (first.value >= 97 && first.value <= 122)
+        guard firstIsAlnum else { return false }
+        return scalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 48 && v <= 57) || (v >= 97 && v <= 122) || v == 45 || v == 95
+        }
+    }
+
+    public static func prettifiedName(for id: String) -> String {
+        let parts = id.split(whereSeparator: { $0 == "-" || $0 == "_" || $0 == "." || $0 == " " })
+        let joined = parts.map { part -> String in
+            guard let first = part.first else { return "" }
+            return String(first).uppercased() + part.dropFirst()
+        }.joined(separator: " ")
+        let fallback = joined.isEmpty ? id : joined
+        return String(fallback.prefix(32))
+    }
+
+    public static func normalizedHex(_ hex: String) -> String? {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        guard cleaned.count == 6,
+              cleaned.unicodeScalars.allSatisfy({ scalar in
+                  let v = scalar.value
+                  return (v >= 48 && v <= 57) || (v >= 65 && v <= 70) || (v >= 97 && v <= 102)
+              }) else { return nil }
+        return "#" + cleaned.uppercased()
+    }
+
+    public static func normalizedHTTPURLString(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              url.host?.isEmpty == false else { return nil }
+        return url.absoluteString
+    }
+
+    private static let customPaletteHex = [
+        "#6366F1", "#0EA5E9", "#10B981", "#F59E0B",
+        "#EF4444", "#8B5CF6", "#EC4899", "#14B8A6",
+        "#F97316", "#3B82F6"
+    ]
+
+    public static func deterministicCustomAccentHex(for id: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in id.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return customPaletteHex[Int(hash % UInt64(customPaletteHex.count))]
+    }
+
     public var displayName: String {
-        switch self {
-        case .codex: return "Codex"
-        case .claude: return "Claude"
-        case .antigravity: return "Antigravity"
-        case .gemini: return "Gemini"
-        case .copilot: return "Copilot"
-        case .cursor: return "Cursor"
-        case .windsurf: return "Windsurf"
-        case .openrouter: return "OpenRouter"
+        if let customDefinition {
+            return customDefinition.name
+        }
+        switch rawValue {
+        case "codex": return "Codex"
+        case "claude": return "Claude"
+        case "antigravity": return "Antigravity"
+        case "gemini": return "Gemini"
+        case "copilot": return "Copilot"
+        case "cursor": return "Cursor"
+        case "windsurf": return "Windsurf"
+        case "openrouter": return "OpenRouter"
+        default: return Self.prettifiedName(for: rawValue)
         }
     }
 
     public var accentColor: Color {
-        switch self {
-        case .codex: return Color(red: 0.310, green: 0.369, blue: 0.969)
-        case .claude: return Color(red: 0.851, green: 0.467, blue: 0.341)
-        case .antigravity: return Color(red: 0.255, green: 0.522, blue: 0.957)
-        case .gemini: return Color(red: 0.259, green: 0.522, blue: 0.957)
-        case .copilot: return Color(red: 0.545, green: 0.361, blue: 0.965)
-        case .cursor: return Color(red: 0.078, green: 0.722, blue: 0.651)
-        case .windsurf: return Color(red: 0.024, green: 0.714, blue: 0.831)
-        case .openrouter: return Color(red: 0.388, green: 0.400, blue: 0.945)
+        switch rawValue {
+        case "codex": return Color(red: 0.310, green: 0.369, blue: 0.969)
+        case "claude": return Color(red: 0.851, green: 0.467, blue: 0.341)
+        case "antigravity": return Color(red: 0.255, green: 0.522, blue: 0.957)
+        case "gemini": return Color(red: 0.259, green: 0.522, blue: 0.957)
+        case "copilot": return Color(red: 0.545, green: 0.361, blue: 0.965)
+        case "cursor": return Color(red: 0.078, green: 0.722, blue: 0.651)
+        case "windsurf": return Color(red: 0.024, green: 0.714, blue: 0.831)
+        case "openrouter": return Color(red: 0.388, green: 0.400, blue: 0.945)
+        default: return Color(agentPaceHex: defaultAccentHex) ?? Color(red: 0.45, green: 0.48, blue: 0.54)
         }
     }
 
     public var defaultAccentHex: String {
-        switch self {
-        case .codex: return "#4F5EF7"
-        case .claude: return "#D97757"
-        case .antigravity: return "#4185F4"
-        case .gemini: return "#4285F4"
-        case .copilot: return "#8B5CF6"
-        case .cursor: return "#14B8A6"
-        case .windsurf: return "#06B6D4"
-        case .openrouter: return "#6366F1"
+        switch rawValue {
+        case "codex": return "#4F5EF7"
+        case "claude": return "#D97757"
+        case "antigravity": return "#4185F4"
+        case "gemini": return "#4285F4"
+        case "copilot": return "#8B5CF6"
+        case "cursor": return "#14B8A6"
+        case "windsurf": return "#06B6D4"
+        case "openrouter": return "#6366F1"
+        default: return customDefinition?.accentHex ?? Self.deterministicCustomAccentHex(for: rawValue)
         }
     }
 
@@ -89,28 +250,48 @@ public enum TrackedProvider: String, CaseIterable, Codable, Sendable, Identifiab
     }
 
     public var statusPageURL: URL? {
-        switch self {
-        case .codex: return URL(string: "https://status.openai.com")
-        case .claude: return URL(string: "https://status.anthropic.com")
-        case .antigravity, .gemini: return URL(string: "https://status.cloud.google.com")
-        case .copilot: return URL(string: "https://www.githubstatus.com")
-        case .cursor: return URL(string: "https://status.cursor.com")
-        case .windsurf: return URL(string: "https://status.windsurf.com")
-        case .openrouter: return URL(string: "https://status.openrouter.ai")
+        switch rawValue {
+        case "codex": return URL(string: "https://status.openai.com")
+        case "claude": return URL(string: "https://status.anthropic.com")
+        case "antigravity", "gemini": return URL(string: "https://status.cloud.google.com")
+        case "copilot": return URL(string: "https://www.githubstatus.com")
+        case "cursor": return URL(string: "https://status.cursor.com")
+        case "windsurf": return URL(string: "https://status.windsurf.com")
+        case "openrouter": return URL(string: "https://status.openrouter.ai")
+        default: return customDefinition?.statusPageURL.flatMap(URL.init(string:))
         }
     }
 
     public var usageDashboardURL: URL? {
-        switch self {
-        case .codex: return URL(string: "https://chatgpt.com/codex/settings/usage")
-        case .claude: return URL(string: "https://claude.ai/settings/usage")
-        case .antigravity: return URL(string: "https://aistudio.google.com")
-        case .gemini: return URL(string: "https://aistudio.google.com")
-        case .copilot: return URL(string: "https://github.com/settings/copilot")
-        case .cursor: return URL(string: "https://www.cursor.com/settings")
-        case .windsurf: return URL(string: "https://windsurf.com/subscription")
-        case .openrouter: return URL(string: "https://openrouter.ai/credits")
+        switch rawValue {
+        case "codex": return URL(string: "https://chatgpt.com/codex/settings/usage")
+        case "claude": return URL(string: "https://claude.ai/settings/usage")
+        case "antigravity", "gemini": return URL(string: "https://aistudio.google.com")
+        case "copilot": return URL(string: "https://github.com/settings/copilot")
+        case "cursor": return URL(string: "https://www.cursor.com/settings")
+        case "windsurf": return URL(string: "https://windsurf.com/subscription")
+        case "openrouter": return URL(string: "https://openrouter.ai/credits")
+        default: return customDefinition?.usageDashboardURL.flatMap(URL.init(string:))
         }
+    }
+}
+
+extension TrackedProvider: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let provider = TrackedProvider(rawValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid provider identifier."
+            )
+        }
+        self = provider
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
@@ -238,7 +419,7 @@ public enum ProviderAccountStore {
     public static let maxAccountsPerProvider = 8
 
     public static func defaultAccounts() -> [ProviderAccount] {
-        TrackedProvider.allCases.map { ProviderAccount.defaultAccount(for: $0) }
+        TrackedProvider.builtInCases.map { ProviderAccount.defaultAccount(for: $0) }
     }
 
     /// Loads configured accounts, always guaranteeing the primary account for every provider exists.
@@ -252,11 +433,11 @@ public enum ProviderAccountStore {
         var result: [ProviderAccount] = []
         for account in stored {
             // A primary account and its extras share a provider, but never an ID.
-            if let owner = TrackedProvider(rawValue: account.id), owner != account.provider { continue }
+            if TrackedProvider.builtInIDs.contains(account.id), account.id != account.provider.rawValue { continue }
             guard seenIDs.insert(account.id).inserted else { continue }
             result.append(account)
         }
-        for provider in TrackedProvider.allCases where !result.contains(where: { $0.provider == provider && $0.isDefault }) {
+        for provider in TrackedProvider.builtInCases where !result.contains(where: { $0.provider == provider && $0.isDefault }) {
             result.insert(ProviderAccount.defaultAccount(for: provider), at: 0)
         }
         return sorted(result)
@@ -296,11 +477,17 @@ public enum ProviderAccountStore {
     }
 
     public static func sorted(_ accounts: [ProviderAccount]) -> [ProviderAccount] {
-        let providerOrder = Dictionary(uniqueKeysWithValues: TrackedProvider.allCases.enumerated().map { ($1, $0) })
+        let providerOrder = Dictionary(uniqueKeysWithValues: TrackedProvider.builtInCases.enumerated().map { ($1, $0) })
         return accounts.sorted { lhs, rhs in
-            let lp = providerOrder[lhs.provider] ?? 0
-            let rp = providerOrder[rhs.provider] ?? 0
-            if lp != rp { return lp < rp }
+            let lp = providerOrder[lhs.provider]
+            let rp = providerOrder[rhs.provider]
+            if let lp, let rp {
+                if lp != rp { return lp < rp }
+            } else if lp != nil || rp != nil {
+                return lp != nil
+            } else if lhs.provider.rawValue != rhs.provider.rawValue {
+                return lhs.provider.rawValue < rhs.provider.rawValue
+            }
             if lhs.isDefault != rhs.isDefault { return lhs.isDefault }
             let ll = lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName)
             if ll != .orderedSame { return ll == .orderedAscending }
@@ -502,19 +689,21 @@ public struct WidgetDisplaySettings: Codable, Sendable, Equatable, DefaultsStora
         colorTheme = try c.decodeIfPresent(PaceColorTheme.self, forKey: .colorTheme) ?? .surgical
         paceSchedule = try c.decodeIfPresent(PaceScheduleMode.self, forKey: .paceSchedule) ?? .calendar7
         windowLabelStyle = try c.decodeIfPresent(WindowLabelStyle.self, forKey: .windowLabelStyle) ?? .microDuration
-        let validProviders = Set(TrackedProvider.allCases.map(\.rawValue))
+        let isValidProviderID: (String) -> Bool = { id in
+            TrackedProvider.builtInIDs.contains(id) || TrackedProvider.isValidCustomProviderID(id)
+        }
         let rawDisabled = try c.decodeIfPresent([String].self, forKey: .disabledProviders) ?? []
-        disabledProviders = Array(Set(rawDisabled.filter { validProviders.contains($0) })).sorted()
+        disabledProviders = Array(Set(rawDisabled.filter(isValidProviderID))).sorted()
         let rawAccents = try c.decodeIfPresent([String: String].self, forKey: .customAccentHex) ?? [:]
         customAccentHex = rawAccents.reduce(into: [:]) { result, entry in
-            guard validProviders.contains(entry.key),
+            guard isValidProviderID(entry.key),
                   entry.value.count <= 16,
                   Color(agentPaceHex: entry.value) != nil else { return }
             result[entry.key] = entry.value
         }
         warningThresholds = try c.decodeIfPresent(QuotaWarningThresholds.self, forKey: .warningThresholds) ?? QuotaWarningThresholds()
         let rawOverrides = try c.decodeIfPresent([String: ProviderWarningOverride].self, forKey: .providerWarningOverrides) ?? [:]
-        providerWarningOverrides = rawOverrides.filter { validProviders.contains($0.key) }
+        providerWarningOverrides = rawOverrides.filter { isValidProviderID($0.key) }
     }
 
     public func isProviderEnabled(_ provider: TrackedProvider) -> Bool {
@@ -1093,35 +1282,71 @@ public struct PaceSnapshot: Sendable, Equatable {
     public let providers: [String: ProviderQuota]
     public let isLiveData: Bool
     public let settings: WidgetDisplaySettings
+    public let customProviders: [CustomProviderDefinition]
 
     public init(
         generatedAt: Date?,
         providers: [String: ProviderQuota],
         isLiveData: Bool = true,
-        settings: WidgetDisplaySettings = WidgetDisplaySettings()
+        settings: WidgetDisplaySettings = WidgetDisplaySettings(),
+        customProviders: [CustomProviderDefinition] = []
     ) {
         self.generatedAt = generatedAt
         self.providers = providers
         self.isLiveData = isLiveData
         self.settings = settings
+        self.customProviders = customProviders
     }
 
     public init(
         generatedAt: Date?,
         providerQuotas: [ProviderQuota],
         isLiveData: Bool = true,
-        settings: WidgetDisplaySettings = WidgetDisplaySettings()
+        settings: WidgetDisplaySettings = WidgetDisplaySettings(),
+        customProviders: [CustomProviderDefinition] = []
     ) {
         var map: [String: ProviderQuota] = [:]
         map.reserveCapacity(providerQuotas.count)
         for quota in providerQuotas {
             map[quota.accountID] = quota
         }
-        self.init(generatedAt: generatedAt, providers: map, isLiveData: isLiveData, settings: settings)
+        self.init(
+            generatedAt: generatedAt,
+            providers: map,
+            isLiveData: isLiveData,
+            settings: settings,
+            customProviders: customProviders
+        )
     }
 
     public func withSettings(_ newSettings: WidgetDisplaySettings) -> PaceSnapshot {
-        PaceSnapshot(generatedAt: generatedAt, providers: providers, isLiveData: isLiveData, settings: newSettings)
+        PaceSnapshot(
+            generatedAt: generatedAt,
+            providers: providers,
+            isLiveData: isLiveData,
+            settings: newSettings,
+            customProviders: customProviders
+        )
+    }
+
+    /// Canonical ordered provider list: built-ins first, followed by configured custom providers.
+    public var availableProviders: [TrackedProvider] {
+        var seen = Set<String>()
+        var result: [TrackedProvider] = []
+        result.reserveCapacity(TrackedProvider.builtInCases.count + customProviders.count)
+        for builtIn in TrackedProvider.builtInCases where seen.insert(builtIn.rawValue).inserted {
+            result.append(builtIn)
+        }
+        for definition in customProviders where seen.insert(definition.id).inserted {
+            if let provider = TrackedProvider(definition: definition) {
+                result.append(provider)
+            }
+        }
+        for provider in providers.values.map(\.provider).sorted(by: { $0.rawValue < $1.rawValue })
+        where seen.insert(provider.rawValue).inserted {
+            result.append(provider)
+        }
+        return result
     }
 
     public func projected(at date: Date) -> PaceSnapshot {
@@ -1130,7 +1355,13 @@ public struct PaceSnapshot: Sendable, Equatable {
         for (key, value) in providers {
             projectedProviders[key] = value.projected(at: date)
         }
-        return PaceSnapshot(generatedAt: generatedAt, providers: projectedProviders, isLiveData: isLiveData, settings: settings)
+        return PaceSnapshot(
+            generatedAt: generatedAt,
+            providers: projectedProviders,
+            isLiveData: isLiveData,
+            settings: settings,
+            customProviders: customProviders
+        )
     }
 
     public static let unavailable = PaceSnapshot(generatedAt: nil, providers: [:], isLiveData: false)
@@ -1168,7 +1399,7 @@ public struct PaceSnapshot: Sendable, Equatable {
     /// and keeping the primary account first within each provider.
     public var orderedProviders: [ProviderQuota] {
         var result: [ProviderQuota] = []
-        for provider in TrackedProvider.allCases where settings.isProviderEnabled(provider) {
+        for provider in availableProviders where settings.isProviderEnabled(provider) {
             result.append(contentsOf: quotas(for: provider))
         }
         return result
@@ -1177,7 +1408,7 @@ public struct PaceSnapshot: Sendable, Equatable {
     /// All accounts present in the snapshot regardless of enablement.
     public var allAccounts: [ProviderQuota] {
         var result: [ProviderQuota] = []
-        for provider in TrackedProvider.allCases {
+        for provider in availableProviders {
             result.append(contentsOf: quotas(for: provider))
         }
         return result

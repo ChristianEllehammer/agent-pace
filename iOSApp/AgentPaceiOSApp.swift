@@ -60,6 +60,10 @@ final class MobileStudioViewModel: ObservableObject {
         reloadConnectionState()
     }
 
+    var availableProviders: [TrackedProvider] {
+        snapshot.availableProviders
+    }
+
     var activeSnapshot: PaceSnapshot {
         let base = demoMode ? PaceSnapshot.demo(demoScenario) : snapshot.projected(at: Date())
         return base.withSettings(displaySettings)
@@ -80,7 +84,8 @@ final class MobileStudioViewModel: ObservableObject {
     func bootstrap() async {
         reloadConnectionState()
         if connectedProviders.isEmpty {
-            if snapshot.isLiveData {
+            // Keep synced custom provider snapshots even when no built-in provider is signed in.
+            if snapshot.isLiveData && snapshot.customProviders.isEmpty {
                 snapshot = PaceSnapshot.unavailable.withSettings(displaySettings)
                 SnapshotStore.removeSnapshot()
                 if SnapshotPaths.hasSharedContainer {
@@ -423,11 +428,11 @@ struct MobileProvidersView: View {
     }
 
     private func providerSubtitle(_ provider: TrackedProvider) -> String {
-        switch provider {
-        case .codex: return "Sign in with your ChatGPT account"
-        case .claude: return "Sign in with your Claude account"
-        case .antigravity: return "Sign in with your Google account"
-        default: return "Not connected"
+        switch provider.rawValue {
+        case "codex": return "Sign in with your ChatGPT account"
+        case "claude": return "Sign in with your Claude account"
+        case "antigravity": return "Sign in with your Google account"
+        default: return provider.isCustom ? "Synced from your Mac drop-in file" : "Not connected"
         }
     }
 
@@ -443,8 +448,8 @@ struct MobileProvidersView: View {
 
     @ViewBuilder
     private func signInControls(_ provider: TrackedProvider) -> some View {
-        switch provider {
-        case .codex:
+        switch provider.rawValue {
+        case "codex":
             if let device = model.deviceAuth {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Enter this code on the Codex sign-in page:")
@@ -491,7 +496,7 @@ struct MobileProvidersView: View {
                 .disabled(model.connectingProvider != nil)
             }
 
-        case .claude:
+        case "claude":
             if let pending = model.claudePending {
                 VStack(alignment: .leading, spacing: 10) {
                     Button {
@@ -535,7 +540,7 @@ struct MobileProvidersView: View {
                 .disabled(model.connectingProvider != nil)
             }
 
-        case .antigravity:
+        case "antigravity":
             if let pending = model.antigravityPending {
                 VStack(alignment: .leading, spacing: 10) {
                     Button {
@@ -604,7 +609,7 @@ struct MobileWidgetsGalleryView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(TrackedProvider.allCases) { prov in
+                            ForEach(model.availableProviders) { prov in
                                 let active = model.selectedProvider == prov
                                 Button {
                                     withAnimation(.easeOut(duration: 0.15)) {

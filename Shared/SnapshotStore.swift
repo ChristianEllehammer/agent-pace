@@ -534,6 +534,7 @@ public struct NormalizedSnapshotDTO: Codable, Sendable {
     public let generatedAtEpoch: Double
     public let settings: WidgetDisplaySettings?
     public let providers: [ProviderDTO]
+    public let customProviders: [CustomProviderDefinition]?
 
     public struct ProviderDTO: Codable, Sendable {
         public let provider: String
@@ -569,6 +570,19 @@ extension NormalizedSnapshotDTO {
             }
         }
         providers = valid
+
+        var definitions: [CustomProviderDefinition] = []
+        if var defContainer = try? values.nestedUnkeyedContainer(forKey: .customProviders) {
+            while !defContainer.isAtEnd {
+                let entry = try defContainer.superDecoder()
+                if let def = try? CustomProviderDefinition(from: entry) {
+                    definitions.append(def)
+                } else {
+                    SnapshotStore.logger.warning("Skipping malformed custom provider definition in snapshot JSON.")
+                }
+            }
+        }
+        customProviders = definitions
     }
 }
 
@@ -635,6 +649,7 @@ public enum SnapshotStore {
                 NSLocalizedDescriptionKey: "Invalid snapshot timestamp."
             ])
         }
+        let customDefinitions = Self.sanitizedCustomProviders(snapshot.customProviders)
         let dto = NormalizedSnapshotDTO(
             schemaVersion: 1,
             generatedAtEpoch: generatedAtEpoch,
@@ -661,7 +676,8 @@ public enum SnapshotStore {
                     ),
                     updatedAtEpoch: q.updatedAt?.timeIntervalSince1970
                 )
-            }
+            },
+            customProviders: customDefinitions.isEmpty ? nil : customDefinitions
         )
         guard !dto.providers.isEmpty else {
             throw NSError(domain: "AgentPace.Format", code: 6, userInfo: [
@@ -687,11 +703,22 @@ public enum SnapshotStore {
         }
         let generatedAt = Date(timeIntervalSince1970: dto.generatedAtEpoch)
         guard !isLegacyDemoExport(dto, generatedAt: generatedAt) else { return nil }
+        let customDefinitions = sanitizedCustomProviders(dto.customProviders ?? [])
+        let customByID = Dictionary(uniqueKeysWithValues: customDefinitions.map { ($0.id, $0) })
         var map: [String: ProviderQuota] = [:]
         map.reserveCapacity(dto.providers.count)
 
         for item in dto.providers {
-            guard let prov = TrackedProvider(rawValue: item.provider) else { continue }
+            let prov: TrackedProvider
+            if let builtIn = TrackedProvider.builtInCases.first(where: { $0.rawValue == item.provider }) {
+                prov = builtIn
+            } else if let definition = customByID[item.provider],
+                      let custom = TrackedProvider(definition: definition) {
+                prov = custom
+            } else {
+                logger.warning("Skipping snapshot entry for undeclared custom provider.")
+                continue
+            }
             let rawAccountID = item.accountId?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let accountID = rawAccountID.isEmpty
@@ -733,8 +760,28 @@ public enum SnapshotStore {
             generatedAt: generatedAt,
             providers: map,
             isLiveData: true,
-            settings: dto.settings ?? WidgetDisplaySettings()
+            settings: dto.settings ?? WidgetDisplaySettings(),
+            customProviders: customDefinitions
         )
+    }
+
+    private static func sanitizedCustomProviders(_ definitions: [CustomProviderDefinition]) -> [CustomProviderDefinition] {
+        var seen = Set<String>()
+        var result: [CustomProviderDefinition] = []
+        for def in definitions {
+            guard result.count < CustomProviderDefinition.maxCount,
+                  TrackedProvider.isValidCustomProviderID(def.id),
+                  seen.insert(def.id).inserted,
+                  let validated = CustomProviderDefinition(
+                    id: def.id,
+                    name: def.name,
+                    accentHex: def.accentHex,
+                    statusPageURL: def.statusPageURL,
+                    usageDashboardURL: def.usageDashboardURL
+                  ) else { continue }
+            result.append(validated)
+        }
+        return result
     }
 
     private static func isLegacyDemoExport(_ dto: NormalizedSnapshotDTO, generatedAt: Date) -> Bool {

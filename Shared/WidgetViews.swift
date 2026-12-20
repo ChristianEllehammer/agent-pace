@@ -187,6 +187,17 @@ public struct ProviderIconView: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(width: size, height: size)
             #endif
+        } else if provider.isCustom {
+            ZStack {
+                Circle()
+                    .fill(provider.accentColor)
+                Text(String(provider.displayName.prefix(1)).uppercased())
+                    .font(.system(size: size * 0.52, weight: .bold))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+            }
+            .frame(width: size, height: size)
         } else {
             Circle()
                 .fill(provider.accentColor)

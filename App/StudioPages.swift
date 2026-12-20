@@ -22,6 +22,19 @@ struct ProviderDetailPane: View {
                 tabs
                 identity.padding(.vertical, 16)
                 VStack(alignment: .leading,spacing: 15) {
+                    if provider.isCustom {
+                        SettingsCard("Drop-in JSON") {
+                            Text("Custom providers are discovered automatically from any valid `<id>.json` file in `~/.config/agentpace/providers`. Add optional `name`, `accent` (`#RRGGBB`), `statusPageURL`, or `dashboardURL` fields to customize how this provider appears.")
+                                .font(.caption)
+                                .foregroundStyle(StudioTheme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                            LabeledContent("File") {
+                                Text(account.dropInPath)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
                     if manage {
                         ProviderAccountManagementCard(model: model,provider: provider) { account in
                             model.detailAccountID = account.id
@@ -81,9 +94,18 @@ struct ProviderDetailPane: View {
         .onChange(of: provider) { _,_ in showGuide = false; manage = false; connectionAccount = nil }
     }
 
+    private var orderedProviders: [TrackedProvider] {
+        let order = TrackedProvider.topUsedProviders
+        return model.allProviders.sorted { lhs, rhs in
+            let l = order.firstIndex(of: lhs) ?? Int.max
+            let r = order.firstIndex(of: rhs) ?? Int.max
+            return l == r ? lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending : l < r
+        }
+    }
+
     private var tabs: some View {
         FlowLayout(spacing: 4) {
-            ForEach(TrackedProvider.topUsedProviders) { p in
+            ForEach(orderedProviders) { p in
                 Button { model.openAccount(model.studioSnapshot.quota(for: p)?.id ?? p.id,provider: p) } label: {
                     HStack(spacing: 6) {
                         ProviderIconView(provider: p,size: 17)
@@ -107,16 +129,18 @@ struct ProviderDetailPane: View {
                 }.labelsHidden().frame(maxWidth: 148)
             }
             Spacer(minLength: 0)
-            Button {
-                let before = Set(accounts.map(\.id))
-                model.addAccount(for: provider)
-                manage = true
-                if provider.usesInAppConnection,
-                   let added = model.accounts(for: provider).first(where: { !before.contains($0.id) }) {
-                    connectionAccount = added
-                }
-            } label: { Label("Add account",systemImage: "plus") }
-                .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
+            if !provider.isCustom {
+                Button {
+                    let before = Set(accounts.map(\.id))
+                    model.addAccount(for: provider)
+                    manage = true
+                    if provider.usesInAppConnection,
+                       let added = model.accounts(for: provider).first(where: { !before.contains($0.id) }) {
+                        connectionAccount = added
+                    }
+                } label: { Label("Add account",systemImage: "plus") }
+                    .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
+            }
             if let url = provider.usageDashboardURL {
                 Button { NSWorkspace.shared.open(url) } label: {
                     HStack(spacing: 5) {
@@ -292,7 +316,7 @@ struct NotificationsSettingsPane: View {
                         SettingsCard("Provider overrides") {
                             Text("Overrides apply to threshold alerts for every account with that provider.")
                                 .font(.caption).foregroundStyle(StudioTheme.sub)
-                            ForEach(TrackedProvider.allCases) { provider in
+                            ForEach(model.allProviders) { provider in
                                 StudioRule()
                                 ProviderOverride(model: model,provider: provider,showName: true)
                             }
