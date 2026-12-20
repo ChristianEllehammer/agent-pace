@@ -824,32 +824,82 @@ public enum SnapshotStore {
 
     public static func removeSnapshot() {
         #if os(macOS)
-        try? FileManager.default.removeItem(at: SnapshotPaths.hostNormalizedSnapshotURL)
-        invalidateCachedSnapshot(at: SnapshotPaths.hostNormalizedSnapshotURL)
+        let dst = SnapshotPaths.hostNormalizedSnapshotURL
         #else
-        try? FileManager.default.removeItem(at: SnapshotPaths.widgetInternalSnapshotURL)
-        invalidateCachedSnapshot(at: SnapshotPaths.widgetInternalSnapshotURL)
+        let dst = SnapshotPaths.widgetInternalSnapshotURL
         #endif
+        _ = try? withSnapshotLock(for: dst) {
+            try? FileManager.default.removeItem(at: dst)
+            invalidateCachedSnapshot(at: dst)
+        }
     }
 
     private struct FreshnessProbe: Decodable {
         let generatedAtEpoch: Double
     }
 
-    static func writeNormalizedSnapshot(_ data: Data, to dst: URL, forceWrite: Bool) throws -> Bool {
-        if !forceWrite, let existing = readBoundedRegularFile(at: dst) {
-            if existing == data {
-                return false
+    private static func snapshotLockURL(for dst: URL) -> URL {
+        dst.deletingLastPathComponent()
+            .appendingPathComponent(".\(dst.lastPathComponent).lock")
+    }
+
+    /// Serializes snapshot generation checks and publication across processes
+    /// (macOS app, LaunchAgent CLI, and iOS import) with an interprocess `flock`.
+    private static func withSnapshotLock<T>(for dst: URL, _ body: () throws -> T) throws -> T {
+        let lockURL = snapshotLockURL(for: dst)
+        try SecureFile.ensureSecureDirectory(lockURL.deletingLastPathComponent())
+
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else {
+            let code = errno
+            if code == ELOOP {
+                throw NSError(domain: "AgentPace.Security", code: 11, userInfo: [
+                    NSLocalizedDescriptionKey: "Refusing to use a symlink snapshot lock file."
+                ])
             }
-            if let existingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: existing).generatedAtEpoch,
-               let incomingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: data).generatedAtEpoch,
-               incomingStamp < existingStamp,
-               decodeNormalized(data: existing, now: Date()) != nil {
-                return false
-            }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        defer { close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              (st.st_uid == 0 || st.st_uid == getuid()),
+              (st.st_mode & (S_IWGRP | S_IWOTH)) == 0 else {
+            throw NSError(domain: "AgentPace.Security", code: 11, userInfo: [
+                NSLocalizedDescriptionKey: "Refusing to use an untrusted snapshot lock file."
+            ])
+        }
+        if (st.st_mode & 0o777) != 0o600 {
+            _ = fchmod(fd, mode_t(0o600))
         }
 
-        return try publishSnapshot(data, to: dst, replaceExisting: true)
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            let code = errno
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        defer { _ = flock(fd, LOCK_UN) }
+
+        return try body()
+    }
+
+    static func writeNormalizedSnapshot(_ data: Data, to dst: URL, forceWrite: Bool) throws -> Bool {
+        try withSnapshotLock(for: dst) {
+            if !forceWrite, let existing = readBoundedRegularFile(at: dst) {
+                if existing == data {
+                    return false
+                }
+                if let existingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: existing).generatedAtEpoch,
+                   let incomingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: data).generatedAtEpoch,
+                   incomingStamp < existingStamp,
+                   decodeNormalized(data: existing, now: Date()) != nil {
+                    return false
+                }
+            }
+
+            return try publishSnapshotLocked(data, to: dst, replaceExisting: true)
+        }
     }
 
     static func migrateLegacySnapshot(from local: URL, to shared: URL, now: Date = Date()) {
@@ -859,13 +909,17 @@ public enum SnapshotStore {
               let snapshot = decodeNormalized(data: data, now: now) else { return }
 
         do {
-            _ = try publishSnapshot(encodeNormalized(snapshot), to: shared, replaceExisting: false)
+            _ = try withSnapshotLock(for: shared) {
+                var lockedExisting = stat()
+                guard lstat(shared.path, &lockedExisting) == -1, errno == ENOENT else { return false }
+                return try publishSnapshotLocked(encodeNormalized(snapshot), to: shared, replaceExisting: false)
+            }
         } catch {
             logger.error("Could not migrate local snapshot: \(error.localizedDescription)")
         }
     }
 
-    private static func publishSnapshot(_ data: Data, to dst: URL, replaceExisting: Bool) throws -> Bool {
+    private static func publishSnapshotLocked(_ data: Data, to dst: URL, replaceExisting: Bool) throws -> Bool {
         try SecureFile.writeAtomic(
             data,
             to: dst,

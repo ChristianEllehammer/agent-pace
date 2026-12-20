@@ -48,6 +48,7 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
    - Legacy iPhone sync bearer tokens and plaintext `UserDefaults` values from earlier builds are deleted on launch.
    - Decoding validates schema version, provider count, finite numbers, clamps ranges, and sanitizes display settings (known providers only, valid color hex values).
    - Reads and writes use descriptor-based `O_NOFOLLOW` + `fstat` checks, an `O_EXCL` temp file, `fsync`, and atomic `rename(2)` with POSIX mode **`0600`** inside a symlink-checked **`0700`** directory, rejecting symlink, group/world-writable, or untrusted-owner destinations without following links.
+   - Snapshot publication (freshness check + atomic replace + removal) holds an owner-only `flock(2)` lock file in the snapshot directory, serializing the macOS app, LaunchAgent CLI, and iOS import writers across processes; lock acquisition fails closed if the lock file is not a trusted owner-only regular file.
 
 6. **Hardened Localhost Snapshot Server**
    - The optional macOS HTTP server binds only to `127.0.0.1`.
