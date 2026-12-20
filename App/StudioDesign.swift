@@ -368,6 +368,11 @@ extension StudioViewModel {
         selection = .provider(provider)
     }
 
+    func returnToSettings() {
+        settingsSection = .app
+        selection = .customize
+    }
+
     func pin(_ account: ProviderAccount) {
         menuBarPrefs.selectedAccountID = account.id
         menuBarPrefs.selectedProvider = account.provider
@@ -554,6 +559,7 @@ struct StudioSidebarView: View {
             model.openAccount(id, provider: p)
         } else {
             if page == .pacing { model.pacingReturn = .overview }
+            if page == .customize { model.settingsSection = .widgets }
             model.selection = page
         }
         clearSearch()
