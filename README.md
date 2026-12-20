@@ -104,6 +104,27 @@ AgentPace fetches providers in parallel using official CLIs, opt-in APIs, or in-
 
 Each account keeps its own connection: OpenRouter accounts have separate Keychain entries, Gemini/Cursor/Windsurf accounts have separate in-app usage entries, and Codex/Claude/Copilot accounts can use a dedicated config folder. Existing drop-in files from earlier builds are still read silently for backwards compatibility, but the app no longer asks anyone to create or edit JSON.
 
+### Custom Providers
+
+Any other provider can be added by dropping a JSON file into `~/.config/agentpace/providers/<id>.json` (for example `~/.config/agentpace/providers/zai-glm.json`). The filename stem becomes the provider ID, and up to 16 custom providers are discovered automatically and shown in the macOS app, menu bar, notifications, widgets, and iOS after sync.
+
+```json
+{
+  "name": "Z.ai GLM",
+  "accent": "#22C55E",
+  "statusPageURL": "https://status.z.ai",
+  "dashboardURL": "https://z.ai/manage",
+  "sessionLeft": 64,
+  "sessionResetsAt": "2026-12-19T22:00:00Z",
+  "sessionWindowMinutes": 300,
+  "weeklyLeft": 37,
+  "weeklyResetsAt": "2026-12-23T22:00:00Z",
+  "weeklyWindowMinutes": 10080
+}
+```
+
+`name`, `accent` (`#RRGGBB`), `statusPageURL`, and `dashboardURL` (or `usageDashboardURL`) are optional; the ID is prettified and assigned a deterministic accent color when omitted. In editable widgets, choose **Provider → Custom…** and select the custom provider from the **Custom Provider** picker.
+
 ---
 
 ## AgentPace Studio & Menu Bar App

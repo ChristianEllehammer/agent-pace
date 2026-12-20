@@ -26,6 +26,29 @@ extension WidgetTimeFormatChoice {
     }
 }
 
+protocol WidgetCustomProviderEntityProtocol: AppEntity, Identifiable where ID == String {
+    var name: String { get }
+    init(provider: TrackedProvider)
+    func tracked(in snapshot: PaceSnapshot?) -> TrackedProvider
+}
+
+extension WidgetCustomProviderEntityProtocol {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation {
+        TypeDisplayRepresentation(name: "Custom Provider")
+    }
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)")
+    }
+
+    func tracked(in snapshot: PaceSnapshot?) -> TrackedProvider {
+        if let snapshot, let match = snapshot.availableProviders.first(where: { $0.rawValue == id }) {
+            return match
+        }
+        return TrackedProvider(rawValue: id) ?? .codex
+    }
+}
+
 protocol WidgetAccountEntityProtocol: AppEntity, Identifiable where ID == String {
     var title: String { get }
     init(id: String, title: String)
@@ -96,10 +119,24 @@ protocol SingleProviderWidgetIntent: WidgetConfigurationIntent {
     associatedtype Provider: WidgetProviderChoice
     associatedtype TimeFormat: WidgetTimeFormatChoice
     associatedtype Account: WidgetAccountEntityProtocol
+    associatedtype CustomProvider: WidgetCustomProviderEntityProtocol
 
     var provider: Provider { get }
     var account: Account? { get }
+    var customProvider: CustomProvider? { get }
     var timeFormat: TimeFormat { get }
+}
+
+extension SingleProviderWidgetIntent {
+    func resolvedProvider(in snapshot: PaceSnapshot) -> TrackedProvider {
+        if provider.rawValue == "custom" {
+            if let customProvider {
+                return customProvider.tracked(in: snapshot)
+            }
+            return snapshot.availableProviders.first(where: { $0.isCustom }) ?? .codex
+        }
+        return provider.tracked
+    }
 }
 
 protocol AllProvidersWidgetIntent: WidgetConfigurationIntent {
@@ -124,9 +161,10 @@ struct AllProvidersEntry: TimelineEntry {
 private enum WidgetTimelineSupport {
     static func snapshot(for configuration: some SingleProviderWidgetIntent, at now: Date) -> SingleProviderEntry {
         let snap = SnapshotStore.loadSnapshot(now: now) ?? .unavailable
-        let quota = resolveQuota(accountID: configuration.account?.id, provider: configuration.provider.tracked, in: snap)
-        let tracked = quota?.provider ?? configuration.provider.tracked
-        return SingleProviderEntry(date: now, provider: tracked, quota: quota, settings: configuration.timeFormat.apply(to: snap.settings))
+        let tracked = configuration.resolvedProvider(in: snap)
+        let quota = resolveQuota(accountID: configuration.account?.id, provider: tracked, in: snap)
+        let resolved = quota?.provider ?? tracked
+        return SingleProviderEntry(date: now, provider: resolved, quota: quota, settings: configuration.timeFormat.apply(to: snap.settings))
     }
 
     static func resolveQuota(accountID: String?, provider: TrackedProvider, in snap: PaceSnapshot) -> ProviderQuota? {
@@ -158,12 +196,13 @@ struct SingleProviderTimelineProvider<Intent: SingleProviderWidgetIntent>: AppIn
     func timeline(for configuration: Intent, in context: Context) async -> Timeline<SingleProviderEntry> {
         let now = Date()
         let baseSnap = await WidgetTimelineSupport.timelineSnapshot(now: now)
+        let selected = configuration.resolvedProvider(in: baseSnap)
         let baseQuota = WidgetTimelineSupport.resolveQuota(
             accountID: configuration.account?.id,
-            provider: configuration.provider.tracked,
+            provider: selected,
             in: baseSnap
         )
-        let tracked = baseQuota?.provider ?? configuration.provider.tracked
+        let tracked = baseQuota?.provider ?? selected
         let settings = configuration.timeFormat.apply(to: baseSnap.settings)
         let entries = (0..<15).map { step -> SingleProviderEntry in
             let entryDate = now.addingTimeInterval(Double(step) * 120)

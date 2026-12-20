@@ -5,7 +5,7 @@ import WidgetKit
 // MARK: - iOS Widget Configuration Intent
 
 enum IOSProviderChoice: String, AppEnum, WidgetProviderChoice {
-    case codex, claude, antigravity, gemini, copilot, cursor, windsurf, openrouter
+    case codex, claude, antigravity, gemini, copilot, cursor, windsurf, openrouter, custom
 
     static var typeDisplayRepresentation: TypeDisplayRepresentation { TypeDisplayRepresentation(name: "Provider") }
 
@@ -19,8 +19,44 @@ enum IOSProviderChoice: String, AppEnum, WidgetProviderChoice {
             .cursor: DisplayRepresentation(title: "Cursor"),
             .windsurf: DisplayRepresentation(title: "Windsurf"),
             .openrouter: DisplayRepresentation(title: "OpenRouter"),
+            .custom: DisplayRepresentation(title: "Custom…"),
         ]
     }
+}
+
+struct IOSCustomProviderEntity: AppEntity, WidgetCustomProviderEntityProtocol {
+    static var defaultQuery: IOSCustomProviderEntityQuery { IOSCustomProviderEntityQuery() }
+
+    let id: String
+    let name: String
+
+    init(provider: TrackedProvider) {
+        self.id = provider.rawValue
+        self.name = provider.displayName
+    }
+}
+
+struct IOSCustomProviderEntityQuery: EntityQuery {
+    func entities(for identifiers: [IOSCustomProviderEntity.ID]) async throws -> [IOSCustomProviderEntity] {
+        let snapshot = SnapshotStore.loadSnapshot()
+        return identifiers.compactMap { id in
+            if let provider = snapshot?.availableProviders.first(where: { $0.rawValue == id }) {
+                return IOSCustomProviderEntity(provider: provider)
+            }
+            if let provider = TrackedProvider(rawValue: id), !provider.isBuiltIn {
+                return IOSCustomProviderEntity(provider: provider)
+            }
+            return nil
+        }
+    }
+
+    func suggestedEntities() async throws -> [IOSCustomProviderEntity] {
+        let snapshot = SnapshotStore.loadSnapshot()
+        return (snapshot?.customProviders.compactMap { TrackedProvider(definition: $0) } ?? [])
+            .map(IOSCustomProviderEntity.init(provider:))
+    }
+
+    func defaultResult() async -> IOSCustomProviderEntity? { nil }
 }
 
 enum IOSTimeFormatChoice: String, AppEnum, WidgetTimeFormatChoice {
@@ -53,6 +89,9 @@ struct SelectIOSProviderIntent: WidgetConfigurationIntent, SingleProviderWidgetI
 
     @Parameter(title: "Account")
     var account: IOSWidgetAccountEntity?
+
+    @Parameter(title: "Custom Provider")
+    var customProvider: IOSCustomProviderEntity?
 
     @Parameter(title: "Time Format", default: .appDefault)
     var timeFormat: IOSTimeFormatChoice

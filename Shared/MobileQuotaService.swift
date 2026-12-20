@@ -33,18 +33,18 @@ public struct MobileAuthStore: Codable, Sendable, Equatable {
     public var antigravity: MobileAntigravityTokens?
 
     public func isConnected(_ provider: TrackedProvider) -> Bool {
-        switch provider {
-        case .codex: return codex != nil
-        case .claude: return claude != nil
-        case .antigravity: return antigravity != nil
+        switch provider.rawValue {
+        case "codex": return codex != nil
+        case "claude": return claude != nil
+        case "antigravity": return antigravity != nil
         default: return false
         }
     }
 
     public func email(for provider: TrackedProvider) -> String? {
-        switch provider {
-        case .codex: return codex?.email
-        case .antigravity: return antigravity?.email
+        switch provider.rawValue {
+        case "codex": return codex?.email
+        case "antigravity": return antigravity?.email
         default: return nil
         }
     }
@@ -133,10 +133,10 @@ public enum MobileAuthFileStore {
 
     public static func clear(_ provider: TrackedProvider) {
         update { store in
-            switch provider {
-            case .codex: store.codex = nil
-            case .claude: store.claude = nil
-            case .antigravity: store.antigravity = nil
+            switch provider.rawValue {
+            case "codex": store.codex = nil
+            case "claude": store.claude = nil
+            case "antigravity": store.antigravity = nil
             default: break
             }
         }
@@ -865,10 +865,10 @@ public enum MobileQuotaService {
                     group.addTask {
                         do {
                             let quota: ProviderQuota
-                            switch provider {
-                            case .codex: quota = try await fetchCodex(now: now)
-                            case .claude: quota = try await fetchClaude(now: now)
-                            case .antigravity: quota = try await fetchAntigravity(now: now)
+                            switch provider.rawValue {
+                            case "codex": quota = try await fetchCodex(now: now)
+                            case "claude": quota = try await fetchClaude(now: now)
+                            case "antigravity": quota = try await fetchAntigravity(now: now)
                             default: throw MobileQuotaError.unsupportedProvider(provider)
                             }
                             return (provider, quota, nil, false)
@@ -884,7 +884,15 @@ public enum MobileQuotaService {
                 return collected.sorted { (order[$0.0] ?? 0) < (order[$1.0] ?? 0) }
             }
 
+        // Preserve custom drop-in providers synced from the Mac; the phone only refreshes
+        // the core providers it can authenticate directly.
         var providers: [String: ProviderQuota] = [:]
+        if let existing {
+            for (accountID, quota) in existing.providers where quota.provider.isCustom {
+                providers[accountID] = quota.projected(at: now)
+            }
+        }
+        let customDefinitions = existing?.customProviders ?? []
         var messages: [TrackedProvider: String] = [:]
         var anySuccess = false
 
@@ -914,7 +922,8 @@ public enum MobileQuotaService {
                 generatedAt: anySuccess ? now : (existing?.generatedAt ?? now),
                 providers: providers,
                 isLiveData: true,
-                settings: settings
+                settings: settings,
+                customProviders: customDefinitions
             )
             if anySuccess {
                 try? SnapshotStore.saveNormalizedSnapshot(snapshot, forceWrite: true)

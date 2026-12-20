@@ -1378,7 +1378,7 @@ private struct OnboardingProvidersStep: View {
                 }
             }
 
-            OnboardingMoreProvidersBar()
+            OnboardingMoreProvidersBar(providers: model.allProviders)
 
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: "pause.circle")
@@ -1504,22 +1504,24 @@ private struct OnboardingProviderCard: View {
         if !enabled {
             return "Hidden in widgets and the menu bar."
         }
-        switch provider {
-        case .codex:
+        switch provider.rawValue {
+        case "codex":
             return "Run codex login to connect."
-        case .claude:
+        case "claude":
             return "Open Claude Code or connect the local hook."
-        case .antigravity:
+        case "antigravity":
             return "Run agy login to connect."
         default:
-            return "Open setup to connect this provider."
+            return provider.isCustom ? "Add a drop-in JSON file to connect this provider." : "Open setup to connect this provider."
         }
     }
 }
 
 private struct OnboardingMoreProvidersBar: View {
+    let providers: [TrackedProvider]
+
     private var extras: [TrackedProvider] {
-        TrackedProvider.allCases.filter { !TrackedProvider.primaryThree.contains($0) }
+        providers.filter { !TrackedProvider.primaryThree.contains($0) }
     }
 
     var body: some View {
@@ -1538,7 +1540,7 @@ private struct OnboardingMoreProvidersBar: View {
                 }
             }
 
-            Text("Gemini, Copilot, Cursor, Windsurf, and OpenRouter are also under Providers.")
+            Text("Gemini, Copilot, Cursor, Windsurf, OpenRouter, and custom drop-in providers are also under Providers.")
                 .font(.system(size: 11))
                 .foregroundStyle(OnboardingTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2000,7 +2002,7 @@ private struct OnboardingFinishStep: View {
     @ObservedObject var model: StudioViewModel
 
     var body: some View {
-        let liveCount = TrackedProvider.allCases.filter { model.isProviderLive($0) }.count
+        let liveCount = model.allProviders.filter { model.isProviderLive($0) }.count
         let enabledCount = model.enabledProviderCount
 
         VStack(spacing: 14) {

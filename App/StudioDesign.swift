@@ -339,10 +339,16 @@ extension StudioViewModel {
            cached.now == clockNow {
             return cached.value
         }
-        let ids = Set(accounts.map(\.id))
+        let customIDs = liveSnapshot.customProviders.map(\.id)
+        let ids = Set(accounts.map(\.id) + customIDs)
         let readings = liveSnapshot.providers.filter { ids.contains($0.key) }
-        let value = PaceSnapshot(generatedAt: liveSnapshot.generatedAt, providers: readings,
-                                 isLiveData: liveSnapshot.isLiveData, settings: displaySettings).projected(at: clockNow)
+        let value = PaceSnapshot(
+            generatedAt: liveSnapshot.generatedAt,
+            providers: readings,
+            isLiveData: liveSnapshot.isLiveData,
+            settings: displaySettings,
+            customProviders: liveSnapshot.customProviders
+        ).projected(at: clockNow)
         studioSnapshotCacheEntry = StudioSnapshotCacheEntry(
             live: liveSnapshot,
             settings: displaySettings,
@@ -403,7 +409,7 @@ struct StudioSidebarView: View {
             .filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
     private var providers: [TrackedProvider] {
-        let matched = TrackedProvider.allCases.filter { p in
+        let matched = model.allProviders.filter { p in
             query.isEmpty ? model.displaySettings.isProviderEnabled(p) :
                 p.displayName.localizedCaseInsensitiveContains(query)
         }
