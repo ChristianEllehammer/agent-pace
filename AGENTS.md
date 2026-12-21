@@ -52,6 +52,10 @@ Privacy: use demo or sample data. Never capture real credentials, tokens, emails
   ```
 - **iPhone app and widgets** — build and run the Simulator headlessly with `simctl` (never open Simulator.app): `Scripts/dev-headless.sh ios-screenshot build/screenshots/ios-<state>.png`. Record short headless Simulator videos with `Scripts/dev-headless.sh ios-video build/screenshots/ios-<flow>.mp4 --seconds 5`.
 
+## Design preview
+
+`python3 Scripts/design-preview.py` serves the app's screens as a web page for a design tool (Gui's design mode). The boxes over the picture are SwiftUI views; `data-source` is the file and line of the view's struct. After editing Swift, wait for the page's `#rebuilding` element to go before checking the result.
+
 ## Checks
 
 Use the commands in `CONTRIBUTING.md`. In short: unsigned macOS and iOS builds plus `node --check site/assets/app.js`, and the website validation script in CI.
