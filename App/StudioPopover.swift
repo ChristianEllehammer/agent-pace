@@ -24,6 +24,9 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if DevBuild.isMarked {
+                DevBuildBadge().frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+            }
             if let selected {
                 if single { detail(selected) }
                 else { list }
@@ -40,6 +43,9 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(12).frame(width: 340)
+        .overlay(alignment: .top) {
+            if DevBuild.isMarked { DevBuildStripe() }
+        }
         .foregroundStyle(StudioTheme.ink).monospacedDigit().tint(StudioTheme.accent)
         .preferredColorScheme(theme.scheme)
         .onAppear {
@@ -53,15 +59,6 @@ struct MenuBarPopoverView: View {
         HStack(spacing: 6) {
             BrandMark(size: 18)
             Text("AgentPace").font(.system(size: 13, weight: .semibold))
-            if AppVariant.isProfileBuild && !AppVariant.profile.isEmpty {
-                Text(AppVariant.profile)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(StudioTheme.sub)
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .frame(height: 18)
-                    .background(Capsule().fill(StudioTheme.muted.opacity(0.14)))
-            }
             Spacer()
             StudioRefresh(model: model).keyboardShortcut("r")
             Button {

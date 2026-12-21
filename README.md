@@ -184,7 +184,7 @@ Scripts/dev-app.sh run feature-x
 Scripts/dev-app.sh list
 ```
 
-Each profile appears as **AgentPace Dev (feature-x)** with its own bundle id and storage, shows demo data only, and lists itself in the window title, About pane, and menu bar popover. With the script on your PATH as `agentpace-build`:
+Each profile appears as **AgentPace DEV feature-x** with its own bundle id and storage, shows demo data only, and is marked in its own colour on the menu bar item, window, popover, and Dock icon. With the script on your PATH as `agentpace-build`:
 
 ```bash
 agentpace-build /path/to/checkout feature-x

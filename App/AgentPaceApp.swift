@@ -215,18 +215,21 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
 
         if model.menuBarPrefs.style == .appIcon {
             let iconStyle = model.menuBarPrefs.appIconStyle
-            let key = "appIcon|\(iconStyle.rawValue)"
+            let key = "appIcon|\(iconStyle.rawValue)|\(DevBuild.isMarked && isDark)"
             guard key != lastRenderKey else { return }
             lastRenderKey = key
             statusItem?.button?.title = ""
             statusItem?.button?.toolTip = "\(AppVariant.displayName): All Accounts"
-            statusItem?.button?.image = MenuBarLabelRenderer.renderAppIcon(style: iconStyle)
+            statusItem?.button?.image = DevBuild.isMarked
+                ? MenuBarLabelRenderer.devTagged(MenuBarLabelRenderer.renderAppIcon(style: iconStyle, tint: isDark ? .white : .black))
+                : MenuBarLabelRenderer.renderAppIcon(style: iconStyle)
             return
         }
 
         guard let quota = model.menuBarQuota else {
             lastRenderKey = ""
-            statusItem?.button?.image = nil
+            statusItem?.button?.image = DevBuild.isMarked ? MenuBarLabelRenderer.devTagged(nil) : nil
+            statusItem?.button?.imagePosition = .imageLeading
             statusItem?.button?.title = "--"
             statusItem?.button?.toolTip = "\(AppVariant.displayName): No quota data"
             return
@@ -255,8 +258,8 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             forDarkBackground: isDark
         )
         statusItem?.button?.title = ""
-        statusItem?.button?.toolTip = quota.displayTitle
-        statusItem?.button?.image = img
+        statusItem?.button?.toolTip = DevBuild.isMarked ? "\(DevBuild.label)\n\(quota.displayTitle)" : quota.displayTitle
+        statusItem?.button?.image = DevBuild.isMarked ? MenuBarLabelRenderer.devTagged(img) : img
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -1301,6 +1304,20 @@ struct StudioRootView: View {
             if model.isOnboardingPresented {
                 OnboardingOverlay(model: model)
                     .transition(.opacity)
+            }
+        }
+        .overlay {
+            if DevBuild.isMarked {
+                VStack(alignment: .trailing, spacing: 6) {
+                    DevBuildStripe()
+                    DevBuildBadge()
+                        .frame(maxWidth: 460, alignment: .trailing)
+                        .padding(.trailing, 12)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.isOnboardingPresented)

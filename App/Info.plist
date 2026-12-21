@@ -11,6 +11,10 @@
 	</dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>AgentPaceBuildColor</key>
+	<string>$(AGENTPACE_BUILD_COLOR)</string>
+	<key>AgentPaceBuildLabel</key>
+	<string>$(AGENTPACE_BUILD_LABEL)</string>
 	<key>AgentPaceVariant</key>
 	<string>$(AGENTPACE_VARIANT)</string>
 	<key>AgentPaceProfile</key>

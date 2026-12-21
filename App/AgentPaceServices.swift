@@ -232,6 +232,28 @@ enum MenuBarLabelRenderer {
         return image
     }
 
+    /// Puts a dev build's coloured name tag in front of its menu bar image.
+    static func devTagged(_ image: NSImage?) -> NSImage {
+        let text = DevBuild.shortName as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        let textSize = text.size(withAttributes: attributes)
+        let tagWidth = ceil(textSize.width) + 12
+        let gap: CGFloat = image == nil ? 0 : 4
+        let size = NSSize(width: tagWidth + gap + (image?.size.width ?? 0), height: 22)
+        return makeBitmapImage(size: size) {
+            DevBuild.nsColor.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 0, y: 3, width: tagWidth, height: 16), xRadius: 8, yRadius: 8).fill()
+            text.draw(at: NSPoint(x: 6, y: (22 - textSize.height) / 2), withAttributes: attributes)
+            if let image {
+                image.draw(in: NSRect(x: tagWidth + gap, y: (22 - image.size.height) / 2,
+                                      width: image.size.width, height: image.size.height))
+            }
+        }
+    }
+
     /// Renders a monochrome menu bar glyph. Template by default, so macOS
     /// tints it light or dark to match the menu bar.
     static func renderAppIcon(style: MenuBarIconStyle = .paceBars, tint: NSColor? = nil) -> NSImage {

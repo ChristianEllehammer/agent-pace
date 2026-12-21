@@ -14,6 +14,9 @@ public enum AppVariant {
     }
 
     public static let variantName = info("AgentPaceVariant")
+    /// "DEV name  |  branch commit" and "#rrggbb", set by Scripts/dev-app.sh.
+    public static let buildLabel = info("AgentPaceBuildLabel")
+    public static let buildColorHex = info("AgentPaceBuildColor")
     public static let profile = info("AgentPaceProfile")
     public static let profileSlug = info("AgentPaceProfileSlug")
     private static let infoBundleSuffix = info("AgentPaceBundleSuffix")
@@ -30,7 +33,7 @@ public enum AppVariant {
 
     public static var displayName: String {
         if isProfileBuild {
-            return profile.isEmpty ? "AgentPace Dev" : "AgentPace Dev (\(profile))"
+            return profile.isEmpty ? "AgentPace DEV" : "AgentPace DEV \(profile)"
         }
         if isHeadless { return "AgentPace Headless" }
         return "AgentPace"

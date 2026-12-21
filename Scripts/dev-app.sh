@@ -4,7 +4,7 @@
 # only, and never touches the installed app or another profile.
 #
 # From a checkout:
-#   Scripts/dev-app.sh [build] [profile]   build (profile defaults to the current branch)
+#   Scripts/dev-app.sh [build] [profile]   build (profile defaults to the folder name)
 #   Scripts/dev-app.sh run [profile]       build, then open it
 #   Scripts/dev-app.sh list                show installed and local builds, and which are running
 #
@@ -30,7 +30,7 @@ usage: agentpace-build [checkout-folder] [profile-name]   build and open a profi
        agentpace-build list                               show builds and which are running
 
 In a checkout:
-  Scripts/dev-app.sh [build] [profile]   build only (profile defaults to the current branch)
+  Scripts/dev-app.sh [build] [profile]   build only (profile defaults to the folder name)
   Scripts/dev-app.sh run [profile]       build and open
   Scripts/dev-app.sh list                show builds and which are running
 EOF
@@ -48,13 +48,21 @@ slug_for() {
 }
 
 default_profile() {
-  local checkout="$1" branch
+  basename "$1"
+}
+
+# Same six colours, picked the same way, as gui-build.
+color_for() {
+  local colors=('#c2410c' '#7c3aed' '#0f766e' '#be185d' '#1d4ed8' '#4d7c0f')
+  printf '%s' "${colors[$(( $(printf '%s' "$1" | cksum | cut -d' ' -f1) % 6 ))]}"
+}
+
+build_label() {
+  local checkout="$1" profile="$2" branch commit
   branch="$(git -C "$checkout" branch --show-current 2>/dev/null || true)"
-  if [[ -n "$branch" ]]; then
-    printf '%s' "$branch" | sed 's#[\\/]#-#g'
-  else
-    basename "$checkout"
-  fi
+  commit="$(git -C "$checkout" rev-parse --short HEAD 2>/dev/null || echo '?')"
+  [[ -z "$(git -C "$checkout" status --porcelain 2>/dev/null || true)" ]] || commit="$commit + edits"
+  printf 'DEV  %s  |  %s %s' "$profile" "${branch:-detached}" "$commit"
 }
 
 app_executable() {
@@ -112,10 +120,14 @@ build_profile() {
     die "this checkout does not support labelled local builds yet; update it to main first"
   fi
 
+  [[ -f "$checkout_abs/Scripts/dev-icon.swift" ]] || die "this checkout cannot mark its builds yet; update it to main first"
+  local color
+  color="$(color_for "$profile")"
+
   local slug profile_dir app_name app_dest app_src derived log version build_num pid
   slug="$(slug_for "$profile")"
   profile_dir="$PROFILES_ROOT/$slug"
-  app_name="AgentPace Dev ($profile).app"
+  app_name="AgentPace DEV $profile.app"
   app_dest="$profile_dir/$app_name"
   pid="$(running_pid "$app_dest")"
   if [[ -n "$pid" ]]; then
@@ -128,7 +140,7 @@ build_profile() {
   derived="$checkout_abs/build/dev-app/$slug"
   log="$derived/xcodebuild.log"
   app_src="$derived/Build/Products/Release/AgentPace-Dev-$slug.app"
-  echo "Building AgentPace Dev ($profile) $version from $checkout_abs..."
+  echo "Building AgentPace DEV $profile $version from $checkout_abs..."
   mkdir -p "$derived"
   touch "$derived/.metadata_never_index"
   if ! xcodebuild \
@@ -143,8 +155,10 @@ build_profile() {
     AGENTPACE_PROFILE="$profile" \
     AGENTPACE_PROFILE_SLUG="$slug" \
     AGENTPACE_BUNDLE_SUFFIX=".dev.$slug" \
-    AGENTPACE_NAME_SUFFIX=" Dev ($profile)" \
+    AGENTPACE_NAME_SUFFIX=" DEV $profile" \
     AGENTPACE_PRODUCT_SUFFIX="-Dev-$slug" \
+    AGENTPACE_BUILD_COLOR="$color" \
+    AGENTPACE_BUILD_LABEL="$(build_label "$checkout_abs" "$profile")" \
     MARKETING_VERSION="$version" \
     CURRENT_PROJECT_VERSION="$build_num" \
     CODE_SIGN_IDENTITY='-' \
@@ -167,6 +181,19 @@ build_profile() {
   local staged="$profile_dir/.new-$app_name"
   rm -rf "$staged"
   ditto "$app_src" "$staged"
+  # A Dock icon in the build's colour with its name, then re-seal the outer app.
+  local icon_tmp size
+  icon_tmp="$(mktemp -d "${TMPDIR:-/tmp}/agentpace-icon.XXXXXX")"
+  swift "$checkout_abs/Scripts/dev-icon.swift" "$icon_tmp/icon.png" "$color" "$profile"
+  mkdir "$icon_tmp/i.iconset"
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$icon_tmp/icon.png" --out "$icon_tmp/i.iconset/icon_${size}x$size.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$icon_tmp/icon.png" --out "$icon_tmp/i.iconset/icon_${size}x$size@2x.png" >/dev/null
+  done
+  iconutil -c icns "$icon_tmp/i.iconset" -o "$staged/Contents/Resources/AppIcon.icns"
+  rm -rf "$icon_tmp"
+  codesign --force --sign - --preserve-metadata=entitlements,identifier,flags "$staged" 2>/dev/null \
+    || die "could not re-sign the staged app"
   if ! codesign --verify --deep --strict "$staged" >/dev/null 2>&1; then
     rm -rf "$staged"
     die "staged app failed signature verification"

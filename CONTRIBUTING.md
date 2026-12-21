@@ -57,7 +57,7 @@ agentpace-build ~/dev/projects/personal/agent-pace/feature-x feature-x
 agentpace-build list
 ```
 
-Each profile gets its own name (`AgentPace Dev (feature-x)`), bundle id, storage, Keychain service, and derived-data folder. Profiles default to the checkout's current branch name (falling back to the folder name). They show demo data only and cannot read real provider accounts, check for updates, or install helpers, so they never interfere with the installed app. The profile name appears in the window title, About pane, and menu bar popover. Build output lives under the checkout's `build/dev-app/<slug>/`, which is gitignored and kept out of Spotlight; the headless helper similarly builds `AgentPace Headless.app` with its own bundle id.
+Each profile gets its own name (`AgentPace DEV feature-x`), bundle id, storage, Keychain service, and derived-data folder. Profiles default to the checkout folder name, and each gets its own colour. They show demo data only and cannot read real provider accounts, check for updates, or install helpers, so they never interfere with the installed app. As with gui-build, a coloured tag on the menu bar item, a `DEV name | branch commit` badge and stripe in the window and popover, and a coloured Dock icon tell builds apart. Build output lives under the checkout's `build/dev-app/<slug>/`, which is gitignored and kept out of Spotlight; the headless helper similarly builds `AgentPace Headless.app` with its own bundle id.
 
 ## Headless Build & Screenshots
 
