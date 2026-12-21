@@ -591,6 +591,22 @@ struct GeneralSettingsPage: View {
                 }
                 SettingsDivider()
                 SettingsRow(
+                    title: "Check for updates automatically",
+                    description: "Check GitHub on launch and once a day so the update button beside Settings can highlight when a new build is ready. Off by default.",
+                    targetID: "general-auto-update"
+                ) {
+                    T3Switch(isOn: Binding(
+                        get: { model.generalPrefs.autoCheckUpdates },
+                        set: { enabled in
+                            model.generalPrefs.autoCheckUpdates = enabled
+                            if enabled {
+                                Task { await model.runAutomaticUpdateCheck(ignoreThrottle: true) }
+                            }
+                        }
+                    ))
+                }
+                SettingsDivider()
+                SettingsRow(
                     title: "Low Power Mode throttle",
                     description: "Limits automatic background syncs to every 30 minutes in Low Power Mode. Manual refresh still runs immediately.",
                     targetID: "general-low-power"

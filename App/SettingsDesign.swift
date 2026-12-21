@@ -608,6 +608,7 @@ enum SettingsSearchIndex {
         .init(id: "general-setup", page: .general, targetID: "general-setup", title: "Guided setup", keywords: "onboarding setup guide resume replay start walkthrough"),
         .init(id: "general-login", page: .general, targetID: "general-login", title: "Start AgentPace at login", keywords: "login item startup launch open"),
         .init(id: "general-refresh", page: .general, targetID: "general-refresh", title: "Refresh interval", keywords: "polling frequency minutes launch agent auto sync"),
+        .init(id: "general-auto-update", page: .general, targetID: "general-auto-update", title: "Check for updates automatically", keywords: "automatic update check github launch daily background update button release"),
         .init(id: "general-low-power", page: .general, targetID: "general-low-power", title: "Low Power Mode throttle", keywords: "battery background sync 30 minutes"),
         .init(id: "general-launchagent", page: .general, targetID: "general-launchagent", title: "Background Auto-Sync LaunchAgent", keywords: "install disable daemon widgets closed"),
         .init(id: "general-portable", page: .general, targetID: "general-portable", title: "Portable preferences", keywords: "export import json backup settings"),

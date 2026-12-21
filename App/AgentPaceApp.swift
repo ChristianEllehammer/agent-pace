@@ -110,6 +110,9 @@ struct AgentPaceApp: App {
                 .task {
                     await StudioViewModel.shared.refreshOnLaunchIfNeeded()
                 }
+                .task {
+                    await StudioViewModel.shared.runAutomaticUpdateCheckIfNeeded()
+                }
         }
         .defaultSize(width: 1210, height: 820)
         .windowStyle(.hiddenTitleBar)
@@ -559,6 +562,8 @@ final class StudioViewModel: ObservableObject {
     private var clockTimer: Timer?
     private var autoRefreshTimer: Timer?
     private var hasRunInitialLaunchSync: Bool = false
+    var hasRunAutomaticUpdateCheck: Bool = false
+    var lastAutomaticUpdateCheck: Date?
     private var pendingRefresh = false
     private var pendingForceRefresh = false
     var studioSnapshotCacheEntry: StudioSnapshotCacheEntry?
@@ -1042,6 +1047,7 @@ final class StudioViewModel: ObservableObject {
         clockTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.clockNow = Date()
+                self?.runScheduledAutomaticUpdateCheckIfNeeded()
                 StatusBarBridge.shared.notifyChanged()
             }
         }

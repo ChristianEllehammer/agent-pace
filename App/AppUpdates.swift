@@ -390,6 +390,33 @@ extension StudioViewModel {
         Task { await checkForUpdates() }
     }
 
+    /// Runs once per app launch when the user has opted into automatic update checks.
+    func runAutomaticUpdateCheckIfNeeded() async {
+        guard !hasRunAutomaticUpdateCheck else { return }
+        hasRunAutomaticUpdateCheck = true
+        guard generalPrefs.autoCheckUpdates else { return }
+        await runAutomaticUpdateCheck(ignoreThrottle: true)
+    }
+
+    /// Called from the minute clock tick while the app is open. Throttled to once every 24 hours.
+    func runScheduledAutomaticUpdateCheckIfNeeded() {
+        guard generalPrefs.autoCheckUpdates, !updateState.isChecking else { return }
+        if let last = lastAutomaticUpdateCheck, Date().timeIntervalSince(last) < 24 * 60 * 60 { return }
+        Task { await runAutomaticUpdateCheck() }
+    }
+
+    /// Performs an opt-in automatic check. Never opens a popover or toast; it only updates the
+    /// sidebar update button state so a ready update is discoverable without interrupting work.
+    func runAutomaticUpdateCheck(ignoreThrottle: Bool = false) async {
+        guard generalPrefs.autoCheckUpdates || ignoreThrottle else { return }
+        guard !updateState.isChecking else { return }
+        if !ignoreThrottle, let last = lastAutomaticUpdateCheck, Date().timeIntervalSince(last) < 24 * 60 * 60 {
+            return
+        }
+        lastAutomaticUpdateCheck = Date()
+        await checkForUpdates()
+    }
+
     func openUpdateDownload(_ release: UpdateRelease) {
         guard AppUpdateChecker.isAllowedReleaseURL(release.downloadURL) else {
             updateState = .failed("Blocked an untrusted update link.")

@@ -6,7 +6,7 @@ Thanks for contributing to AgentPace. Keep changes small and focused, use Apple 
 
 - **No third-party dependencies:** use Apple first-party frameworks only.
 - **No browser cookie access:** never read browser profiles or cookie databases.
-- **No telemetry:** no analytics, crash reporters, or background update checks.
+- **No telemetry:** no analytics, crash reporters, or silent background update checks (the opt-in automatic update check is off by default).
 - **No PII in snapshots:** widget snapshots stay numeric (percentages, windows, reset timestamps); never persist tokens, emails, or provider account IDs in snapshots. iPhone provider credentials live only in the protected, backup-excluded App Group auth file and use owner-only, symlink-safe atomic I/O.
 - **Keep macOS widgets sandboxed with no network entitlements.** iPhone widgets may fetch quota only from the allowlisted provider endpoints via the hardened TLS 1.3 client.
 - **Never commit secrets:** no tokens, cookies, provisioning profiles, or personal paths. Provider OAuth client credentials are supplied at build time via a gitignored `Config/Local.xcconfig` (see `Config/Local.xcconfig.example`).
