@@ -177,6 +177,20 @@ cd agent-pace
 
 Then open **Notification Center → Edit Widgets → search "AgentPace"**.
 
+To run a checkout or branch beside the installed app without replacing it, build a labelled local profile:
+
+```bash
+Scripts/dev-app.sh run feature-x
+Scripts/dev-app.sh list
+```
+
+Each profile appears as **AgentPace DEV feature-x** with its own bundle id and storage, shows demo data only, and is marked in its own colour on the menu bar item, window, popover, and Dock icon. With the script on your PATH as `agentpace-build`:
+
+```bash
+agentpace-build /path/to/checkout feature-x
+agentpace-build list
+```
+
 ### iPhone App + Widgets (iOS 17+)
 
 The iPhone app runs standalone. Sign in to Codex, Claude, and Antigravity directly on the phone without a Mac or sync server. Widgets fetch quotas directly and refresh on their own timeline.

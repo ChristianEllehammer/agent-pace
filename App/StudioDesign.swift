@@ -850,3 +850,52 @@ struct StudioLandscape: View {
         }
     }
 }
+
+// MARK: - Dev Build Marking
+
+/// Colour and names that tell a local dev build apart from the installed app.
+enum DevBuild {
+    static let isMarked = AppVariant.isProfileBuild
+
+    static let nsColor: NSColor = {
+        let hex = Int(AppVariant.buildColorHex.dropFirst(), radix: 16) ?? 0xC2410C
+        return NSColor(
+            srgbRed: CGFloat(hex >> 16 & 255) / 255,
+            green: CGFloat(hex >> 8 & 255) / 255,
+            blue: CGFloat(hex & 255) / 255,
+            alpha: 1
+        )
+    }()
+
+    static var color: Color { Color(nsColor: nsColor) }
+
+    static var label: String {
+        AppVariant.buildLabel.isEmpty ? AppVariant.displayName : AppVariant.buildLabel
+    }
+
+    /// Profile name cut to fit the menu bar.
+    static var shortName: String {
+        let name = AppVariant.profile.isEmpty ? "DEV" : AppVariant.profile
+        // Keep the end: similar branch names usually differ there.
+        return name.count > 14 ? "\(name.prefix(7))…\(name.suffix(6))" : name
+    }
+}
+
+struct DevBuildBadge: View {
+    var body: some View {
+        Text(DevBuild.label)
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(Capsule().fill(DevBuild.color))
+    }
+}
+
+struct DevBuildStripe: View {
+    var body: some View {
+        DevBuild.color.frame(height: 3)
+    }
+}

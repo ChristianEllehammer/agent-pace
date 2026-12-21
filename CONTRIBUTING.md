@@ -40,9 +40,28 @@ Local install / widget registration:
 ./build-and-install.sh
 ```
 
+## Multiple Local Builds
+
+To keep the installed app and several checkouts or branches running side by side, build a labelled local profile instead of replacing `/Applications/AgentPace.app`:
+
+```bash
+Scripts/dev-app.sh build feature-x        # build only
+Scripts/dev-app.sh run feature-x          # build and open
+Scripts/dev-app.sh list                   # show installed + profile builds and which are running
+```
+
+With the script copied (or symlinked) to `~/.local/bin/agentpace-build`:
+
+```bash
+agentpace-build ~/dev/projects/personal/agent-pace/feature-x feature-x
+agentpace-build list
+```
+
+Each profile gets its own name (`AgentPace DEV feature-x`), bundle id, storage, Keychain service, and derived-data folder. Profiles default to the checkout folder name, and each gets its own colour. They show demo data only and cannot read real provider accounts, check for updates, or install helpers, so they never interfere with the installed app. As with gui-build, a coloured tag on the menu bar item, a `DEV name | branch commit` badge and stripe in the window and popover, and a coloured Dock icon tell builds apart. Build output lives under the checkout's `build/dev-app/<slug>/`, which is gitignored and kept out of Spotlight; the headless helper similarly builds `AgentPace Headless.app` with its own bundle id.
+
 ## Headless Build & Screenshots
 
-Agents and contributors doing UI/screenshot verification should keep builds and captures off the host desktop and out of `/Applications` by using `Scripts/dev-headless.sh`. It builds into `build/headless/` and renders real SwiftUI/AppKit views in a never-ordered offscreen window with demo data, so nothing appears on screen, the host's running `/Applications/AgentPace.app` (and widgets) is untouched, and no widget/LaunchAgent registration happens.
+Agents and contributors doing UI/screenshot verification should keep builds and captures off the host desktop and out of `/Applications` by using `Scripts/dev-headless.sh`. It builds `AgentPace Headless.app` into `build/headless/` and renders real SwiftUI/AppKit views in a never-ordered offscreen window with demo data, so nothing appears on screen, the host's running `/Applications/AgentPace.app` (and widgets) is untouched, and no widget/LaunchAgent registration happens.
 
 No extra tooling or large downloads are needed beyond Xcode. `snapshot` and `showcase` auto-rebuild when sources are newer than the built binary:
 

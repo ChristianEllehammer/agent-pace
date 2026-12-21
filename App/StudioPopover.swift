@@ -24,6 +24,9 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if DevBuild.isMarked {
+                DevBuildBadge().frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+            }
             if let selected {
                 if single { detail(selected) }
                 else { list }
@@ -40,6 +43,9 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(12).frame(width: 340)
+        .overlay(alignment: .top) {
+            if DevBuild.isMarked { DevBuildStripe() }
+        }
         .foregroundStyle(StudioTheme.ink).monospacedDigit().tint(StudioTheme.accent)
         .preferredColorScheme(theme.scheme)
         .onAppear {

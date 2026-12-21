@@ -372,6 +372,7 @@ private struct GitHubReleaseDTO: Decodable {
 @MainActor
 extension StudioViewModel {
     func checkForUpdates() async {
+        if AppVariant.isDev { return }
         guard !updateState.isChecking else { return }
         updateState = .checking
         updateState = await AppUpdateChecker.check(channel: updateChannel)
@@ -392,7 +393,7 @@ extension StudioViewModel {
 
     /// Runs once per app launch when the user has opted into automatic update checks.
     func runAutomaticUpdateCheckIfNeeded() async {
-        guard !hasRunAutomaticUpdateCheck else { return }
+        guard !AppVariant.isDev, !hasRunAutomaticUpdateCheck else { return }
         hasRunAutomaticUpdateCheck = true
         guard generalPrefs.autoCheckUpdates else { return }
         await runAutomaticUpdateCheck(ignoreThrottle: true)

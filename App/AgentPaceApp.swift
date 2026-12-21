@@ -113,7 +113,7 @@ struct AgentPaceApp: App {
     @NSApplicationDelegateAdaptor(AgentPaceAppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("AgentPace", id: "studio") {
+        WindowGroup(AppVariant.displayName, id: "studio") {
             StudioRootView(model: StudioViewModel.shared)
                 .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
                 .task {
@@ -215,20 +215,23 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
 
         if model.menuBarPrefs.style == .appIcon {
             let iconStyle = model.menuBarPrefs.appIconStyle
-            let key = "appIcon|\(iconStyle.rawValue)"
+            let key = "appIcon|\(iconStyle.rawValue)|\(DevBuild.isMarked && isDark)"
             guard key != lastRenderKey else { return }
             lastRenderKey = key
             statusItem?.button?.title = ""
-            statusItem?.button?.toolTip = "AgentPace: All Accounts"
-            statusItem?.button?.image = MenuBarLabelRenderer.renderAppIcon(style: iconStyle)
+            statusItem?.button?.toolTip = "\(AppVariant.displayName): All Accounts"
+            statusItem?.button?.image = DevBuild.isMarked
+                ? MenuBarLabelRenderer.devTagged(MenuBarLabelRenderer.renderAppIcon(style: iconStyle, tint: isDark ? .white : .black))
+                : MenuBarLabelRenderer.renderAppIcon(style: iconStyle)
             return
         }
 
         guard let quota = model.menuBarQuota else {
             lastRenderKey = ""
-            statusItem?.button?.image = nil
+            statusItem?.button?.image = DevBuild.isMarked ? MenuBarLabelRenderer.devTagged(nil) : nil
+            statusItem?.button?.imagePosition = .imageLeading
             statusItem?.button?.title = "--"
-            statusItem?.button?.toolTip = "AgentPace: No quota data"
+            statusItem?.button?.toolTip = "\(AppVariant.displayName): No quota data"
             return
         }
         let sPct = quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
@@ -255,8 +258,8 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             forDarkBackground: isDark
         )
         statusItem?.button?.title = ""
-        statusItem?.button?.toolTip = quota.displayTitle
-        statusItem?.button?.image = img
+        statusItem?.button?.toolTip = DevBuild.isMarked ? "\(DevBuild.label)\n\(quota.displayTitle)" : quota.displayTitle
+        statusItem?.button?.image = DevBuild.isMarked ? MenuBarLabelRenderer.devTagged(img) : img
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -291,7 +294,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
 
     func openStudioWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        for win in NSApp.windows where !(win is NSPanel) && win.title == "AgentPace" {
+        for win in NSApp.windows where !(win is NSPanel) && win.title == AppVariant.displayName {
             win.makeKeyAndOrderFront(nil)
             return
         }
@@ -304,7 +307,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
                 .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
         )
         let win = NSWindow(contentViewController: host)
-        win.title = "AgentPace"
+        win.title = AppVariant.displayName
         win.setContentSize(NSSize(width: 1080, height: 820))
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.isReleasedWhenClosed = false
@@ -315,11 +318,11 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
 
     private func installNativeMenuItems() {
         guard let mainMenu = NSApp.mainMenu else { return }
-        if mainMenu.items.contains(where: { $0.title == "AgentPace" && $0 != mainMenu.items.first }) {
+        if mainMenu.items.contains(where: { $0.title == AppVariant.displayName && $0 != mainMenu.items.first }) {
             return
         }
-        let item = NSMenuItem(title: "AgentPace", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "AgentPace")
+        let item = NSMenuItem(title: AppVariant.displayName, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: AppVariant.displayName)
 
         let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         updateItem.target = self
@@ -521,7 +524,10 @@ struct StudioSnapshotCacheEntry {
 
 @MainActor
 final class StudioViewModel: ObservableObject {
-    static let shared = StudioViewModel()
+    static let shared = AppVariant.isDev
+        ? OffscreenSnapshots.makeDemoModel(
+            snapshot: .demo(.realistic), appearance: .dark, now: Date())
+        : StudioViewModel()
 
     @Published var selection: SidebarDestination? = .overview
     @Published var isSettingsPresented: Bool = false
@@ -805,6 +811,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshNow(forceReload: Bool = false) async {
+        if AppVariant.isDev { return }
         if isSyncing {
             // Coalesce overlapping requests (watcher + timer) instead of dropping them,
             // and preserve whether the queued request actually needs a forced fetch.
@@ -1276,6 +1283,20 @@ struct StudioRootView: View {
             if model.isOnboardingPresented {
                 OnboardingOverlay(model: model)
                     .transition(.opacity)
+            }
+        }
+        .overlay {
+            if DevBuild.isMarked {
+                VStack(alignment: .trailing, spacing: 6) {
+                    DevBuildStripe()
+                    DevBuildBadge()
+                        .frame(maxWidth: 460, alignment: .trailing)
+                        .padding(.trailing, 12)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.isOnboardingPresented)
@@ -1750,6 +1771,7 @@ struct ProviderSetupCard: View {
                             .buttonStyle(.borderedProminent)
                             .tint(StudioTheme.accentBlue)
                             .controlSize(.small)
+                            .disabled(AppVariant.isDev && provider.connectionStyle == .openRouterSignIn)
                             if provider.connectionStyle == .openRouterSignIn, quota != nil || isOpenRouterConnected {
                                 checkAgainButton
                             }
