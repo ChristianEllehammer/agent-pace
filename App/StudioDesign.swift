@@ -471,16 +471,8 @@ struct StudioSidebarView: View {
             Button { Task { await model.refreshNow(forceReload: true) } } label: {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     HStack(spacing: 7) {
-                        Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(syncText(at: context.date)).lineLimit(1)
-                            if let next = nextSyncText(at: context.date) {
-                                Text(next)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(StudioTheme.muted)
-                                    .lineLimit(1)
-                            }
-                        }
+                        Circle().fill(autoSyncColor).frame(width: 6, height: 6)
+                        Text(syncText(at: context.date)).lineLimit(1)
                         Spacer(minLength: 4)
                         if model.isSyncing {
                             ProgressView().controlSize(.small).scaleEffect(0.72).frame(width: 14, height: 14)
@@ -491,7 +483,7 @@ struct StudioSidebarView: View {
                     }
                     .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                     .padding(.horizontal, 9)
-                    .frame(height: 40)
+                    .frame(height: 28)
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -507,7 +499,7 @@ struct StudioSidebarView: View {
             .buttonStyle(.plain)
             .onHover { refreshHovered = $0 }
             .disabled(model.isSyncing)
-            .help(model.isSyncing ? "Refreshing readings…" : "Refresh readings (⌘R)")
+            .help(syncTooltip(at: Date()))
             .accessibilityLabel(accessibilitySyncLabel(at: Date()))
             .accessibilityHint(model.lastSyncSummary)
             .keyboardShortcut("r", modifiers: .command)
@@ -611,19 +603,22 @@ struct StudioSidebarView: View {
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(StudioTheme.cardBorder, lineWidth: 0.75))
     }
 
-    private var syncColor: Color {
-        model.fetchResults.contains { $0.source.isStandalone } ? StudioTheme.mint : StudioTheme.muted
+    private var autoSyncColor: Color {
+        if model.isSyncing { return StudioTheme.accent }
+        return model.launchAgentInstalled ? StudioTheme.mint : StudioTheme.muted
+    }
+    private func syncAgeText(at now: Date) -> String? {
+        guard let time = model.liveSnapshot.generatedAt else { return nil }
+        let seconds = max(0, Int(now.timeIntervalSince(time)))
+        if seconds < 5 { return "just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        if seconds < 3600 { return "\(seconds / 60)m ago" }
+        if seconds < 86400 { return "\(seconds / 3600)h ago" }
+        return "\(seconds / 86400)d ago"
     }
     private func syncText(at now: Date) -> String {
         if model.isSyncing { return "Syncing…" }
-        guard let time = model.liveSnapshot.generatedAt else { return "No snapshot yet" }
-        let seconds = max(0, Int(now.timeIntervalSince(time)))
-        let age: String
-        if seconds < 5 { age = "just now" }
-        else if seconds < 60 { age = "\(seconds)s ago" }
-        else if seconds < 3600 { age = "\(seconds / 60)m ago" }
-        else if seconds < 86400 { age = "\(seconds / 3600)h ago" }
-        else { age = "\(seconds / 86400)d ago" }
+        guard let age = syncAgeText(at: now) else { return "No snapshot yet" }
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
     }
 
@@ -634,13 +629,24 @@ struct StudioSidebarView: View {
         if seconds < 2 { countdown = "now" }
         else if seconds < 60 { countdown = "\(seconds)s" }
         else { countdown = "\(seconds / 60)m \(seconds % 60)s" }
-        return "Next in \(countdown)"
+        return "in \(countdown)"
+    }
+
+    private func syncTooltip(at now: Date) -> String {
+        if model.isSyncing { return "Refreshing readings…" }
+        var lines = [model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"]
+        lines.append("Last sync: \(syncAgeText(at: now) ?? "never")")
+        if let next = nextSyncText(at: now) {
+            lines.append("Next sync: \(next)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func accessibilitySyncLabel(at now: Date) -> String {
         if model.isSyncing { return "Refreshing readings" }
-        let next = nextSyncText(at: now).map { ". \($0)" } ?? ""
-        return "Refresh readings. \(syncText(at: now))\(next)"
+        let auto = model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"
+        let next = nextSyncText(at: now).map { ". Next sync \($0)" } ?? ""
+        return "Refresh readings. \(syncText(at: now)). \(auto)\(next)"
     }
 
     private var search: some View {
