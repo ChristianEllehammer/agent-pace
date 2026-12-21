@@ -1806,33 +1806,19 @@ struct AboutSettingsPage: View {
     private var updateStatusText: String {
         switch model.updateState {
         case .idle:
-            return "\(model.updateChannel.label) channel · current version \(currentVersionLine)."
+            return ""
         case .checking:
-            return "Checking the \(model.updateChannel.label.lowercased()) channel on GitHub…"
+            return "Checking GitHub…"
         case .upToDate(let latestVersion):
-            if let latestVersion {
-                return "Up to date on the \(model.updateChannel.label.lowercased()) channel (latest release: v\(latestVersion))."
+            if latestVersion != nil {
+                return "Up to date."
             }
-            return "No releases have been published on the \(model.updateChannel.label.lowercased()) channel yet."
-        case .available(let release):
-            return "Update available: v\(release.version.description) is available on the \(model.updateChannel.label.lowercased()) channel."
+            return "No releases published on this channel yet."
+        case .available:
+            return "Update available."
         case .failed(let message):
             return message
         }
-    }
-
-    private var currentVersionLine: String {
-        let build = AppUpdateChecker.currentBuildString
-        return build.isEmpty
-            ? AppUpdateChecker.currentVersionDisplay
-            : "\(AppUpdateChecker.currentVersionDisplay) (\(build))"
-    }
-
-    private var buildKindColor: Color {
-        let version = AppUpdateChecker.currentVersion
-        if version.isDeveloperBuild { return SettingsTheme.primary }
-        if version.isBetaBuild { return SettingsTheme.warning }
-        return SettingsTheme.success
     }
 
     private var channelBinding: Binding<UpdateChannel> {
@@ -1844,7 +1830,7 @@ struct AboutSettingsPage: View {
 
     var body: some View {
         SettingsPageScroll(focusTarget: focusTarget) {
-            SettingsSection("About AgentPace") {
+            SettingsSection("") {
                 SettingsCustomRow {
                     HStack(alignment: .center, spacing: 14) {
                         if let icon = studioAppIcon() {
@@ -1869,8 +1855,6 @@ struct AboutSettingsPage: View {
                                 .fixedSize(horizontal: false, vertical: true)
 
                             FlowLayout(spacing: 6) {
-                                AboutPill(text: AppUpdateChecker.currentVersionDisplay, color: buildKindColor)
-                                AboutPill(text: AppUpdateChecker.buildKindLabel, color: buildKindColor)
                                 AboutPill(text: "macOS 14+", color: SettingsTheme.success)
                                 AboutPill(text: "iOS 17+", color: SettingsTheme.primary)
                                 AboutPill(text: "No dependencies", color: SettingsTheme.muted)
@@ -1896,11 +1880,13 @@ struct AboutSettingsPage: View {
                                     .frame(height: 18)
                                     .background(SettingsTheme.rowHover, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
-                            Text(updateStatusText)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(SettingsTheme.muted)
-                                .lineSpacing(1.5)
-                                .fixedSize(horizontal: false, vertical: true)
+                            if !updateStatusText.isEmpty {
+                                Text(updateStatusText)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(SettingsTheme.muted)
+                                    .lineSpacing(1.5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1977,7 +1963,7 @@ struct AboutSettingsPage: View {
                 SettingsDivider()
                 SettingsLinkRow(
                     title: "Sponsor on GitHub",
-                    subtitle: "AgentPace is free and MIT-licensed, with no ads, accounts, or telemetry. If it saves you time, you can support development through GitHub Sponsors.",
+                    subtitle: "No ads, accounts, or telemetry.",
                     targetID: "about-sponsor",
                     url: "https://github.com/sponsors/ChristianEllehammer"
                 )
@@ -1991,10 +1977,10 @@ struct AboutSettingsPage: View {
                             .foregroundStyle(SettingsTheme.foreground.opacity(0.82))
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 14) {
-                            T3Button(title: "CodexBar on GitHub ↗", kind: .link, size: .xs) {
+                            T3Button(title: "CodexBar ↗", kind: .link, size: .xs) {
                                 openExternal("https://github.com/steipete/CodexBar")
                             }
-                            T3Button(title: "@steipete on GitHub ↗", kind: .link, size: .xs) {
+                            T3Button(title: "@steipete ↗", kind: .link, size: .xs) {
                                 openExternal("https://github.com/steipete")
                             }
                         }

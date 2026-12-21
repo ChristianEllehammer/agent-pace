@@ -684,7 +684,7 @@ enum SettingsSearchIndex {
         .init(id: "about-website", page: .about, targetID: "about-website", title: "Website & Documentation", keywords: "docs help website"),
         .init(id: "about-security", page: .about, targetID: "about-security", title: "Security Architecture", keywords: "security md"),
         .init(id: "about-sponsor", page: .about, targetID: "about-sponsor", title: "Sponsor on GitHub", keywords: "support donate"),
-        .init(id: "about-acknowledgements", page: .about, targetID: "about-acknowledgements", title: "Acknowledgements & Inspiration", keywords: "codexbar steipete credits"),
+        .init(id: "about-acknowledgements", page: .about, targetID: "about-acknowledgements", title: "Acknowledgements", keywords: "codexbar steipete credits inspiration"),
     ]
 
     static func search(_ query: String) -> [SettingsSearchItem] {
