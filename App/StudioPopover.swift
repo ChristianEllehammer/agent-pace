@@ -77,7 +77,9 @@ struct MenuBarPopoverView: View {
         let snapshot = model.studioSnapshot
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("Account").frame(width: 112, alignment: .leading)
+                Text("Account")
+                    .padding(.leading, model.displaySettings.showProviderIcons ? 24 : 0)
+                    .frame(width: 112, alignment: .leading)
                 Text("Session").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Weekly").frame(maxWidth: .infinity, alignment: .leading)
             }
