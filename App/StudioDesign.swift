@@ -621,9 +621,9 @@ struct StudioSidebarView: View {
         let age: String
         if seconds < 5 { age = "just now" }
         else if seconds < 60 { age = "\(seconds)s ago" }
-        else if seconds < 3600 { age = "\(seconds / 60) min ago" }
-        else if seconds < 86400 { age = "\(seconds / 3600) hr ago" }
-        else { age = "\(seconds / 86400) d ago" }
+        else if seconds < 3600 { age = "\(seconds / 60)m ago" }
+        else if seconds < 86400 { age = "\(seconds / 3600)h ago" }
+        else { age = "\(seconds / 86400)d ago" }
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
     }
 
@@ -634,7 +634,7 @@ struct StudioSidebarView: View {
         if seconds < 2 { countdown = "now" }
         else if seconds < 60 { countdown = "\(seconds)s" }
         else { countdown = "\(seconds / 60)m \(seconds % 60)s" }
-        return "Next auto-sync in \(countdown)"
+        return "Next in \(countdown)"
     }
 
     private func accessibilitySyncLabel(at now: Date) -> String {
