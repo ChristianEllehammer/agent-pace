@@ -748,6 +748,11 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
 
     func start(port: Int, snapshotProvider: @escaping () -> Data?) {
         stop()
+        // Demo builds must not take the installed app's port.
+        guard !AppVariant.isDev else {
+            setState(running: false, error: "Off in demo builds.")
+            return
+        }
         self.snapshotProvider = snapshotProvider
         let clampedPort = UInt16(max(1024, min(65535, port)))
         currentPort = clampedPort

@@ -890,7 +890,8 @@ enum DevBuild {
     /// Profile name cut to fit the menu bar.
     static var shortName: String {
         let name = AppVariant.profile.isEmpty ? "DEV" : AppVariant.profile
-        return name.count > 14 ? name.prefix(13) + "…" : name
+        // Keep the end: similar branch names usually differ there.
+        return name.count > 14 ? "\(name.prefix(7))…\(name.suffix(6))" : name
     }
 }
 

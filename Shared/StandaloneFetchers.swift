@@ -149,6 +149,7 @@ public enum ProviderCredentialStore {
     }
 
     public static func token(for account: ProviderAccount) -> String? {
+        guard !AppVariant.isDev else { return nil }
         var query = baseQuery(for: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -169,6 +170,7 @@ public enum ProviderCredentialStore {
 
     @discardableResult
     public static func saveToken(_ token: String, for account: ProviderAccount) -> Bool {
+        guard !AppVariant.isDev else { return false }
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return false }
         let query = baseQuery(for: account)
@@ -185,6 +187,7 @@ public enum ProviderCredentialStore {
     }
 
     public static func deleteToken(for account: ProviderAccount) {
+        guard !AppVariant.isDev else { return }
         SecItemDelete(baseQuery(for: account) as CFDictionary)
     }
 }

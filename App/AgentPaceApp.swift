@@ -1792,6 +1792,7 @@ struct ProviderSetupCard: View {
                             .buttonStyle(.borderedProminent)
                             .tint(StudioTheme.accentBlue)
                             .controlSize(.small)
+                            .disabled(AppVariant.isDev && provider.connectionStyle == .openRouterSignIn)
                             if provider.connectionStyle == .openRouterSignIn, quota != nil || isOpenRouterConnected {
                                 checkAgainButton
                             }

@@ -76,17 +76,15 @@ running_pid() {
   local app="$1" exe
   [[ -d "$app" ]] || return 0
   exe="$(app_executable "$app")"
-  ps -axww -o pid=,command= | awk -v exe="$exe" '
+  ps -axww -o pid=,command= | AGENTPACE_EXE="$exe" awk '
+    BEGIN { exe = ENVIRON["AGENTPACE_EXE"] }
     {
       line = $0
       sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", line)
-      if (substr(line, 1, 1) == "\"") line = substr(line, 2)
-      if (found == "" &&
-          substr(line, 1, length(exe)) == exe &&
-          index(line, "--sync-once") == 0 &&
-          index(line, "--export-snapshot") == 0 &&
-          index(line, "--export-showcase") == 0 &&
-          index(line, "--list-snapshots") == 0) { found = $1 }
+      if (line != exe && substr(line, 1, length(exe) + 1) != exe " ") next
+      args = substr(line, length(exe) + 1)
+      if (args ~ / --(sync-once|export-snapshot|export-showcase|list-snapshots)( |$)/) next
+      if (found == "") found = $1
     }
     END { if (found != "") print found }
   '
@@ -129,11 +127,21 @@ build_profile() {
   profile_dir="$PROFILES_ROOT/$slug"
   app_name="AgentPace DEV $profile.app"
   app_dest="$profile_dir/$app_name"
-  pid="$(running_pid "$app_dest")"
-  if [[ -n "$pid" ]]; then
-    echo "The '$profile' build is already open (pid $pid). Quit it first, or pass another profile name." >&2
-    exit 1
+  [[ ! -L "$PROFILES_ROOT" && ! -L "$profile_dir" ]] || die "$profile_dir is a symlink; not building into it"
+  if [[ -f "$profile_dir/profile" && "$(cat "$profile_dir/profile")" != "$profile" ]]; then
+    die "'$profile' would share an identity with the existing '$(cat "$profile_dir/profile")' build; pick another name"
   fi
+  mkdir -p "$PROFILES_ROOT"
+  LOCK_DIR="$PROFILES_ROOT/.lock-$slug"
+  mkdir "$LOCK_DIR" 2>/dev/null || die "another build of '$slug' is in progress (if not, remove $LOCK_DIR)"
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+  local existing
+  for existing in "$profile_dir"/*.app; do
+    pid="$(running_pid "$existing")"
+    if [[ -n "$pid" ]]; then
+      die "The '$profile' build is already open (pid $pid). Quit it first, or pass another profile name."
+    fi
+  done
 
   version="$(resolve_version "$checkout_abs")"
   build_num="$(date -u +%Y%m%d%H%M)"
@@ -198,11 +206,22 @@ build_profile() {
     rm -rf "$staged"
     die "staged app failed signature verification"
   fi
-  local old_app
-  for old_app in "$profile_dir"/*.app; do
-    if [[ -d "$old_app" ]]; then rm -rf "$old_app"; fi
-  done
-  mv "$staged" "$app_dest"
+  # Replace only a bundle this script built for this profile, and keep it until
+  # the new one is in place.
+  local backup="$profile_dir/.old-$app_name"
+  rm -rf "$backup"
+  if [[ -e "$app_dest" || -L "$app_dest" ]]; then
+    if [[ -L "$app_dest" || "$(plist_value "$app_dest" CFBundleIdentifier)" != "com.christian.agentpace.dev.$slug" ]]; then
+      rm -rf "$staged"
+      die "$app_dest is not this profile's build; not replacing it"
+    fi
+    mv "$app_dest" "$backup"
+  fi
+  if ! mv "$staged" "$app_dest"; then
+    if [[ -d "$backup" ]]; then mv "$backup" "$app_dest"; fi
+    die "could not put the new build in place"
+  fi
+  rm -rf "$backup"
   printf '%s\n' "$checkout_abs" > "$profile_dir/source"
   printf '%s\n' "$profile" > "$profile_dir/profile"
 
@@ -219,17 +238,14 @@ print_build_row() {
     printf '%-20s %-30s %-28s %-16s %s\n' "$label" "-" "-" "not installed" "-"
     return
   fi
-  local name version pid state branch
+  local name version pid state built
   name="$(plist_value "$app" CFBundleDisplayName)"
   version="$(plist_value "$app" CFBundleShortVersionString)"
   pid="$(running_pid "$app")"
   state="not running"
   if [[ -n "$pid" ]]; then state="running ($pid)"; fi
-  branch=""
-  if [[ -n "$source" && -d "$source" ]]; then
-    branch="$(git -C "$source" branch --show-current 2>/dev/null || true)"
-    source="$source${branch:+ ($branch)}"
-  fi
+  built="$(plist_value "$app" AgentPaceBuildLabel)"
+  if [[ -n "$built" ]]; then source="$source (${built##*|  })"; fi
   printf '%-20s %-30s %-28s %-16s %s\n' "$label" "$name" "$version" "$state" "$source"
 }
 

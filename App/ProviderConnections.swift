@@ -46,6 +46,7 @@ enum OpenRouterAuth {
     /// Runs OpenRouter's PKCE flow in the user's browser. The callback returns to a
     /// temporary loopback listener; the code is exchanged for an API key and validated.
     static func connect() async throws -> String {
+        guard !AppVariant.isDev else { throw ProviderConnectionError.exchangeFailed("Demo builds can’t connect accounts.") }
         let verifier = randomURLSafe(32)
         let challenge = base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
         let state = randomURLSafe(16)
@@ -116,6 +117,7 @@ enum OpenRouterAuth {
     /// Validates an OpenRouter API key and returns its label for confirmation.
     @discardableResult
     static func validateKey(_ rawKey: String) async throws -> String {
+        guard !AppVariant.isDev else { throw ProviderConnectionError.exchangeFailed("Demo builds can’t connect accounts.") }
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, key.utf8.count <= 512 else { throw ProviderConnectionError.invalidKey }
         guard let url = URL(string: keyEndpoint) else { throw ProviderConnectionError.invalidKey }
