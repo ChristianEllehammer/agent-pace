@@ -299,7 +299,6 @@ struct StudioHeader: View {
                 Button { theme = scheme == .light ? .dark : .light } label: {
                     Image(systemName: scheme == .light ? "moon" : "sun.max").frame(width: 26, height: 26)
                 }.help("Switch Studio to \(scheme == .light ? "dark" : "light") mode")
-                StudioRefresh(model: model)
                 Button { showMenu.toggle() } label: {
                     Label("Menu bar", systemImage: "menubar.rectangle").font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 7).frame(height: 26)
@@ -417,6 +416,7 @@ struct StudioSidebarView: View {
     @AppStorage("studioSidebarProvidersExpanded") private var providersExpanded = true
     @FocusState private var focused: Bool
     @State private var hover: String?
+    @State private var refreshHovered = false
     private var query: String { model.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var pages: [SidebarDestination] {
         let main = SidebarDestination.mainSections
@@ -486,15 +486,40 @@ struct StudioSidebarView: View {
                 .padding(.horizontal, 8)
             }
             StudioRule().padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 6)
-            HStack(spacing: 7) {
-                Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
-                Text(syncText).lineLimit(1)
-                Spacer()
+            Button { Task { await model.refreshNow(forceReload: true) } } label: {
+                HStack(spacing: 7) {
+                    Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
+                    Text(syncText).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if model.isSyncing {
+                        ProgressView().controlSize(.small).scaleEffect(0.72).frame(width: 14, height: 14)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                }
+                .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(refreshHovered && !model.isSyncing ? StudioTheme.selection : StudioTheme.cardFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(refreshHovered && !model.isSyncing ? StudioTheme.accent.opacity(0.45) : StudioTheme.cardBorder, lineWidth: 0.75)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
-            .help(model.lastSyncSummary)
-            .accessibilityElement(children: .combine)
-            .padding(.horizontal, 16).padding(.bottom, 12)
+            .buttonStyle(.plain)
+            .onHover { refreshHovered = $0 }
+            .disabled(model.isSyncing)
+            .help(model.isSyncing ? "Refreshing readings…" : "Refresh readings (⌘R)")
+            .accessibilityLabel(model.isSyncing ? "Refreshing readings" : "Refresh readings. \(syncText)")
+            .accessibilityHint(model.lastSyncSummary)
+            .keyboardShortcut("r", modifiers: .command)
+            .padding(.horizontal, 8).padding(.bottom, 10)
         }
         .frame(width: 216)
         .background(StudioTheme.sidebar.ignoresSafeArea())
