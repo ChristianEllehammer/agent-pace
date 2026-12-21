@@ -8,8 +8,26 @@ APP_SRC="$DERIVED/Build/Products/Release/AgentPace.app"
 APP_DST="/Applications/AgentPace.app"
 APP_EXE="$APP_DST/Contents/MacOS/AgentPace"
 
+if git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+  DEV_SHA="$(git -C "$ROOT" rev-parse --short=7 HEAD)"
+  DEV_ARGS=(--channel dev --sha "$DEV_SHA")
+  if [[ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null || true)" ]]; then
+    DEV_ARGS+=(--dirty)
+  fi
+  DEV_VERSION="$(python3 "$ROOT/Scripts/release_version.py" resolve "${DEV_ARGS[@]}" | awk -F= '$1=="version" {print $2}')"
+else
+  DEV_VERSION="0.0.0-alpha.local"
+fi
+if [[ -z "$DEV_VERSION" ]]; then
+  echo "Could not resolve developer build version." >&2
+  exit 1
+fi
+DEV_BUILD="$(date -u +%Y%m%d%H%M)"
+INSTALLED_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DST/Contents/Info.plist" 2>/dev/null || true)"
+
 NEEDS_BUILD=1
 if [[ -x "$APP_EXE" ]] \
+  && [[ "$INSTALLED_VERSION" == "$DEV_VERSION" ]] \
   && [[ -d "$ROOT/App" ]] \
   && [[ -d "$ROOT/Shared" ]] \
   && [[ -d "$ROOT/Widget" ]] \
@@ -44,7 +62,9 @@ else
     echo "No Apple Development cert found; using ad-hoc signing."
   fi
 
-  echo "Building AgentPace (Release, Hardened Runtime)..."
+  echo "Building AgentPace $DEV_VERSION (Developer build, Release, Hardened Runtime)..."
+  mkdir -p "$DERIVED"
+  touch "$DERIVED/.metadata_never_index"
   xcodebuild \
     -project "$ROOT/AgentPace.xcodeproj" \
     -scheme AgentPace \
@@ -52,6 +72,8 @@ else
     -derivedDataPath "$DERIVED" \
     ONLY_ACTIVE_ARCH=YES \
     COMPILER_INDEX_STORE_ENABLE=NO \
+    MARKETING_VERSION="$DEV_VERSION" \
+    CURRENT_PROJECT_VERSION="$DEV_BUILD" \
     CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
     DEVELOPMENT_TEAM="$DEV_TEAM" \
     -quiet \
@@ -130,4 +152,4 @@ if [[ "$NEEDS_BUILD" -eq 1 ]]; then
   "$APP_EXE" --sync-once --force || true
 fi
 
-echo "Done! Installed $APP_DST."
+echo "Done! Installed $APP_DST ($DEV_VERSION)."

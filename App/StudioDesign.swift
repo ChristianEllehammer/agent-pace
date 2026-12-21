@@ -269,9 +269,6 @@ struct StudioHeader: View {
     let title: String
     var subtitle: String? = nil
     var onBack: (() -> Void)? = nil
-    @Environment(\.colorScheme) private var scheme
-    @AppStorage("studioAppearance") private var theme: WidgetAppearanceMode = .system
-    @State private var showMenu = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
@@ -294,22 +291,6 @@ struct StudioHeader: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 12)
-            HStack(spacing: 2) {
-                Button { theme = scheme == .light ? .dark : .light } label: {
-                    Image(systemName: scheme == .light ? "moon" : "sun.max").frame(width: 26, height: 26)
-                }.help("Switch Studio to \(scheme == .light ? "dark" : "light") mode")
-                StudioRefresh(model: model)
-                Button { showMenu.toggle() } label: {
-                    Label("Menu bar", systemImage: "menubar.rectangle").font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 7).frame(height: 26)
-                }
-                .foregroundStyle(StudioTheme.sub)
-                .popover(isPresented: $showMenu, arrowEdge: .bottom) {
-                    MenuBarPopoverView(model: model, close: { showMenu = false }, onOpenStudio: { showMenu = false })
-                }
-            }
-            .buttonStyle(.borderless)
         }
         .padding(.top, 20).padding(.bottom, 14)
     }
@@ -317,14 +298,34 @@ struct StudioHeader: View {
 
 struct StudioRefresh: View {
     @ObservedObject var model: StudioViewModel
+    @State private var hovering = false
+
     var body: some View {
         Button { Task { await model.refreshNow(forceReload: true) } } label: {
             ZStack {
                 if model.isSyncing { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.clockwise") }
-            }.frame(width: 26, height: 26)
-        }.buttonStyle(.borderless).foregroundStyle(StudioTheme.sub).disabled(model.isSyncing)
-            .help("Refresh readings (⌘R)").accessibilityLabel("Refresh readings")
+                else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+            }
+            .frame(width: 26, height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovering && !model.isSyncing ? StudioTheme.selection : .clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(hovering && !model.isSyncing ? StudioTheme.cardBorder : .clear, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(StudioTheme.sub)
+        .onHover { hovering = $0 }
+        .disabled(model.isSyncing)
+        .help(model.isSyncing ? "Refreshing readings…" : "Refresh readings (⌘R)")
+        .accessibilityLabel(model.isSyncing ? "Refreshing readings" : "Refresh readings")
     }
 }
 
@@ -374,11 +375,6 @@ extension StudioViewModel {
         selection = .provider(provider)
     }
 
-    func returnToSettings() {
-        settingsSection = .app
-        selection = .customize
-    }
-
     func pin(_ account: ProviderAccount) {
         menuBarPrefs.selectedAccountID = account.id
         menuBarPrefs.selectedProvider = account.provider
@@ -399,13 +395,15 @@ extension StudioViewModel {
 
 struct StudioSidebarView: View {
     @ObservedObject var model: StudioViewModel
+    @AppStorage("studioSidebarProvidersExpanded") private var providersExpanded = true
     @FocusState private var focused: Bool
     @State private var hover: String?
+    @State private var refreshHovered = false
     private var query: String { model.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var pages: [SidebarDestination] {
         let main = SidebarDestination.mainSections
         guard !query.isEmpty else { return main }
-        return (main + [.customize, .pacing] + SidebarDestination.advanced)
+        return (main + [.customize, .pacing])
             .filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
     private var providers: [TrackedProvider] {
@@ -435,12 +433,15 @@ struct StudioSidebarView: View {
             search
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(pages) { row($0) }
-                    if !providers.isEmpty {
-                        Text(query.isEmpty ? "Top providers" : "Providers")
-                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(StudioTheme.muted)
-                            .padding(.leading, 8).padding(.top, 18).padding(.bottom, 5)
-                        ForEach(providers) { row(.provider($0)) }
+                    ForEach(pages) { page in
+                        if page == .providers {
+                            providersGroup
+                        } else {
+                            row(page)
+                        }
+                    }
+                    if !pages.contains(.providers) && !providers.isEmpty {
+                        providersGroup
                     }
                     if !matches.isEmpty {
                         Text("Accounts")
@@ -458,18 +459,51 @@ struct StudioSidebarView: View {
             if query.isEmpty && model.showsOnboardingResume {
                 onboardingResumeCard.padding(.horizontal, 8).padding(.bottom, 4)
             }
-            if query.isEmpty { row(.customize).padding(.horizontal, 8) }
+            if query.isEmpty {
+                HStack(spacing: 4) {
+                    row(.customize)
+                        .frame(maxWidth: .infinity)
+                    SidebarUpdateButton(model: model)
+                }
+                .padding(.horizontal, 8)
+            }
             StudioRule().padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 6)
             Button { Task { await model.refreshNow(forceReload: true) } } label: {
-                HStack(spacing: 7) {
-                    Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
-                    Text(syncText).lineLimit(1)
-                    Spacer()
-                    Image(systemName: "arrow.clockwise")
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    HStack(spacing: 7) {
+                        Circle().fill(autoSyncColor).frame(width: 6, height: 6)
+                        Text(syncText(at: context.date)).lineLimit(1)
+                        Spacer(minLength: 4)
+                        if model.isSyncing {
+                            ProgressView().controlSize(.small).scaleEffect(0.72).frame(width: 14, height: 14)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                    }
+                    .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(refreshHovered && !model.isSyncing ? StudioTheme.selection : StudioTheme.cardFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(refreshHovered && !model.isSyncing ? StudioTheme.accent.opacity(0.45) : StudioTheme.cardBorder, lineWidth: 0.75)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .font(.system(size: 11)).foregroundStyle(StudioTheme.sub).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(model.isSyncing).help(model.lastSyncSummary)
-                .padding(.horizontal, 16).padding(.bottom, 12)
+            }
+            .buttonStyle(.plain)
+            .onHover { refreshHovered = $0 }
+            .disabled(model.isSyncing)
+            .help(syncTooltip(at: Date()))
+            .accessibilityLabel(accessibilitySyncLabel(at: Date()))
+            .accessibilityHint(model.lastSyncSummary)
+            .keyboardShortcut("r", modifiers: .command)
+            .padding(.horizontal, 8).padding(.bottom, 10)
         }
         .frame(width: 216)
         .background(StudioTheme.sidebar.ignoresSafeArea())
@@ -477,6 +511,57 @@ struct StudioSidebarView: View {
         .onAppear {
             DispatchQueue.main.async { focused = false }
         }
+    }
+
+    @ViewBuilder
+    private var providersGroup: some View {
+        let searching = !query.isEmpty
+        let expanded = providersExpanded || searching
+        let selected = model.selection == .providers
+        let hovered = hover == SidebarDestination.providers.id
+        Button {
+            guard !searching else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                providersExpanded.toggle()
+            }
+            if providersExpanded && !isViewingProviderDetail {
+                model.selection = .providers
+            }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: SidebarDestination.providers.symbol)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(selected ? StudioTheme.accent : StudioTheme.sub).frame(width: 20)
+                Text("Providers").lineLimit(1)
+                    .foregroundStyle(selected ? StudioTheme.accent : StudioTheme.ink)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(StudioTheme.muted)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+            }
+            .font(.system(size: 13, weight: selected ? .medium : .regular))
+            .padding(.horizontal, 8).frame(height: 32)
+            .background(selected ? StudioTheme.sidebarSelection : hovered ? StudioTheme.softFill : .clear,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 ? SidebarDestination.providers.id : nil }
+        .help(searching ? "Providers" : (expanded ? "Collapse providers" : "Expand providers"))
+        .accessibilityLabel("Providers")
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityHint(expanded ? "Collapse provider list" : "Expand provider list")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+
+        if expanded {
+            ForEach(providers) { row(.provider($0)) }
+        }
+    }
+
+    private var isViewingProviderDetail: Bool {
+        if case .provider = model.selection { return true }
+        return model.selection == .providers
     }
 
     private var onboardingResumeCard: some View {
@@ -518,15 +603,50 @@ struct StudioSidebarView: View {
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(StudioTheme.cardBorder, lineWidth: 0.75))
     }
 
-    private var syncColor: Color {
-        model.fetchResults.contains { $0.source.isStandalone } ? StudioTheme.mint : StudioTheme.muted
+    private var autoSyncColor: Color {
+        if model.isSyncing { return StudioTheme.accent }
+        return model.launchAgentInstalled ? StudioTheme.mint : StudioTheme.muted
     }
-    private var syncText: String {
+    private func syncAgeText(at now: Date) -> String? {
+        guard let time = model.liveSnapshot.generatedAt else { return nil }
+        let seconds = max(0, Int(now.timeIntervalSince(time)))
+        if seconds < 5 { return "just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        if seconds < 3600 { return "\(seconds / 60)m ago" }
+        if seconds < 86400 { return "\(seconds / 3600)h ago" }
+        return "\(seconds / 86400)d ago"
+    }
+    private func syncText(at now: Date) -> String {
         if model.isSyncing { return "Syncing…" }
-        guard let time = model.liveSnapshot.generatedAt else { return "No snapshot yet" }
-        let mins = max(0, Int(model.clockNow.timeIntervalSince(time) / 60))
-        let age = mins < 1 ? "just now" : mins < 60 ? "\(mins) min ago" : "\(mins / 60) hr ago"
+        guard let age = syncAgeText(at: now) else { return "No snapshot yet" }
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
+    }
+
+    private func nextSyncText(at now: Date) -> String? {
+        guard let next = model.nextAutomaticSyncDate(at: now) else { return nil }
+        let seconds = max(0, Int(next.timeIntervalSince(now).rounded(.up)))
+        let countdown: String
+        if seconds < 2 { countdown = "now" }
+        else if seconds < 60 { countdown = "\(seconds)s" }
+        else { countdown = "\(seconds / 60)m \(seconds % 60)s" }
+        return "in \(countdown)"
+    }
+
+    private func syncTooltip(at now: Date) -> String {
+        if model.isSyncing { return "Refreshing readings…" }
+        var lines = [model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"]
+        lines.append("Last sync: \(syncAgeText(at: now) ?? "never")")
+        if let next = nextSyncText(at: now) {
+            lines.append("Next sync: \(next)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func accessibilitySyncLabel(at now: Date) -> String {
+        if model.isSyncing { return "Refreshing readings" }
+        let auto = model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"
+        let next = nextSyncText(at: now).map { ". Next sync \($0)" } ?? ""
+        return "Refresh readings. \(syncText(at: now)). \(auto)\(next)"
     }
 
     private var search: some View {
@@ -563,9 +683,10 @@ struct StudioSidebarView: View {
         if case .provider(let p) = page {
             let id = account ?? model.studioSnapshot.quota(for: p)?.id ?? p.id
             model.openAccount(id, provider: p)
+        } else if page == .customize {
+            model.openSettings()
         } else {
             if page == .pacing { model.pacingReturn = .overview }
-            if page == .customize { model.settingsSection = .widgets }
             model.selection = page
         }
         clearSearch()
@@ -591,13 +712,20 @@ struct StudioSidebarView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func providerIndent(_ page: SidebarDestination) -> CGFloat {
+        if case .provider = page { return 12 }
+        return 0
+    }
+
     private func row(_ page: SidebarDestination) -> some View {
         let selection = model.selection ?? .overview
-        let settingsSubpage = SidebarDestination.advanced.contains(selection) || selection == .notifications
         let pacingDetail = selection == .pacing
-        let selected = model.selection == page
-            || (page == .customize && settingsSubpage)
-            || (page == .overview && pacingDetail)
+        let selected: Bool
+        if page == .customize {
+            selected = model.isSettingsPresented
+        } else {
+            selected = model.selection == page || (page == .overview && pacingDetail)
+        }
         return Button { select(page) } label: {
             HStack(spacing: 9) {
                 if case .provider(let p) = page {
@@ -618,6 +746,7 @@ struct StudioSidebarView: View {
                     }
                 }
             }
+            .padding(.leading, providerIndent(page))
             .font(.system(size: 13, weight: selected ? .medium : .regular))
             .padding(.horizontal, 8).frame(height: 32)
             .background(selected ? StudioTheme.sidebarSelection : hover == page.id ? StudioTheme.softFill : .clear,

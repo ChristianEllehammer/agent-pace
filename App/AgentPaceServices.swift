@@ -133,17 +133,35 @@ public struct GeneralPreferences: Codable, Sendable, Equatable, DefaultsStorable
     public var lowPowerModeThrottle: Bool
     public var httpServerEnabled: Bool
     public var httpServerPort: Int
+    /// Opt-in only. When enabled, update checks run on launch and once a day.
+    public var autoCheckUpdates: Bool
 
     public init(
         refreshInterval: RefreshIntervalOption = .threeMinutes,
         lowPowerModeThrottle: Bool = true,
         httpServerEnabled: Bool = false,
-        httpServerPort: Int = 8765
+        httpServerPort: Int = 8765,
+        autoCheckUpdates: Bool = false
     ) {
         self.refreshInterval = refreshInterval
         self.lowPowerModeThrottle = lowPowerModeThrottle
         self.httpServerEnabled = httpServerEnabled
         self.httpServerPort = max(1024, min(65535, httpServerPort))
+        self.autoCheckUpdates = autoCheckUpdates
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case refreshInterval, lowPowerModeThrottle, httpServerEnabled, httpServerPort, autoCheckUpdates
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        refreshInterval = try container.decodeIfPresent(RefreshIntervalOption.self, forKey: .refreshInterval) ?? .threeMinutes
+        lowPowerModeThrottle = try container.decodeIfPresent(Bool.self, forKey: .lowPowerModeThrottle) ?? true
+        httpServerEnabled = try container.decodeIfPresent(Bool.self, forKey: .httpServerEnabled) ?? false
+        let port = try container.decodeIfPresent(Int.self, forKey: .httpServerPort) ?? 8765
+        httpServerPort = max(1024, min(65535, port))
+        autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? false
     }
 
     public static let defaultsKey = "agentpace.generalPrefs.v1"

@@ -39,7 +39,7 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
    - **OpenRouter sign-in** uses OAuth PKCE (`S256`) with a random one-time verifier and state. The callback is received by a temporary listener bound only to `127.0.0.1` on an ephemeral port, validates `state`, and stops immediately after one callback. The exchange request goes through the same TLS 1.3, no-redirect, bounded client; the resulting API key is validated and stored only in the macOS Keychain (`kSecClassGenericPassword`, keyed by provider + opaque account ID). It is never written to snapshots, preferences, or provider files.
    - **In-app usage** for Gemini, Cursor, and Windsurf stores only percentages and reset dates in `UserDefaults`; it contains no credentials. Legacy drop-in JSON files are still read silently if already present, but the UI no longer creates or asks users to edit them.
    - Can be disabled completely in **Sync & Security** in favor of the zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`).
-   - **Check for Updates** is user-initiated only (no background polling): it requests the public GitHub Releases API at `api.github.com` through the same ephemeral TLS 1.3, no-redirect, bounded-response client, sends only the app version as its User-Agent, and opens only validated HTTPS `github.com/ChristianEllehammer/agent-pace/releases/…` links in the default browser rather than downloading or executing them.
+   - **Check for Updates** (from the sidebar update button or Settings → About) is user-initiated by default: it requests the public GitHub Releases API at `api.github.com` through the same ephemeral TLS 1.3, no-redirect, bounded-response client, sends only the app version as its User-Agent, displays the release notes in a popover, and opens only validated HTTPS `github.com/ChristianEllehammer/agent-pace/releases/…` links in the default browser rather than downloading or executing them. The opt-in **Check for updates automatically** setting in Settings → General is off by default; when enabled it runs the same request on launch and at most once every 24 hours and only updates the sidebar button state.
 
 5. **Minimal Local Persistence & Credential Isolation**
    - The widget snapshot (`agentpace-snapshot.json`) stores **only** numeric `leftPercent`, `windowMinutes`, and `resetsAtEpoch` timestamps (plus optional display settings, opaque local account profile IDs, and optional user-chosen account labels). API tokens, email addresses, spend history, and prompt transcripts are **never** written into the snapshot.
@@ -60,10 +60,10 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
 
 7. **No Third-Party Dependencies or Telemetry**
    - Uses Apple first-party frameworks only (`SwiftUI`, `WidgetKit`, `AppIntents`, `Security`, `Foundation`, `AppKit`, `LocalAuthentication`).
-   - No analytics, crash reporters, or background update checks.
+   - No analytics, crash reporters, or silent background update checks. The opt-in automatic update check is off by default and only updates the sidebar button state.
    - The website has no external scripts, fonts, or trackers and ships a strict Content-Security-Policy.
    - CI/CD workflows pin every GitHub Action to a full commit SHA, scope write permissions to the release job, and disable persisted checkout credentials; release metadata generation validates versions, commit SHAs, and GitHub output values.
-   - Update checks are never automatic and carry no telemetry; the release workflow only builds unsigned artifacts and attaches them to GitHub Releases.
+   - Update checks are manual by default and carry no telemetry; when the user opts in, they run on launch and at most once a day. The release workflow only builds unsigned artifacts and attaches them to GitHub Releases.
 
 ## Reporting a Vulnerability
 
