@@ -101,6 +101,14 @@ struct AppVersion: Comparable, Equatable, CustomStringConvertible, Sendable {
         prerelease.first == "beta"
     }
 
+    var isDeveloperBuild: Bool {
+        prerelease.first == "alpha"
+    }
+
+    var isStableBuild: Bool {
+        prerelease.isEmpty
+    }
+
     private static func compareIdentifier(_ lhs: String, _ rhs: String) -> Int {
         if lhs == rhs { return 0 }
         switch (Int(lhs), Int(rhs)) {
@@ -215,6 +223,13 @@ enum AppUpdateChecker {
 
     static var currentVersionDisplay: String {
         "v\(currentVersionString)"
+    }
+
+    static var buildKindLabel: String {
+        if currentVersion.isDeveloperBuild { return "Developer build" }
+        if currentVersion.isBetaBuild { return "Beta build" }
+        if currentVersion.isStableBuild { return "Stable build" }
+        return "Pre-release build"
     }
 
     static var defaultChannel: UpdateChannel {

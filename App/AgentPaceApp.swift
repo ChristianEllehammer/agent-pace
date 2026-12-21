@@ -2016,8 +2016,9 @@ struct AboutPane: View {
                 HStack(spacing: 6) {
                     StudioPill(
                         text: AppUpdateChecker.currentVersionDisplay,
-                        color: AppUpdateChecker.currentVersion.isBetaBuild ? StudioTheme.accentAmber : StudioTheme.accentBlue
+                        color: buildKindColor
                     )
+                    StudioPill(text: AppUpdateChecker.buildKindLabel, color: buildKindColor)
                     StudioPill(text: "macOS 14+", color: StudioTheme.accentGreen)
                     StudioPill(text: "iOS 17+", color: StudioTheme.accentIndigo)
                     StudioPill(text: "No dependencies", color: StudioTheme.muted)
@@ -2048,13 +2049,20 @@ struct AboutPane: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
+    private var buildKindColor: Color {
+        let version = AppUpdateChecker.currentVersion
+        if version.isDeveloperBuild { return StudioTheme.accentIndigo }
+        if version.isBetaBuild { return StudioTheme.accentAmber }
+        return StudioTheme.accentBlue
+    }
+
     private var updateCard: some View {
         let build = AppUpdateChecker.currentBuildString
         return SettingsCard("Updates") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("AgentPace \(AppUpdateChecker.currentVersionDisplay)" + (build.isEmpty ? "" : " (\(build))"))
+                        Text("AgentPace \(AppUpdateChecker.currentVersionDisplay)" + (build.isEmpty ? "" : " (\(build))") + " · \(AppUpdateChecker.buildKindLabel)")
                             .font(.system(size: 12.5, weight: .semibold))
                         Text(updateStatusText)
                             .font(.caption)

@@ -3,8 +3,10 @@
 
 Stable releases use X.Y.Z. Beta releases use X.Y.Z-beta.YYYYMMDD.RUN and are
 always published as prereleases that never become the repository's latest
-release. The stable base version comes from MARKETING_VERSION in the Xcode
-project, or from the highest stable git tag when that is newer.
+release. Local developer builds use X.Y.Z-alpha.<short-sha> (with +dirty when
+the working tree has uncommitted changes) and are never published. The base
+version comes from MARKETING_VERSION in the Xcode project, from the highest
+beta tag when it is newer, or from the next patch after the highest stable tag.
 """
 
 from __future__ import annotations
@@ -107,6 +109,10 @@ def resolve(args: argparse.Namespace) -> dict[str, str]:
     project_base = read_project_base_version(root)
     stable_tags, beta_tags = collect_tag_versions(git_tags(root))
     max_stable = max([project_base] + ([stable_tags] if stable_tags else []))
+    sha = (args.sha or "").strip()
+    if sha and not SHA_PATTERN.fullmatch(sha):
+        raise SystemExit(f"Invalid commit SHA '{sha}'; expected 7-64 hexadecimal characters")
+    short_sha = sha[:12]
 
     if args.channel == "stable":
         if args.tag:
@@ -132,21 +138,32 @@ def resolve(args: argparse.Namespace) -> dict[str, str]:
             base = beta_tags
         else:
             base = bump_patch(max_stable)
+        if not args.date:
+            raise SystemExit("Beta releases need --date YYYYMMDD or ISO-8601")
         release_date = normalize_date(args.date)
         if args.run < 1:
             raise SystemExit("Run number must be >= 1")
         version_string = f"{format_base(base)}-beta.{release_date}.{args.run}"
         prerelease = "true"
         channel_suffix = " Beta"
+    elif args.channel == "dev":
+        if args.version:
+            base = parse_base(args.version)
+        elif beta_tags is not None and beta_tags > max_stable:
+            base = beta_tags
+        else:
+            base = bump_patch(max_stable)
+        if not sha:
+            raise SystemExit("Developer builds need --sha <commit>")
+        dirty_suffix = "+dirty" if args.dirty else ""
+        version_string = f"{format_base(base)}-alpha.{sha[:7]}{dirty_suffix}"
+        prerelease = "true"
+        channel_suffix = " Developer"
     else:
         raise SystemExit(f"Unsupported channel '{args.channel}'")
 
-    sha = (args.sha or "").strip()
-    if sha and not SHA_PATTERN.fullmatch(sha):
-        raise SystemExit(f"Invalid commit SHA '{sha}'; expected 7-64 hexadecimal characters")
-    short_sha = sha[:12]
     name = f"AgentPace{channel_suffix} {version_string}"
-    if short_sha:
+    if short_sha and args.channel != "dev":
         name = f"{name} ({short_sha})"
     return {
         "channel": args.channel,
@@ -179,12 +196,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     resolve_parser = subparsers.add_parser("resolve", help="Resolve release version metadata.")
-    resolve_parser.add_argument("--channel", choices=["stable", "beta"], required=True)
-    resolve_parser.add_argument("--date", required=True, help="Release date (YYYYMMDD or ISO-8601).")
-    resolve_parser.add_argument("--run", type=int, required=True, help="Monotonic build/run number.")
+    resolve_parser.add_argument("--channel", choices=["stable", "beta", "dev"], required=True)
+    resolve_parser.add_argument("--date", help="Release date (YYYYMMDD or ISO-8601); required for beta.")
+    resolve_parser.add_argument("--run", type=int, default=0, help="Monotonic build/run number; required for beta.")
     resolve_parser.add_argument("--version", help="Optional explicit base version X.Y.Z.")
     resolve_parser.add_argument("--tag", help="Existing vX.Y.Z tag for stable tag releases.")
-    resolve_parser.add_argument("--sha", default="", help="Commit SHA for the release title.")
+    resolve_parser.add_argument("--sha", default="", help="Commit SHA for the release title or developer version.")
+    resolve_parser.add_argument("--dirty", action="store_true", help="Mark a developer build as having local changes.")
     resolve_parser.add_argument("--github-output", action="store_true")
     args = parser.parse_args()
 
