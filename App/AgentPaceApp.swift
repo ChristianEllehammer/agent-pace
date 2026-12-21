@@ -1805,7 +1805,7 @@ struct ProviderSetupCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.disableKeychainAccess {
-                Button("Credential-free mode is on · Open Sync & Security") {
+                Button("Credential-free mode is on · Open Security") {
                     model.openSettings(.security)
                 }
                 .buttonStyle(.link)
@@ -1897,7 +1897,7 @@ struct ProviderSetupCard: View {
                     .foregroundStyle(StudioTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button("Sync & Security") {
+                Button("Security") {
                     model.openSettings(.security)
                 }
                 .buttonStyle(StudioButton())

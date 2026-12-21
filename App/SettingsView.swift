@@ -374,6 +374,8 @@ struct SettingsOverlayView: View {
                 MenuBarSettingsPage(model: model, focusTarget: focusTarget)
             case .alerts:
                 AlertsSettingsPage(model: model, focusTarget: focusTarget)
+            case .sync:
+                SyncSettingsPage(model: model, focusTarget: focusTarget)
             case .security:
                 SecuritySettingsPage(model: model, focusTarget: focusTarget)
             case .about:
@@ -568,7 +570,7 @@ struct GeneralSettingsPage: View {
                 }
             }
 
-            SettingsSection("System & refreshing") {
+            SettingsSection("Startup & updates") {
                 SettingsRow(
                     title: "Start AgentPace at login",
                     description: "Open AgentPace automatically when you sign in to this Mac.",
@@ -578,18 +580,6 @@ struct GeneralSettingsPage: View {
                         get: { model.launchAtLogin },
                         set: { model.setLaunchAtLogin($0) }
                     ))
-                }
-                SettingsDivider()
-                SettingsRow(
-                    title: "Refresh interval",
-                    description: "Applies to both in-app polling and the background LaunchAgent.",
-                    targetID: "general-refresh"
-                ) {
-                    T3Select(
-                        options: RefreshIntervalOption.allCases.map { T3SelectOption(value: $0, label: $0.label) },
-                        selection: $model.generalPrefs.refreshInterval,
-                        width: 96
-                    )
                 }
                 SettingsDivider()
                 SettingsRow(
@@ -606,24 +596,6 @@ struct GeneralSettingsPage: View {
                             }
                         }
                     ))
-                }
-                SettingsDivider()
-                SettingsRow(
-                    title: "Low Power Mode throttle",
-                    description: "Limits automatic background syncs to every 30 minutes in Low Power Mode. Manual refresh still runs immediately.",
-                    targetID: "general-low-power"
-                ) {
-                    T3Switch(isOn: $model.generalPrefs.lowPowerModeThrottle)
-                }
-                SettingsDivider()
-                SettingsRow(
-                    title: "Background Auto-Sync LaunchAgent",
-                    description: "Updates Notification Center widgets even when AgentPace is closed.",
-                    targetID: "general-launchagent"
-                ) {
-                    T3Button(title: model.launchAgentInstalled ? "Disable" : "Install", kind: .outline, size: .sm) {
-                        model.toggleLaunchAgent()
-                    }
                 }
             }
 
@@ -1720,7 +1692,62 @@ struct AlertsSettingsPage: View {
     }
 }
 
-// MARK: - Sync & Security
+// MARK: - Sync
+
+struct SyncSettingsPage: View {
+    @ObservedObject var model: StudioViewModel
+    let focusTarget: SettingsFocusTarget?
+
+    var body: some View {
+        SettingsPageScroll(focusTarget: focusTarget) {
+            SettingsSection("Automatic sync") {
+                SettingsRow(
+                    title: "Refresh interval",
+                    description: "Applies to both in-app polling and the background LaunchAgent.",
+                    targetID: "sync-refresh"
+                ) {
+                    T3Select(
+                        options: RefreshIntervalOption.allCases.map { T3SelectOption(value: $0, label: $0.label) },
+                        selection: $model.generalPrefs.refreshInterval,
+                        width: 96
+                    )
+                }
+                SettingsDivider()
+                SettingsRow(
+                    title: "Low Power Mode throttle",
+                    description: "Limits automatic background syncs to every 30 minutes in Low Power Mode. Manual refresh still runs immediately.",
+                    targetID: "sync-low-power"
+                ) {
+                    T3Switch(isOn: $model.generalPrefs.lowPowerModeThrottle)
+                }
+                SettingsDivider()
+                SettingsRow(
+                    title: "Background Auto-Sync LaunchAgent",
+                    description: "Updates Notification Center widgets even when AgentPace is closed.",
+                    targetID: "sync-launchagent"
+                ) {
+                    T3Button(title: model.launchAgentInstalled ? "Disable" : "Install", kind: .outline, size: .sm) {
+                        model.toggleLaunchAgent()
+                    }
+                }
+            }
+
+            SettingsSection("Snapshot") {
+                SettingsRow(
+                    title: "Copy Snapshot JSON for iPhone",
+                    description: "Zero-PII quota data only. Credentials and account identifiers are never included.",
+                    targetID: "sync-copy-snapshot"
+                ) {
+                    T3Button(title: "Copy JSON", systemImage: "doc.on.doc", kind: .outline, size: .sm) {
+                        model.copySnapshotJSONToClipboard()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Security
 
 struct SecuritySettingsPage: View {
     @ObservedObject var model: StudioViewModel
@@ -1793,18 +1820,6 @@ struct SecuritySettingsPage: View {
                                 .lineSpacing(1.5)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                    }
-                }
-            }
-
-            SettingsSection("Snapshot") {
-                SettingsRow(
-                    title: "Copy Snapshot JSON for iPhone",
-                    description: "Zero-PII quota data only. Credentials and account identifiers are never included.",
-                    targetID: "security-copy-snapshot"
-                ) {
-                    T3Button(title: "Copy JSON", systemImage: "doc.on.doc", kind: .outline, size: .sm) {
-                        model.copySnapshotJSONToClipboard()
                     }
                 }
             }
