@@ -24,6 +24,7 @@
 		AA0100400000000000000001 /* SettingsDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100400000000000000001 /* SettingsDesign.swift */; };
 		AA0100410000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100410000000000000001 /* SettingsView.swift */; };
 		AA0100420000000000000001 /* SidebarUpdateButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100420000000000000001 /* SidebarUpdateButton.swift */; };
+		AA0100430000000000000001 /* OffscreenSnapshots.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100430000000000000001 /* OffscreenSnapshots.swift */; };
 		AA0100050000000000000001 /* AgentPaceWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0200020000000000000001 /* AgentPaceWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA0100060000000000000001 /* icon-codex.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100000000000000001 /* icon-codex.png */; };
 		AA0100070000000000000001 /* icon-claude.png in Resources */ = {isa = PBXBuildFile; fileRef = BB0100110000000000000001 /* icon-claude.png */; };
@@ -138,6 +139,7 @@
 		BB0100400000000000000001 /* SettingsDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SettingsDesign.swift; sourceTree = "<group>"; };
 		BB0100410000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SettingsView.swift; sourceTree = "<group>"; };
 		BB0100420000000000000001 /* SidebarUpdateButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SidebarUpdateButton.swift; sourceTree = "<group>"; };
+		BB0100430000000000000001 /* OffscreenSnapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/OffscreenSnapshots.swift; sourceTree = "<group>"; };
 		BB0100020000000000000001 /* SnapshotModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SnapshotModel.swift; sourceTree = "<group>"; };
 		BB0100030000000000000001 /* SnapshotStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/SnapshotStore.swift; sourceTree = "<group>"; };
 		BB0100040000000000000001 /* WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/WidgetViews.swift; sourceTree = "<group>"; };
@@ -194,6 +196,7 @@
 				BB0100400000000000000001 /* SettingsDesign.swift */,
 				BB0100410000000000000001 /* SettingsView.swift */,
 				BB0100420000000000000001 /* SidebarUpdateButton.swift */,
+				BB0100430000000000000001 /* OffscreenSnapshots.swift */,
 				BB0100060000000000000001 /* App/Info.plist */,
 				BB0100070000000000000001 /* App/AgentPace.entitlements */,
 				BB0100020000000000000001 /* SnapshotModel.swift */,
@@ -423,6 +426,7 @@
 				AA0100400000000000000001 /* SettingsDesign.swift in Sources */,
 				AA0100410000000000000001 /* SettingsView.swift in Sources */,
 				AA0100420000000000000001 /* SidebarUpdateButton.swift in Sources */,
+				AA0100430000000000000001 /* OffscreenSnapshots.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

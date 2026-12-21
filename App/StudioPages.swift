@@ -200,7 +200,7 @@ struct ProviderDetailPane: View {
                     set: { model.allowClaudeKeychainOAuth = $0; model.updateFetchPreferences() }
                 )).disabled(!model.fetchPreferences.credentialUseAllowed)
                 if model.disableKeychainAccess {
-                    Button("Credential-free mode · Sync & Security") { model.openSettings(.security) }.buttonStyle(.link)
+                    Button("Credential-free mode · Security") { model.openSettings(.security) }.buttonStyle(.link)
                 }
             }
         }.toggleStyle(StudioSwitchToggleStyle())

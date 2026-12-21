@@ -291,8 +291,8 @@ struct OnboardingOverlay: View {
                         width: max(760, min(1000, proxy.size.width - 48)),
                         height: max(560, min(664, proxy.size.height - 48))
                     )
-                    .scaleEffect(appeared ? 1 : 0.965)
-                    .opacity(appeared ? 1 : 0)
+                    .scaleEffect((appeared || SnapshotRendering.isActive) ? 1 : 0.965)
+                    .opacity((appeared || SnapshotRendering.isActive) ? 1 : 0)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
         }

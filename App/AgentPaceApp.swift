@@ -94,6 +94,15 @@ enum AgentPaceEntryPoint {
             exit(ok ? 0 : 1)
         }
 
+        if args.contains("--export-snapshot") || args.contains("--list-snapshots") {
+            let _ = NSApplication.shared
+            NSApp.setActivationPolicy(.prohibited)
+            let code = MainActor.assumeIsolated {
+                OffscreenSnapshots.run(arguments: args)
+            }
+            exit(code)
+        }
+
         AgentPaceApp.main()
     }
 }
@@ -519,9 +528,9 @@ final class StudioViewModel: ObservableObject {
     @Published var settingsPage: SettingsPage = .general
     @Published var sidebarSearch: String = ""
 
-    @Published var liveSnapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
+    @Published var liveSnapshot: PaceSnapshot = .unavailable
     @Published var fetchResults: [ProviderFetchResult] = []
-    @Published var accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults()
+    @Published var accounts: [ProviderAccount] = []
     @Published var detailAccountID = ""
     @Published var widgetAccountID = ""
     @Published var labAccountID = ""
@@ -536,23 +545,23 @@ final class StudioViewModel: ObservableObject {
     @Published var lastSyncSummary: String = "Ready"
     @Published var lastSyncMs: Int?
     @Published var launchAgentInstalled: Bool = false
-    @Published var launchAtLogin: Bool = SystemIntegrationHelper.isLaunchAtLoginEnabled
+    @Published var launchAtLogin: Bool = false
 
-    @Published var allowClaudeKeychainOAuth: Bool = FetchPreferences.loadFromDefaults().allowClaudeKeychainOAuth
-    @Published var disableKeychainAccess: Bool = FetchPreferences.loadFromDefaults().disableKeychainAccess
+    @Published var allowClaudeKeychainOAuth: Bool = false
+    @Published var disableKeychainAccess: Bool = false
 
-    @Published var displaySettings: WidgetDisplaySettings = WidgetDisplaySettings.loadFromDefaults()
-    @Published var menuBarPrefs: MenuBarPreferences = MenuBarPreferences.loadFromDefaults()
-    @Published var notificationPrefs: NotificationPreferences = NotificationPreferences.loadFromDefaults()
-    @Published var generalPrefs: GeneralPreferences = GeneralPreferences.loadFromDefaults()
-    @Published var updateChannel: UpdateChannel = AppUpdateChecker.loadSavedChannel()
+    @Published var displaySettings: WidgetDisplaySettings = .defaultInstance
+    @Published var menuBarPrefs: MenuBarPreferences = .defaultInstance
+    @Published var notificationPrefs: NotificationPreferences = .defaultInstance
+    @Published var generalPrefs: GeneralPreferences = .defaultInstance
+    @Published var updateChannel: UpdateChannel = .stable
     @Published var updateState: UpdateCheckState = .idle
-    @Published var onboarding: OnboardingProgress = .loadFromDefaults()
-    @Published var onboardingPrefs: OnboardingPreferences = .loadFromDefaults()
+    @Published var onboarding: OnboardingProgress = .defaultInstance
+    @Published var onboardingPrefs: OnboardingPreferences = .defaultInstance
     @Published var isOnboardingPresented: Bool = false
 
     @Published var httpServerRunning: Bool = false
-    @Published var httpServerToken: String = LocalSnapshotHTTPServer.shared.currentToken()
+    @Published var httpServerToken: String = ""
     @Published var showServerToken: Bool = false
 
     @Published var inspectedWidget: ShowcaseWidgetKind?
@@ -570,11 +579,32 @@ final class StudioViewModel: ObservableObject {
     private var pendingForceRefresh = false
     var studioSnapshotCacheEntry: StudioSnapshotCacheEntry?
 
-    init() {
-        checkLaunchAgent()
-        startWatchers()
-        if generalPrefs.httpServerEnabled {
-            startHTTPServer()
+    /// Pass `loadStoredState: false` and `startBackgroundServices: false` for
+    /// deterministic offscreen rendering that must not read the user's prefs,
+    /// snapshots, timers, or local HTTP server.
+    init(loadStoredState: Bool = true, startBackgroundServices: Bool = true) {
+        if loadStoredState {
+            liveSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
+            accounts = ProviderAccountStore.loadFromDefaults()
+            launchAtLogin = SystemIntegrationHelper.isLaunchAtLoginEnabled
+            let fetch = FetchPreferences.loadFromDefaults()
+            allowClaudeKeychainOAuth = fetch.allowClaudeKeychainOAuth
+            disableKeychainAccess = fetch.disableKeychainAccess
+            displaySettings = WidgetDisplaySettings.loadFromDefaults()
+            menuBarPrefs = MenuBarPreferences.loadFromDefaults()
+            notificationPrefs = NotificationPreferences.loadFromDefaults()
+            generalPrefs = GeneralPreferences.loadFromDefaults()
+            updateChannel = AppUpdateChecker.loadSavedChannel()
+            onboarding = .loadFromDefaults()
+            onboardingPrefs = .loadFromDefaults()
+            httpServerToken = LocalSnapshotHTTPServer.shared.currentToken()
+        }
+        if startBackgroundServices {
+            checkLaunchAgent()
+            startWatchers()
+            if generalPrefs.httpServerEnabled {
+                startHTTPServer()
+            }
         }
     }
 
@@ -1805,7 +1835,7 @@ struct ProviderSetupCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.disableKeychainAccess {
-                Button("Credential-free mode is on · Open Sync & Security") {
+                Button("Credential-free mode is on · Open Security") {
                     model.openSettings(.security)
                 }
                 .buttonStyle(.link)
@@ -1897,7 +1927,7 @@ struct ProviderSetupCard: View {
                     .foregroundStyle(StudioTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button("Sync & Security") {
+                Button("Security") {
                     model.openSettings(.security)
                 }
                 .buttonStyle(StudioButton())
