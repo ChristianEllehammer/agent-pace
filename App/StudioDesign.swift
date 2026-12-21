@@ -269,8 +269,6 @@ struct StudioHeader: View {
     let title: String
     var subtitle: String? = nil
     var onBack: (() -> Void)? = nil
-    @Environment(\.colorScheme) private var scheme
-    @AppStorage("studioAppearance") private var theme: WidgetAppearanceMode = .system
     @State private var showMenu = false
 
     var body: some View {
@@ -295,20 +293,15 @@ struct StudioHeader: View {
                 }
             }
             Spacer(minLength: 12)
-            HStack(spacing: 2) {
-                Button { theme = scheme == .light ? .dark : .light } label: {
-                    Image(systemName: scheme == .light ? "moon" : "sun.max").frame(width: 26, height: 26)
-                }.help("Switch Studio to \(scheme == .light ? "dark" : "light") mode")
-                Button { showMenu.toggle() } label: {
-                    Label("Menu bar", systemImage: "menubar.rectangle").font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 7).frame(height: 26)
-                }
-                .foregroundStyle(StudioTheme.sub)
-                .popover(isPresented: $showMenu, arrowEdge: .bottom) {
-                    MenuBarPopoverView(model: model, close: { showMenu = false }, onOpenStudio: { showMenu = false })
-                }
+            Button { showMenu.toggle() } label: {
+                Label("Menu bar", systemImage: "menubar.rectangle").font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 7).frame(height: 26)
             }
+            .foregroundStyle(StudioTheme.sub)
             .buttonStyle(.borderless)
+            .popover(isPresented: $showMenu, arrowEdge: .bottom) {
+                MenuBarPopoverView(model: model, close: { showMenu = false }, onOpenStudio: { showMenu = false })
+            }
         }
         .padding(.top, 20).padding(.bottom, 14)
     }
