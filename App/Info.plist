@@ -15,6 +15,8 @@
 	<string>$(AGENTPACE_BUILD_COLOR)</string>
 	<key>AgentPaceBuildLabel</key>
 	<string>$(AGENTPACE_BUILD_LABEL)</string>
+	<key>AgentPaceDemoIsolation</key>
+	<string>2</string>
 	<key>AgentPaceVariant</key>
 	<string>$(AGENTPACE_VARIANT)</string>
 	<key>AgentPaceProfile</key>

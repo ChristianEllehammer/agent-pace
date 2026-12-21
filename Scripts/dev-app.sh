@@ -90,6 +90,25 @@ running_pid() {
   '
 }
 
+refuse_if_running() {
+  local profile="$1" profile_dir="$2" app pid
+  for app in "$profile_dir"/*.app; do
+    pid="$(running_pid "$app")"
+    if [[ -n "$pid" ]]; then
+      die "The '$profile' build is already open (pid $pid). Quit it first, or pass another profile name."
+    fi
+  done
+}
+
+# Write beside the target and rename over it, so a link is never written through.
+write_metadata() {
+  local target="$1" tmp
+  [[ ! -L "$target" ]] || die "$target is a symlink; not writing it"
+  tmp="$(mktemp "$target.XXXXXX")"
+  printf '%s\n' "$2" > "$tmp"
+  mv -f "$tmp" "$target"
+}
+
 resolve_version() {
   local checkout="$1" sha args=() version
   version="0.0.0-alpha.local"
@@ -119,6 +138,8 @@ build_profile() {
   fi
 
   [[ -f "$checkout_abs/Scripts/dev-icon.swift" ]] || die "this checkout cannot mark its builds yet; update it to main first"
+  grep -q '<key>AgentPaceDemoIsolation</key>' "$checkout_abs/App/Info.plist" \
+    || die "this checkout's dev builds could reach real accounts; update it to main first"
   local color
   color="$(color_for "$profile")"
 
@@ -127,21 +148,26 @@ build_profile() {
   profile_dir="$PROFILES_ROOT/$slug"
   app_name="AgentPace DEV $profile.app"
   app_dest="$profile_dir/$app_name"
-  [[ ! -L "$PROFILES_ROOT" && ! -L "$profile_dir" ]] || die "$profile_dir is a symlink; not building into it"
-  if [[ -f "$profile_dir/profile" && "$(cat "$profile_dir/profile")" != "$profile" ]]; then
-    die "'$profile' would share an identity with the existing '$(cat "$profile_dir/profile")' build; pick another name"
-  fi
+  local bundle_id="com.christian.agentpace.dev.$slug"
   mkdir -p "$PROFILES_ROOT"
   LOCK_DIR="$PROFILES_ROOT/.lock-$slug"
   mkdir "$LOCK_DIR" 2>/dev/null || die "another build of '$slug' is in progress (if not, remove $LOCK_DIR)"
   trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
-  local existing
-  for existing in "$profile_dir"/*.app; do
-    pid="$(running_pid "$existing")"
-    if [[ -n "$pid" ]]; then
-      die "The '$profile' build is already open (pid $pid). Quit it first, or pass another profile name."
-    fi
+  # Ownership is checked under the lock, so two similar names cannot both pass.
+  local path
+  for path in "$PROFILES_ROOT" "$profile_dir" "$profile_dir/source" "$profile_dir/profile" "$app_dest"; do
+    [[ ! -L "$path" ]] || die "$path is a symlink; not building into it"
   done
+  if [[ -f "$profile_dir/profile" && "$(cat "$profile_dir/profile")" != "$profile" ]]; then
+    die "'$profile' would share an identity with the existing '$(cat "$profile_dir/profile")' build; pick another name"
+  fi
+  # Finish an interrupted replacement before anything can overwrite the backup.
+  local backup="$profile_dir/.old-$app_name"
+  if [[ -d "$backup" && ! -e "$app_dest" ]]; then
+    mv "$backup" "$app_dest" || die "could not restore the previous build; it is at $backup"
+    echo "Restored the previous '$profile' build."
+  fi
+  refuse_if_running "$profile" "$profile_dir"
 
   version="$(resolve_version "$checkout_abs")"
   build_num="$(date -u +%Y%m%d%H%M)"
@@ -181,13 +207,16 @@ build_profile() {
 
   local built_id
   built_id="$(plist_value "$app_src" CFBundleIdentifier)"
-  if [[ "$built_id" != "com.christian.agentpace.dev.$slug" ]]; then
-    die "unexpected bundle id '$built_id' (expected com.christian.agentpace.dev.$slug)"
+  if [[ "$built_id" != "$bundle_id" ]]; then
+    die "unexpected bundle id '$built_id' (expected $bundle_id)"
   fi
+  [[ "$(plist_value "$app_src" AgentPaceDemoIsolation)" == 2 ]] \
+    || die "the built app does not declare demo isolation; not installing it"
 
   mkdir -p "$profile_dir"
-  local staged="$profile_dir/.new-$app_name"
-  rm -rf "$staged"
+  local stage_dir
+  stage_dir="$(mktemp -d "$profile_dir/.new.XXXXXX")"
+  local staged="$stage_dir/$app_name"
   ditto "$app_src" "$staged"
   # A Dock icon in the build's colour with its name, then re-seal the outer app.
   local icon_tmp size
@@ -203,27 +232,30 @@ build_profile() {
   codesign --force --sign - --preserve-metadata=entitlements,identifier,flags "$staged" 2>/dev/null \
     || die "could not re-sign the staged app"
   if ! codesign --verify --deep --strict "$staged" >/dev/null 2>&1; then
-    rm -rf "$staged"
+    rm -rf "$stage_dir"
     die "staged app failed signature verification"
   fi
+  # It may have been opened while this was building.
+  refuse_if_running "$profile" "$profile_dir"
   # Replace only a bundle this script built for this profile, and keep it until
   # the new one is in place.
-  local backup="$profile_dir/.old-$app_name"
-  rm -rf "$backup"
   if [[ -e "$app_dest" || -L "$app_dest" ]]; then
-    if [[ -L "$app_dest" || "$(plist_value "$app_dest" CFBundleIdentifier)" != "com.christian.agentpace.dev.$slug" ]]; then
-      rm -rf "$staged"
+    if [[ -L "$app_dest" || "$(plist_value "$app_dest" CFBundleIdentifier)" != "$bundle_id" ]]; then
+      rm -rf "$stage_dir"
       die "$app_dest is not this profile's build; not replacing it"
     fi
+    rm -rf "$backup"
     mv "$app_dest" "$backup"
   fi
   if ! mv "$staged" "$app_dest"; then
-    if [[ -d "$backup" ]]; then mv "$backup" "$app_dest"; fi
+    if [[ -d "$backup" ]]; then
+      mv "$backup" "$app_dest" || die "could not place the new build; the previous one is at $backup"
+    fi
     die "could not put the new build in place"
   fi
-  rm -rf "$backup"
-  printf '%s\n' "$checkout_abs" > "$profile_dir/source"
-  printf '%s\n' "$profile" > "$profile_dir/profile"
+  rm -rf "$backup" "$stage_dir"
+  write_metadata "$profile_dir/source" "$checkout_abs"
+  write_metadata "$profile_dir/profile" "$profile"
 
   echo "Built $app_dest ($version)"
   if [[ "$should_run" == "1" ]]; then
@@ -257,12 +289,14 @@ list_builds() {
   rows="$(mktemp "${TMPDIR:-/tmp}/agentpace-builds.XXXXXX")"
   for dir in "$PROFILES_ROOT"/*; do
     [[ -d "$dir" ]] || continue
+    slug="$(basename "$dir")"
     app=""
     for candidate in "$dir"/*.app; do
-      if [[ -d "$candidate" ]]; then app="$candidate"; break; fi
+      if [[ "$(plist_value "$candidate" CFBundleIdentifier)" == "com.christian.agentpace.dev.$slug" ]]; then
+        app="$candidate"; break
+      fi
     done
     [[ -n "$app" ]] || continue
-    slug="$(basename "$dir")"
     print_build_row "$slug" "$app" "$(cat "$dir/source" 2>/dev/null || true)" >> "$rows"
   done
   sort "$rows"

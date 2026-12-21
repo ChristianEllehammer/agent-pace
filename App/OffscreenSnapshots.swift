@@ -23,6 +23,7 @@ enum OffscreenSnapshots {
       onboarding | onboarding:<welcome|providers|menuBar|background|finish>
       popover | popover:list
       menubar
+      connect:openrouter
     options:
       --dark | --light     color scheme (default: light)
       --scenario <name>    realistic (default) | burningHot | freshReset | empty
@@ -133,7 +134,7 @@ enum OffscreenSnapshots {
 
         let appearanceObject = NSAppearance(named: dark ? .darkAqua : .aqua)
         let head = surface.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
-        let isPopover = head == "popover" || head == "menubar"
+        let isPopover = head == "popover" || head == "menubar" || head == "connect"
         let explicitSize: CGSize? = isPopover
             ? nil
             : CGSize(width: width ?? 1210, height: height ?? 820)
@@ -361,6 +362,14 @@ enum OffscreenSnapshots {
                 MenuBarPopoverView(model: model, close: {}, onOpenStudio: {})
                     .background(StudioTheme.cardFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            )
+        case "connect":
+            guard argument == "openrouter",
+                  let account = model.accounts.first(where: { $0.provider == .openrouter }) else { return nil }
+            fullWindow = false
+            content = AnyView(
+                ProviderConnectionSheet(model: model, provider: .openrouter, account: account)
+                    .background(StudioTheme.cardFill)
             )
         case "menubar":
             guard let quota = model.menuBarQuota else { return nil }

@@ -525,7 +525,17 @@ struct ProviderConnectionSheet: View {
 
     @ViewBuilder
     private var openRouterContent: some View {
-        if !keychainAllowed {
+        if AppVariant.isDev {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Off in demo builds")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(StudioTheme.ink)
+                Text("This build shows demo data only. Connect OpenRouter in the installed AgentPace.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StudioTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if !keychainAllowed {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Credential-free mode is on")
                     .font(.system(size: 13, weight: .semibold))
