@@ -205,7 +205,7 @@ struct MenuBarPopoverView: View {
 
     private var footer: some View {
         VStack(spacing: 1) {
-            PopoverActionRow(title: "Open AgentPace", systemImage: "macwindow") { open(.overview) }
+            PopoverActionRow(title: "Open", systemImage: "macwindow") { open(.overview) }
             PopoverActionRow(title: "Quit", systemImage: "power", shortcut: "⌘Q", keyShortcut: KeyboardShortcut("q")) {
                 NSApp.terminate(nil)
             }
