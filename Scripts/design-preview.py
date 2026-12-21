@@ -11,7 +11,10 @@ Start it from the project root; it prints its address:
 
 It builds a copy of the sources under build/design/, in which every `View` struct records
 its frame, and rebuilds when a source file changes. The real sources are not modified.
-Only views declared as `struct Name: View` with a multi-line `body` get a box.
+Only views declared as `struct Name: View` with a multi-line `body` get a box. Lines of
+text are read off the picture (design-ocr.swift), so each can be picked and, in Gui,
+double-clicked and retyped. The names in LINKS switch screens when clicked; nothing else
+in the picture operates the app.
 """
 
 import html
@@ -48,6 +51,22 @@ SURFACES = [
     "popover",
     "popover:list",
 ]
+
+# Text in the picture that goes to another screen when clicked.
+LINKS = {
+    "Overview": "studio",
+    "Providers": "providers",
+    "Widgets": "widgets",
+    "Pacing": "pacing",
+    "Settings": "settings/general",
+    "Codex": "provider/codex",
+    "Claude": "provider/claude",
+}
+SETTINGS_LINKS = {
+    "General": "settings/general",
+    "Appearance": "settings/appearance",
+    "Menu Bar": "settings/menuBar",
+}
 
 VIEW_STRUCT = re.compile(
     r"\s*(?:private |fileprivate |public )?struct (\w+)(?:<[^>]*>)?\s*:\s*[^{]*\bView\b"
@@ -232,15 +251,59 @@ class State:
                 )
                 image = png.read_bytes()
                 width, height = struct.unpack(">II", image[16:24])
-                self.cache[key] = (image, width / 2, height / 2, json.loads(dump.read_text()))
+                texts = read_text(png, width / 2, height / 2)
+                self.cache[key] = (image, width / 2, height / 2, json.loads(dump.read_text()), texts)
             return self.cache[key]
+
+
+# Icons read as stray characters before a label.
+ICON = re.compile(r"^(?:[•·↗↘›>]|[7y](?= [A-Z]))\s+")
+
+
+def read_text(png, width, height):
+    """The picture's lines of text, in points; none if the reader can't be built or run."""
+    reader, source = WORK / "design-ocr", ROOT / "Scripts/design-ocr.swift"
+    try:
+        if not reader.exists() or reader.stat().st_mtime < source.stat().st_mtime:
+            subprocess.run(["swiftc", "-O", str(source), "-o", str(reader)], check=True, capture_output=True)
+        out = subprocess.run([str(reader), str(png)], check=True, capture_output=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError) as failure:
+        print(f"design-preview: can't read the picture's text: {failure}", file=sys.stderr, flush=True)
+        return []
+    return [
+        {"text": ICON.sub("", l["text"]), "x": l["x"] * width, "y": l["y"] * height, "w": l["w"] * width, "h": l["h"] * height}
+        for l in json.loads(out)
+    ]
+
+
+def written_at(text, box):
+    """Where `text` is a string literal: in the view's own struct, or else in only one place."""
+    literal = f'"{text}"'
+    if box:
+        lines = (ROOT / box["file"]).read_text().split("\n")
+        for number in range(box["line"], len(lines) + 1):
+            line = lines[number - 1]
+            if number > box["line"] and VIEW_STRUCT.match(line):
+                break
+            if literal in line:
+                return box["file"], number
+    found = [
+        (path.relative_to(ROOT).as_posix(), number)
+        for top in ("App", "Shared")
+        for path in (ROOT / top).rglob("*.swift")
+        for number, line in enumerate(path.read_text().split("\n"), 1)
+        if literal in line
+    ]
+    if len(found) == 1:
+        return found[0]
+    return (box["file"], box["line"]) if box else None
 
 
 def kebab(name):
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", name).lower()
 
 
-def elements(boxes, width, height):
+def elements(boxes, texts, width, height, surface):
     """Nests boxes by containment, so the smallest view under the pointer is the one picked."""
     clipped = []
     for box in boxes:
@@ -268,24 +331,50 @@ def elements(boxes, width, height):
             parent = inside
         parent["children"].append(box)
 
-    def markup(box, parent):
-        # Custom tags name the view in the picking label. The data-astro-* attributes are
-        # the source attributes Gui reads for elements React didn't render.
-        tag = kebab(box["name"])
-        if "-" not in tag:
-            tag += "-view"  # a custom element's name needs a hyphen
-        style = (
+    def innermost(node, x, y):
+        for child in reversed(node["children"]):
+            if "text" not in child and child["x"] <= x <= child["x"] + child["w"] and child["y"] <= y <= child["y"] + child["h"]:
+                return innermost(child, x, y)
+        return node
+
+    links = {**LINKS, **(SETTINGS_LINKS if surface.startswith("settings") else {})}
+    for line in texts:
+        owner = innermost(root, line["x"] + line["w"] / 2, line["y"] + line["h"] / 2)
+        owner["children"].append({**line, "children": []})
+
+    def position(box, parent):
+        return (
             f"left:{(box['x'] - parent['x']) / parent['w'] * 100:.3f}%;"
             f"top:{(box['y'] - parent['y']) / parent['h'] * 100:.3f}%;"
             f"width:{box['w'] / parent['w'] * 100:.3f}%;"
             f"height:{box['h'] / parent['h'] * 100:.3f}%"
         )
-        inner = "".join(markup(child, box) for child in box["children"])
-        source = html.escape(str(ROOT / box["file"]))
+
+    def source_attributes(file, line):
         return (
-            f'<{tag} data-swiftui-view="{box["name"]}" data-source="{box["file"]}:{box["line"]}" '
-            f'data-astro-source-file="{source}" data-astro-source-loc="{box["line"]}:1" '
-            f'style="{style}">{inner}</{tag}>'
+            f'data-source="{file}:{line}" data-astro-source-file="{html.escape(str(ROOT / file))}" '
+            f'data-astro-source-loc="{line}:1"'
+        )
+
+    def markup(box, parent):
+        if "text" in box:
+            at = written_at(box["text"], parent if "file" in parent else None)
+            target = links.get(box["text"].rstrip(" >"))
+            go = f' data-go="/{target}"' if target else ""
+            size = box["h"] * 0.8 / width * 100
+            return (
+                f'<text-line {source_attributes(*at) if at else ""}{go} '
+                f'style="{position(box, parent)};font-size:{size:.3f}cqw">{html.escape(box["text"])}</text-line>'
+            )
+        # Custom tags name the view in the picking label. The data-astro-* attributes are
+        # the source attributes Gui reads for elements React didn't render.
+        tag = kebab(box["name"])
+        if "-" not in tag:
+            tag += "-view"  # a custom element's name needs a hyphen
+        inner = "".join(markup(child, box) for child in box["children"])
+        return (
+            f'<{tag} data-swiftui-view="{box["name"]}" {source_attributes(box["file"], box["line"])} '
+            f'style="{position(box, parent)}">{inner}</{tag}>'
         )
 
     return "".join(markup(child, root) for child in root["children"])
@@ -296,13 +385,17 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>AgentPace {surface}</title
  body {{ margin: 0; padding: 12px; background: {background}; color: #888; font: 12px system-ui; }}
  nav {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }}
  nav a {{ color: inherit; text-decoration: none; }} nav a[aria-current] {{ color: #3b82f6; }}
- #stage {{ position: relative; width: 100%; max-width: {width}px; margin: 0 auto; }}
+ #stage {{ container-type: inline-size; position: relative; width: 100%; max-width: {width}px; margin: 0 auto; }}
  #stage img {{ display: block; width: 100%; }}
  #stage *:not(img) {{ display: block; position: absolute; box-sizing: border-box; }}
+ #stage text-line {{ color: transparent; white-space: nowrap; line-height: 1.2; }}
+ #stage text-line[contenteditable] {{ color: #fff; background: #000e; outline: 1px solid #3b82f6; }}
+ #stage [data-go] {{ cursor: pointer; }}
  pre {{ color: #ef4444; white-space: pre-wrap; }}
 </style>
 <!-- A rendered picture of the SwiftUI app. Each element over it is one SwiftUI view:
-     data-source is the Swift file and the line of its struct. Edit the Swift source; the
+     data-source is the Swift file and the line of its struct. A text-line is a line of text
+     read off the picture, at its string literal when that can be found. Edit the Swift source; the
      page rebuilds and reloads by itself. Wait for #rebuilding to go before checking. -->
 <nav>{links}</nav>
 <pre id="status"></pre>
@@ -310,6 +403,10 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>AgentPace {surface}</title
 <script>
  const build = {build}, status = document.getElementById('status')
  let failed = ''
+ document.addEventListener('click', (event) => {{
+   const link = event.target.closest('[data-go]')
+   if (link) location.href = link.dataset.go + location.search
+ }})
  setInterval(async () => {{
    const now = await (await fetch('/state')).json()
    if (now.build !== build && !now.busy) return location.reload()
@@ -354,11 +451,11 @@ def handler(state):
             try:
                 if executable() is None or now["build"] == 0:
                     raise RuntimeError("first build still running")
-                image, width, height, boxes = state.render(surface, theme)
+                image, width, height, boxes, texts = state.render(surface, theme)
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as failure:
                 if picture:
                     return self.reply(503, "text/plain", str(failure).encode())
-                image, width, height, boxes = None, 1210, 820, []
+                image, width, height, boxes, texts = None, 1210, 820, [], []
             if picture:
                 return self.reply(200, "image/png", image)
             suffix = "?theme=light" if theme == "light" else ""
@@ -374,7 +471,7 @@ def handler(state):
                 source = f"/{surface.replace(':', '/')}.png?theme={theme}&build={now['build']}"
                 stage = (
                     f'<img src="{source}" alt="AgentPace {surface}">'
-                    f"{elements(boxes, width, height)}"
+                    f"{elements(boxes, texts, width, height, surface)}"
                 )
             page = PAGE.format(
                 surface=surface, width=int(width), links=links, stage=stage,
