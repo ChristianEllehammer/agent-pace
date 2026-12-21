@@ -254,7 +254,6 @@ enum OffscreenSnapshots {
         model.lastCheck = Date()
         model.lastSyncSummary = "Synced 3 providers"
         model.lastSyncMs = 42
-        model.nextAutoRefreshAt = Date().addingTimeInterval(180)
         model.onboarding = OnboardingProgress(status: .completed, step: .finish)
         model.onboardingPrefs = OnboardingPreferences(hidesSidebarResumeCard: true)
         model.fetchResults = snapshot.providers.values.map { quota in
