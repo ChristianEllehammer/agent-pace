@@ -55,6 +55,15 @@ struct MenuBarPopoverView: View {
             Text("AgentPace").font(.system(size: 13, weight: .semibold))
             Spacer()
             StudioRefresh(model: model).keyboardShortcut("r")
+            Button {
+                model.openSettings()
+                onOpenStudio()
+            } label: {
+                Image(systemName: "gearshape").font(.system(size: 12, weight: .regular)).frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless).foregroundStyle(StudioTheme.sub)
+            .keyboardShortcut(",", modifiers: .command)
+            .help("Settings… (⌘,)").accessibilityLabel("Settings")
             Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).frame(width: 24, height: 24)
             }
@@ -196,6 +205,7 @@ struct MenuBarPopoverView: View {
 
     private var footer: some View {
         VStack(spacing: 1) {
+            PopoverActionRow(title: "Open AgentPace", systemImage: "macwindow") { open(.overview) }
             PopoverActionRow(title: "Quit", systemImage: "power", shortcut: "⌘Q", keyShortcut: KeyboardShortcut("q")) {
                 NSApp.terminate(nil)
             }
