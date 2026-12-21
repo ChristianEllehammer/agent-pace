@@ -931,6 +931,27 @@ public enum SnapshotStore {
         return try body()
     }
 
+    /// Applies account names to the stored snapshot, keeping whatever readings are newest on disk.
+    @discardableResult
+    public static func renameStoredReadings(_ accounts: [ProviderAccount]) throws -> Bool {
+        #if os(macOS)
+        let dst = SnapshotPaths.hostNormalizedSnapshotURL
+        #else
+        let dst = SnapshotPaths.widgetInternalSnapshotURL
+        #endif
+        return try renameReadings(at: dst, accounts: accounts)
+    }
+
+    static func renameReadings(at dst: URL, accounts: [ProviderAccount]) throws -> Bool {
+        try withSnapshotLock(for: dst) {
+            guard let existing = readBoundedRegularFile(at: dst),
+                  let snapshot = decodeNormalized(data: existing, now: Date()) else { return false }
+            let data = try encodeNormalized(snapshot.naming(accounts))
+            guard data != existing else { return false }
+            return try publishSnapshotLocked(data, to: dst, replaceExisting: true)
+        }
+    }
+
     static func writeNormalizedSnapshot(_ data: Data, to dst: URL, forceWrite: Bool) throws -> Bool {
         try withSnapshotLock(for: dst) {
             if !forceWrite, let existing = readBoundedRegularFile(at: dst) {

@@ -709,14 +709,12 @@ final class StudioViewModel: ObservableObject {
         renamed.label = name
         updateAccount(renamed)
         liveSnapshot = liveSnapshot.naming(accounts)
-        if liveSnapshot.isLiveData {
-            do {
-                if try SnapshotStore.saveNormalizedSnapshot(liveSnapshot.withSettings(displaySettings), forceWrite: true) {
-                    WidgetCenter.shared.reloadAllTimelines()
-                }
-            } catch {
-                showToast("Name saved, but widgets could not be updated: \(error.localizedDescription)")
+        do {
+            if try SnapshotStore.renameStoredReadings(accounts) {
+                WidgetCenter.shared.reloadAllTimelines()
             }
+        } catch {
+            showToast("Name saved, but widgets could not be updated: \(error.localizedDescription)")
         }
         StatusBarBridge.shared.notifyChanged()
     }
@@ -886,7 +884,7 @@ final class StudioViewModel: ObservableObject {
         lastSyncMs = totalMs
 
         if snap.isLiveData {
-            let withSettings = snap.withSettings(displaySettings)
+            let withSettings = snap.withSettings(displaySettings).naming(accounts)
             liveSnapshot = withSettings
             let activeCount = results.filter { $0.quota != nil }.count
             let clock = String(formatClockSeconds(clockNow).prefix(5))

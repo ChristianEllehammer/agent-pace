@@ -285,6 +285,7 @@ enum OffscreenSnapshots {
         if let index = model.accounts.firstIndex(where: { $0.id == provider.rawValue }) {
             model.accounts[index].label = "Personal"
         }
+        guard !model.accounts.contains(where: { $0.id == workID }) else { return }
         model.accounts.append(ProviderAccount(id: workID, provider: provider, label: "Work"))
         guard let primary = model.liveSnapshot.providers[provider.rawValue] else { return }
         var readings = model.liveSnapshot.providers

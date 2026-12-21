@@ -1735,7 +1735,7 @@ struct SyncSettingsPage: View {
             SettingsSection("Snapshot") {
                 SettingsRow(
                     title: "Copy Snapshot JSON for iPhone",
-                    description: "Zero-PII quota data only. Credentials and account identifiers are never included.",
+                    description: "Quota numbers and any account names you typed. Credentials and account identifiers are never included.",
                     targetID: "sync-copy-snapshot"
                 ) {
                     T3Button(title: "Copy JSON", systemImage: "doc.on.doc", kind: .outline, size: .sm) {
