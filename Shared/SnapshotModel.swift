@@ -341,14 +341,25 @@ public struct ProviderAccount: Codable, Sendable, Equatable, Identifiable, Hasha
 
     public var isDefault: Bool { id == provider.rawValue }
 
-    /// User-facing name for this account. The primary account keeps the provider name.
+    /// The name the user chose, or nil when the account still has its default name.
+    public var customName: String? {
+        if label.isEmpty || (isDefault && label == provider.displayName) { return nil }
+        return label
+    }
+
+    /// User-facing name for this account. An unnamed primary account keeps the provider name.
     public var displayName: String {
-        isDefault ? provider.displayName : (label.isEmpty ? "\(provider.displayName) Account" : label)
+        customName ?? (isDefault ? provider.displayName : "\(provider.displayName) Account")
+    }
+
+    /// Short name for pickers that already show which provider is selected.
+    public var shortName: String {
+        customName ?? (isDefault ? "Primary" : displayName)
     }
 
     /// Compact title used when several accounts share a provider (e.g. "Codex · Work").
     public var accountDisplayTitle: String {
-        isDefault ? provider.displayName : "\(provider.displayName) · \(displayName)"
+        isDefault && customName == nil ? provider.displayName : "\(provider.displayName) · \(displayName)"
     }
 
     /// Zero-credential JSON hook path for this account.
@@ -1241,16 +1252,27 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
 
     public var isDefaultAccount: Bool { accountID == provider.rawValue }
 
-    /// Display title for this account ("Codex" for the primary account, "Codex · Work" for extras).
+    /// Display title for this account ("Codex" for an unnamed primary account, "Codex · Work" otherwise).
     public var displayTitle: String {
-        if isDefaultAccount { return provider.displayName }
-        let label = accountLabel ?? "Account"
-        return "\(provider.displayName) · \(label)"
+        guard let badge = accountBadgeLabel else { return provider.displayName }
+        return "\(provider.displayName) · \(badge)"
     }
 
-    /// Short account badge text, nil for the primary account.
+    /// Short account badge text, nil for an unnamed primary account.
     public var accountBadgeLabel: String? {
-        isDefaultAccount ? nil : (accountLabel ?? "Account")
+        accountLabel ?? (isDefaultAccount ? nil : "Account")
+    }
+
+    /// The same reading carrying the account's current name, so renames apply to cached readings.
+    public func named(_ account: ProviderAccount) -> ProviderQuota {
+        ProviderQuota(
+            provider: provider,
+            accountID: accountID,
+            accountLabel: account.isDefault ? account.customName : account.displayName,
+            session: session,
+            weekly: weekly,
+            updatedAt: updatedAt
+        )
     }
 
     func hasValidTiming(at now: Date) -> Bool {
@@ -1296,6 +1318,21 @@ public struct PaceSnapshot: Sendable, Equatable {
         self.isLiveData = isLiveData
         self.settings = settings
         self.customProviders = customProviders
+    }
+
+    /// Applies the user's current account names to every matching reading.
+    public func naming(_ accounts: [ProviderAccount]) -> PaceSnapshot {
+        var readings = providers
+        for account in accounts {
+            readings[account.id] = readings[account.id]?.named(account)
+        }
+        return PaceSnapshot(
+            generatedAt: generatedAt,
+            providers: readings,
+            isLiveData: isLiveData,
+            settings: settings,
+            customProviders: customProviders
+        )
     }
 
     public init(

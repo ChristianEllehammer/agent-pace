@@ -5,8 +5,8 @@ struct ProviderDetailPane: View {
     @ObservedObject var model: StudioViewModel
     let provider: TrackedProvider
     @State private var showGuide = false
-    @State private var manage = false
     @State private var connectionAccount: ProviderAccount?
+    @State private var accountAwaitingConnection: ProviderAccount?
 
     private var accounts: [ProviderAccount] { model.accounts(for: provider) }
     private var account: ProviderAccount {
@@ -35,7 +35,7 @@ struct ProviderDetailPane: View {
                             }
                         }
                     }
-                    if manage {
+                    if model.managingAccounts {
                         ProviderAccountManagementCard(model: model,provider: provider) { account in
                             model.detailAccountID = account.id
                             connectionAccount = account
@@ -51,7 +51,7 @@ struct ProviderDetailPane: View {
                             Image(systemName: "tray").font(.title2)
                             Text("No snapshot yet").studioHeading(18)
                             Spacer()
-                            Button("Manage accounts") { manage.toggle() }.buttonStyle(StudioButton())
+                            Button("Manage accounts") { model.managingAccounts.toggle() }.buttonStyle(StudioButton())
                         }.padding(18).studioPanel()
                     }
                     if showGuide || quota == nil {
@@ -72,7 +72,7 @@ struct ProviderDetailPane: View {
                                     .buttonStyle(StudioButton()).disabled(quota == nil || !model.displaySettings.isProviderEnabled(provider))
                             }
                             SettingsCard("Account") {
-                                Button(manage ? "Hide accounts" : "Manage accounts") { manage.toggle() }.buttonStyle(.link)
+                                Button(model.managingAccounts ? "Hide accounts" : "Manage accounts") { model.managingAccounts.toggle() }.buttonStyle(.link)
                                 Button(model.menuBarPrefs.selectedAccountID == account.id ? "Pinned in menu bar" : "Pin in menu bar") {
                                     model.pin(account)
                                 }.buttonStyle(.link).disabled(model.menuBarPrefs.selectedAccountID == account.id)
@@ -88,10 +88,24 @@ struct ProviderDetailPane: View {
                 }
             }.studioPage()
         }
+        .sheet(item: $model.nameRequest, onDismiss: {
+            connectionAccount = accountAwaitingConnection
+            accountAwaitingConnection = nil
+        }) { request in
+            AccountNameSheet(request: request) { name in
+                if let account = request.account {
+                    model.renameAccount(account, to: name)
+                } else if let added = model.addAccount(for: request.provider, label: name) {
+                    model.managingAccounts = true
+                    if request.provider.usesInAppConnection { accountAwaitingConnection = added }
+                }
+            }
+        }
+        .onDisappear { model.managingAccounts = false; model.nameRequest = nil }
         .sheet(item: $connectionAccount) { account in
             ProviderConnectionSheet(model: model, provider: provider, account: account)
         }
-        .onChange(of: provider) { _,_ in showGuide = false; manage = false; connectionAccount = nil }
+        .onChange(of: provider) { _,_ in showGuide = false; model.managingAccounts = false; connectionAccount = nil }
     }
 
     private var orderedProviders: [TrackedProvider] {
@@ -125,19 +139,22 @@ struct ProviderDetailPane: View {
             Text(provider.displayName).studioHeading(23)
             if accounts.count > 1 {
                 Picker("Account",selection: Binding(get: { account.id },set: { model.detailAccountID = $0 })) {
-                    ForEach(accounts) { a in Text(a.isDefault ? "Primary" : a.displayName).tag(a.id) }
-                }.labelsHidden().frame(maxWidth: 148)
+                    ForEach(accounts) { a in Text(a.shortName).tag(a.id) }
+                }.labelsHidden().frame(maxWidth: 148).fixedSize(horizontal: true, vertical: false)
+            } else if let name = account.customName {
+                Text(name).font(.system(size: 13)).foregroundStyle(StudioTheme.sub).lineLimit(1)
+            }
+            if !provider.isCustom {
+                Button {
+                    model.nameRequest = AccountNameRequest(provider: provider, account: account)
+                } label: { Image(systemName: "pencil") }
+                    .help("Rename this account")
+                    .accessibilityLabel("Rename \(account.displayName)")
             }
             Spacer(minLength: 0)
             if !provider.isCustom {
                 Button {
-                    let before = Set(accounts.map(\.id))
-                    model.addAccount(for: provider)
-                    manage = true
-                    if provider.usesInAppConnection,
-                       let added = model.accounts(for: provider).first(where: { !before.contains($0.id) }) {
-                        connectionAccount = added
-                    }
+                    model.nameRequest = AccountNameRequest(provider: provider, account: nil)
                 } label: { Label("Add account",systemImage: "plus") }
                     .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
             }

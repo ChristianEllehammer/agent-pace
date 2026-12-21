@@ -532,6 +532,8 @@ final class StudioViewModel: ObservableObject {
     @Published var fetchResults: [ProviderFetchResult] = []
     @Published var accounts: [ProviderAccount] = []
     @Published var detailAccountID = ""
+    @Published var managingAccounts = false
+    @Published var nameRequest: AccountNameRequest?
     @Published var widgetAccountID = ""
     @Published var labAccountID = ""
     @Published var pacingReturn: SidebarDestination = .overview
@@ -682,20 +684,41 @@ final class StudioViewModel: ObservableObject {
             ?? fetchResults.first(where: { $0.provider == provider })
     }
 
-    func addAccount(for provider: TrackedProvider) {
+    @discardableResult
+    func addAccount(for provider: TrackedProvider, label: String = "") -> ProviderAccount? {
         guard !provider.isCustom else {
             showToast("Custom providers use a single drop-in JSON file")
-            return
+            return nil
         }
-        guard let added = ProviderAccountStore.addAccount(for: provider, label: "", to: accounts) else {
+        guard let added = ProviderAccountStore.addAccount(for: provider, label: label, to: accounts) else {
             showToast("Up to \(ProviderAccountStore.maxAccountsPerProvider) accounts per provider")
-            return
+            return nil
         }
         detailAccountID = added.account.id
         accounts = added.accounts
         ProviderAccountStore.saveToDefaults(accounts)
         showToast("Added a new \(provider.displayName) account")
         Task { await refreshNow(forceReload: true) }
+        return added.account
+    }
+
+    /// An empty name restores the default. Widgets and synced devices read the saved
+    /// snapshot, so it is rewritten right away instead of waiting for the next refresh.
+    func renameAccount(_ account: ProviderAccount, to name: String) {
+        var renamed = account
+        renamed.label = name
+        updateAccount(renamed)
+        liveSnapshot = liveSnapshot.naming(accounts)
+        if liveSnapshot.isLiveData {
+            do {
+                if try SnapshotStore.saveNormalizedSnapshot(liveSnapshot.withSettings(displaySettings), forceWrite: true) {
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+            } catch {
+                showToast("Name saved, but widgets could not be updated: \(error.localizedDescription)")
+            }
+        }
+        StatusBarBridge.shared.notifyChanged()
     }
 
     func updateAccount(_ account: ProviderAccount) {
@@ -707,6 +730,7 @@ final class StudioViewModel: ObservableObject {
             configDirectory: account.configDirectory,
             customDropInPath: account.customDropInPath
         )
+        accounts = ProviderAccountStore.sorted(accounts)
         ProviderAccountStore.saveToDefaults(accounts)
     }
 
@@ -1471,6 +1495,59 @@ extension TrackedProvider {
     }
 }
 
+// MARK: - Account naming
+
+/// A pending rename, or a new account when `account` is nil.
+struct AccountNameRequest: Identifiable {
+    let provider: TrackedProvider
+    let account: ProviderAccount?
+    var id: String { account?.id ?? "new-\(provider.rawValue)" }
+}
+
+struct AccountNameSheet: View {
+    let request: AccountNameRequest
+    let onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+
+    init(request: AccountNameRequest, onSave: @escaping (String) -> Void) {
+        self.request = request
+        self.onSave = onSave
+        _name = State(initialValue: request.account?.customName ?? "")
+    }
+
+    private var isNew: Bool { request.account == nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(isNew ? "Add \(request.provider.displayName) account" : "Rename account")
+                .studioHeading(17)
+            TextField("Account name, e.g. Work", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
+                .onChange(of: name) { _, value in
+                    if value.count > 32 { name = String(value.prefix(32)) }
+                }
+            Text("Shown in the menu bar popover, widgets and synced devices. Leave empty to use the default name.")
+                .font(.caption)
+                .foregroundStyle(StudioTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(isNew ? "Add account" : "Save", action: save).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
+
+    private func save() {
+        onSave(name)
+        dismiss()
+    }
+}
+
 // MARK: - Pane 8: Per-Provider Detail Pane (Inspired by CodexBar's Provider Detail)
 
 struct ProviderAccountManagementCard: View {
@@ -1507,12 +1584,7 @@ struct ProviderAccountManagementCard: View {
                 if !provider.isCustom {
                     HStack {
                         Button {
-                            let before = Set(accounts.map(\.id))
-                            model.addAccount(for: provider)
-                            if provider.usesInAppConnection,
-                               let added = model.accounts(for: provider).first(where: { !before.contains($0.id) }) {
-                                onConfigure(added)
-                            }
+                            model.nameRequest = AccountNameRequest(provider: provider, account: nil)
                         } label: {
                             Label("Add Another \(provider.displayName) Account", systemImage: "plus")
                         }
@@ -1539,17 +1611,6 @@ private struct ProviderAccountRow: View {
     let quota: ProviderQuota?
     let result: ProviderFetchResult?
     var onConfigure: (() -> Void)? = nil
-
-    private var labelBinding: Binding<String> {
-        Binding(
-            get: { account.label },
-            set: { newValue in
-                var updated = account
-                updated.label = newValue
-                model.updateAccount(updated)
-            }
-        )
-    }
 
     private var configBinding: Binding<String> {
         Binding(
@@ -1580,22 +1641,24 @@ private struct ProviderAccountRow: View {
                 ProviderIconView(provider: provider, size: 16)
                     .frame(width: 24, height: 24)
                     .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(StudioTheme.softFill))
+                Text(account.displayName)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(StudioTheme.ink)
+                    .lineLimit(1)
                 if account.isDefault {
-                    Text(provider.displayName)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(StudioTheme.ink)
                     StudioPill(text: "Primary", color: StudioTheme.accentBlue)
-                } else {
-                    TextField("Account name", text: labelBinding)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(StudioTheme.softFill))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(StudioTheme.cardBorder.opacity(0.85), lineWidth: 0.75))
-                        .frame(maxWidth: 190)
-                    StudioPill(text: account.displayName, color: StudioTheme.muted)
+                }
+                if !provider.isCustom {
+                    Button {
+                        model.nameRequest = AccountNameRequest(provider: provider, account: account)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(StudioTheme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Rename this account")
+                    .accessibilityLabel("Rename \(account.displayName)")
                 }
                 Spacer(minLength: 8)
                 if let quota {

@@ -17,6 +17,8 @@ enum OffscreenSnapshots {
       studio | overview
       providers
       provider:<codex|claude|antigravity|copilot|openrouter>
+      accounts:<codex|claude|antigravity|copilot|openrouter>
+      account-name:<new|rename>
       widgets
       pacing
       settings | settings:<general|appearance|menuBar|alerts|sync|security|about>
@@ -27,6 +29,7 @@ enum OffscreenSnapshots {
       --scenario <name>    realistic (default) | burningHot | freshReset | empty
       --width <pt> --height <pt>
       --scale <factor>     output scale (default: 2)
+      --demo-accounts      name the primary Codex account and add a second one
     """
 
     static func run(arguments: [String]) -> Int32 {
@@ -51,6 +54,7 @@ enum OffscreenSnapshots {
         var width: CGFloat?
         var height: CGFloat?
         var scale: CGFloat = 2.0
+        var demoAccounts = false
 
         let options = Array(rest.dropFirst(2))
         var index = 0
@@ -85,6 +89,8 @@ enum OffscreenSnapshots {
                 scale = CGFloat(value)
             case "--demo":
                 break
+            case "--demo-accounts":
+                demoAccounts = true
             default:
                 return fail("unknown option: \(option)")
             }
@@ -120,6 +126,7 @@ enum OffscreenSnapshots {
         }
 
         let model = makeDemoModel(snapshot: snapshot, appearance: appearance)
+        if demoAccounts { addDemoAccounts(to: model, provider: .codex) }
         guard let surfaceView = makeView(
             for: surface,
             model: model,
@@ -131,7 +138,7 @@ enum OffscreenSnapshots {
         }
 
         let appearanceObject = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let isPopover = surface.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) == "popover"
+        let isPopover = surface.lowercased().hasPrefix("account-name:") || surface.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) == "popover"
         let explicitSize: CGSize? = isPopover
             ? nil
             : CGSize(width: width ?? 1210, height: height ?? 820)
@@ -273,6 +280,31 @@ enum OffscreenSnapshots {
         return model
     }
 
+    private static func addDemoAccounts(to model: StudioViewModel, provider: TrackedProvider) {
+        let workID = "\(provider.rawValue)-work"
+        if let index = model.accounts.firstIndex(where: { $0.id == provider.rawValue }) {
+            model.accounts[index].label = "Personal"
+        }
+        model.accounts.append(ProviderAccount(id: workID, provider: provider, label: "Work"))
+        guard let primary = model.liveSnapshot.providers[provider.rawValue] else { return }
+        var readings = model.liveSnapshot.providers
+        readings[workID] = ProviderQuota(
+            provider: provider,
+            accountID: workID,
+            accountLabel: "Work",
+            session: primary.session,
+            weekly: primary.weekly,
+            updatedAt: primary.updatedAt
+        )
+        model.liveSnapshot = PaceSnapshot(
+            generatedAt: model.liveSnapshot.generatedAt,
+            providers: readings,
+            isLiveData: model.liveSnapshot.isLiveData,
+            settings: model.liveSnapshot.settings,
+            customProviders: model.liveSnapshot.customProviders
+        )
+    }
+
     private static func source(for provider: TrackedProvider) -> ProviderDataSource {
         switch provider {
         case .codex: return .codexSessionLog
@@ -313,6 +345,27 @@ enum OffscreenSnapshots {
             model.detailAccountID = provider.rawValue
             model.selection = .provider(provider)
             content = AnyView(StudioRootView(model: model))
+        case "accounts":
+            // Provider page with the account manager open and two demo accounts.
+            guard let raw = argument, let provider = TrackedProvider(rawValue: raw) else {
+                return nil
+            }
+            addDemoAccounts(to: model, provider: provider)
+            model.detailAccountID = provider.rawValue
+            model.managingAccounts = true
+            model.selection = .provider(provider)
+            content = AnyView(StudioRootView(model: model))
+        case "account-name":
+            guard argument == "new" || argument == "rename" else { return nil }
+            fullWindow = false
+            let account = argument == "rename"
+                ? ProviderAccount(id: "codex-work", provider: .codex, label: "Work")
+                : nil
+            content = AnyView(
+                AccountNameSheet(request: AccountNameRequest(provider: .codex, account: account)) { _ in }
+                    .background(StudioTheme.cardFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            )
         case "widgets":
             model.selection = .widgets
             content = AnyView(StudioRootView(model: model))

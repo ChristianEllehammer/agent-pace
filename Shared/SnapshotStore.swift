@@ -737,7 +737,7 @@ public enum SnapshotStore {
             }
             let updatedAt = Date(timeIntervalSince1970: updatedAtEpoch)
             let accountLabel: String? = {
-                guard accountID != prov.rawValue, let raw = item.accountLabel else { return nil }
+                guard let raw = item.accountLabel else { return nil }
                 let scalars = raw.unicodeScalars.filter { scalar in
                     scalar.value >= 0x20 && scalar.value != 0x7F && !(0x80...0x9F).contains(scalar.value)
                 }
