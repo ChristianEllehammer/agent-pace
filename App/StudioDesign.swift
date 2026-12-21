@@ -622,31 +622,17 @@ struct StudioSidebarView: View {
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
     }
 
-    private func nextSyncText(at now: Date) -> String? {
-        guard let next = model.nextAutomaticSyncDate(at: now) else { return nil }
-        let seconds = max(0, Int(next.timeIntervalSince(now).rounded(.up)))
-        let countdown: String
-        if seconds < 2 { countdown = "now" }
-        else if seconds < 60 { countdown = "\(seconds)s" }
-        else { countdown = "\(seconds / 60)m \(seconds % 60)s" }
-        return "in \(countdown)"
-    }
-
     private func syncTooltip(at now: Date) -> String {
         if model.isSyncing { return "Refreshing readings…" }
         var lines = [model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"]
         lines.append("Last sync: \(syncAgeText(at: now) ?? "never")")
-        if let next = nextSyncText(at: now) {
-            lines.append("Next sync: \(next)")
-        }
         return lines.joined(separator: "\n")
     }
 
     private func accessibilitySyncLabel(at now: Date) -> String {
         if model.isSyncing { return "Refreshing readings" }
         let auto = model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"
-        let next = nextSyncText(at: now).map { ". Next sync \($0)" } ?? ""
-        return "Refresh readings. \(syncText(at: now)). \(auto)\(next)"
+        return "Refresh readings. \(syncText(at: now)). \(auto)"
     }
 
     private var search: some View {
@@ -862,5 +848,54 @@ struct StudioLandscape: View {
             bird.addQuadCurve(to: CGPoint(x: x+k, y: v-3), control: CGPoint(x: x+2, y: v-3))
             context.stroke(bird, with: .color(c[7]), lineWidth: 1.35)
         }
+    }
+}
+
+// MARK: - Dev Build Marking
+
+/// Colour and names that tell a local dev build apart from the installed app.
+enum DevBuild {
+    static let isMarked = AppVariant.isProfileBuild
+
+    static let nsColor: NSColor = {
+        let hex = Int(AppVariant.buildColorHex.dropFirst(), radix: 16) ?? 0xC2410C
+        return NSColor(
+            srgbRed: CGFloat(hex >> 16 & 255) / 255,
+            green: CGFloat(hex >> 8 & 255) / 255,
+            blue: CGFloat(hex & 255) / 255,
+            alpha: 1
+        )
+    }()
+
+    static var color: Color { Color(nsColor: nsColor) }
+
+    static var label: String {
+        AppVariant.buildLabel.isEmpty ? AppVariant.displayName : AppVariant.buildLabel
+    }
+
+    /// Profile name cut to fit the menu bar.
+    static var shortName: String {
+        let name = AppVariant.profile.isEmpty ? "DEV" : AppVariant.profile
+        // Keep the end: similar branch names usually differ there.
+        return name.count > 14 ? "\(name.prefix(7))…\(name.suffix(6))" : name
+    }
+}
+
+struct DevBuildBadge: View {
+    var body: some View {
+        Text(DevBuild.label)
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(Capsule().fill(DevBuild.color))
+    }
+}
+
+struct DevBuildStripe: View {
+    var body: some View {
+        DevBuild.color.frame(height: 3)
     }
 }

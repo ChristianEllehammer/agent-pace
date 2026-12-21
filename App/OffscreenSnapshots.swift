@@ -24,6 +24,8 @@ enum OffscreenSnapshots {
       settings | settings:<general|appearance|menuBar|alerts|sync|security|about>
       onboarding | onboarding:<welcome|providers|menuBar|background|finish>
       popover | popover:list
+      menubar
+      connect:openrouter
     options:
       --dark | --light     color scheme (default: light)
       --scenario <name>    realistic (default) | burningHot | freshReset | empty
@@ -138,7 +140,8 @@ enum OffscreenSnapshots {
         }
 
         let appearanceObject = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let isPopover = surface.lowercased().hasPrefix("account-name:") || surface.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) == "popover"
+        let head = surface.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
+        let isPopover = head == "popover" || head == "menubar" || head == "connect" || head == "account-name"
         let explicitSize: CGSize? = isPopover
             ? nil
             : CGSize(width: width ?? 1210, height: height ?? 820)
@@ -237,9 +240,10 @@ enum OffscreenSnapshots {
         return 1
     }
 
-    private static func makeDemoModel(snapshot: PaceSnapshot, appearance: WidgetAppearanceMode) -> StudioViewModel {
+    static func makeDemoModel(
+        snapshot: PaceSnapshot, appearance: WidgetAppearanceMode, now: Date = fixtureNow
+    ) -> StudioViewModel {
         let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
-        let now = fixtureNow
         model.clockNow = now
         let demo = snapshot
         model.liveSnapshot = demo.isLiveData ? demo : PaceSnapshot(
@@ -261,7 +265,6 @@ enum OffscreenSnapshots {
         model.lastCheck = Date()
         model.lastSyncSummary = "Synced 3 providers"
         model.lastSyncMs = 42
-        model.nextAutoRefreshAt = Date().addingTimeInterval(180)
         model.onboarding = OnboardingProgress(status: .completed, step: .finish)
         model.onboardingPrefs = OnboardingPreferences(hidesSidebarResumeCard: true)
         model.fetchResults = snapshot.providers.values.map { quota in
@@ -412,6 +415,28 @@ enum OffscreenSnapshots {
                 MenuBarPopoverView(model: model, close: {}, onOpenStudio: {})
                     .background(StudioTheme.cardFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            )
+        case "connect":
+            guard argument == "openrouter",
+                  let account = model.accounts.first(where: { $0.provider == .openrouter }) else { return nil }
+            fullWindow = false
+            content = AnyView(
+                ProviderConnectionSheet(model: model, provider: .openrouter, account: account)
+                    .background(StudioTheme.cardFill)
+            )
+        case "menubar":
+            guard let quota = model.menuBarQuota else { return nil }
+            let dark = scheme == .dark
+            var image = MenuBarLabelRenderer.render(
+                quota: quota, prefs: model.menuBarPrefs, displaySettings: model.displaySettings,
+                now: fixtureNow, forDarkBackground: dark
+            )
+            if DevBuild.isMarked { image = MenuBarLabelRenderer.devTagged(image) }
+            fullWindow = false
+            content = AnyView(
+                Image(nsImage: image)
+                    .padding(.horizontal, 14).padding(.vertical, 2)
+                    .background(Color(white: dark ? 0.15 : 0.93))
             )
         default:
             return nil

@@ -232,6 +232,28 @@ enum MenuBarLabelRenderer {
         return image
     }
 
+    /// Puts a dev build's coloured name tag in front of its menu bar image.
+    static func devTagged(_ image: NSImage?) -> NSImage {
+        let text = DevBuild.shortName as NSString
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        let textSize = text.size(withAttributes: attributes)
+        let tagWidth = ceil(textSize.width) + 12
+        let gap: CGFloat = image == nil ? 0 : 4
+        let size = NSSize(width: tagWidth + gap + (image?.size.width ?? 0), height: 22)
+        return makeBitmapImage(size: size) {
+            DevBuild.nsColor.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 0, y: 3, width: tagWidth, height: 16), xRadius: 8, yRadius: 8).fill()
+            text.draw(at: NSPoint(x: 6, y: (22 - textSize.height) / 2), withAttributes: attributes)
+            if let image {
+                image.draw(in: NSRect(x: tagWidth + gap, y: (22 - image.size.height) / 2,
+                                      width: image.size.width, height: image.size.height))
+            }
+        }
+    }
+
     /// Renders a monochrome menu bar glyph. Template by default, so macOS
     /// tints it light or dark to match the menu bar.
     static func renderAppIcon(style: MenuBarIconStyle = .paceBars, tint: NSColor? = nil) -> NSImage {
@@ -481,7 +503,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
     private let stateKey = "agentpace.alertState.v1"
 
     func requestAuthorizationIfNeeded() {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+        guard Bundle.main.bundleIdentifier != nil, !AppVariant.isDev else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -685,7 +707,7 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     private var tokenFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("AgentPace", isDirectory: true).appendingPathComponent(".server-token")
+        return base.appendingPathComponent(AppVariant.supportDirectoryName, isDirectory: true).appendingPathComponent(".server-token")
     }
 
     private func readPersistedToken() -> String? {
@@ -726,6 +748,11 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
 
     func start(port: Int, snapshotProvider: @escaping () -> Data?) {
         stop()
+        // Demo builds must not take the installed app's port.
+        guard !AppVariant.isDev else {
+            setState(running: false, error: "Off in demo builds.")
+            return
+        }
         self.snapshotProvider = snapshotProvider
         let clampedPort = UInt16(max(1024, min(65535, port)))
         currentPort = clampedPort
@@ -1004,6 +1031,7 @@ enum SystemIntegrationHelper {
     }
 
     static func setLaunchAtLogin(_ enabled: Bool) throws {
+        if AppVariant.isDev { throw CocoaError(.featureUnsupported) }
         if enabled {
             try SMAppService.mainApp.register()
         } else {
@@ -1012,6 +1040,7 @@ enum SystemIntegrationHelper {
     }
 
     static func installCLISymlink() throws -> String {
+        if AppVariant.isDev { throw CocoaError(.featureUnsupported) }
         let executable = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
         var exSt = stat()
         guard lstat(executable, &exSt) == 0,

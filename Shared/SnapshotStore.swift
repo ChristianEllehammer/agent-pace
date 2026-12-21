@@ -1,10 +1,66 @@
 import Foundation
 import OSLog
 
+/// Labelled local builds (for example "AgentPace Dev (feature-x)") run beside the installed
+/// app. They show demo data, keep their own storage, and never read real provider accounts,
+/// check for updates, or install anything that outlives them.
+public enum AppVariant {
+    private static let bundleIdentifier = Bundle.main.bundleIdentifier ?? ""
+    private static let legacyDevSegment = bundleIdentifier.split(separator: ".").contains("dev")
+
+    private static func info(_ key: String) -> String {
+        (Bundle.main.object(forInfoDictionaryKey: key) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    public static let variantName = info("AgentPaceVariant")
+    /// "DEV name  |  branch commit" and "#rrggbb", set by Scripts/dev-app.sh.
+    public static let buildLabel = info("AgentPaceBuildLabel")
+    public static let buildColorHex = info("AgentPaceBuildColor")
+    public static let profile = info("AgentPaceProfile")
+    public static let profileSlug = info("AgentPaceProfileSlug")
+    private static let infoBundleSuffix = info("AgentPaceBundleSuffix")
+
+    public static let isProfileBuild = variantName == "dev" || (variantName.isEmpty && legacyDevSegment)
+    public static let isHeadless = variantName == "headless"
+    /// True for every local non-installed build: demo data only and its own storage.
+    public static let isDev = isProfileBuild || isHeadless
+
+    static var idSuffix: String {
+        if !infoBundleSuffix.isEmpty { return infoBundleSuffix }
+        return legacyDevSegment ? ".dev" : ""
+    }
+
+    public static var displayName: String {
+        if isProfileBuild {
+            return profile.isEmpty ? "AgentPace DEV" : "AgentPace DEV \(profile)"
+        }
+        if isHeadless { return "AgentPace Headless" }
+        return "AgentPace"
+    }
+
+    static var supportDirectoryName: String {
+        if isProfileBuild {
+            let identifier = profileSlug.isEmpty ? profile : profileSlug
+            return identifier.isEmpty ? "AgentPace Dev" : "AgentPace Dev-\(identifier)"
+        }
+        if isHeadless { return "AgentPace Headless" }
+        return "AgentPace"
+    }
+
+    static var configDirectoryName: String {
+        if isProfileBuild {
+            return profileSlug.isEmpty ? "agentpace-dev" : "agentpace-dev-\(profileSlug)"
+        }
+        if isHeadless { return "agentpace-headless" }
+        return "agentpace"
+    }
+}
+
 public enum SnapshotPaths {
-    public static let widgetBundleIdentifier = "com.christian.agentpace.widget"
+    public static let widgetBundleIdentifier = "com.christian.agentpace\(AppVariant.idSuffix).widget"
     public static let iosAppGroupIdentifier = "group.com.christianellehammer.agentpace"
-    public static let launchAgentLabel = "com.christian.agentpace.sync"
+    public static let launchAgentLabel = "com.christian.agentpace\(AppVariant.idSuffix).sync"
     public static let maxSnapshotBytes = 262_144
     public static let maxSnapshotAccounts = 64
     private static let snapshotFilename = "agentpace-snapshot.json"
@@ -36,7 +92,7 @@ public enum SnapshotPaths {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support")
         return base
-            .appendingPathComponent("AgentPace", isDirectory: true)
+            .appendingPathComponent(AppVariant.supportDirectoryName, isDirectory: true)
             .appendingPathComponent(snapshotFilename)
     }
 
@@ -44,12 +100,13 @@ public enum SnapshotPaths {
     /// Host-side destination path for writing the sanitized snapshot into the widget sandbox container.
     public static var hostNormalizedSnapshotURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers/\(widgetBundleIdentifier)/Data/Library/Application Support/AgentPace/agentpace-snapshot.json")
+            .appendingPathComponent("Library/Containers/\(widgetBundleIdentifier)/Data/Library/Application Support/\(AppVariant.supportDirectoryName)/agentpace-snapshot.json")
     }
 
     public static var localConfigDirectoryURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/agentpace", isDirectory: true)
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent(AppVariant.configDirectoryName, isDirectory: true)
     }
 
     public static var claudeLocalCacheURL: URL {
@@ -1082,6 +1139,7 @@ public enum SnapshotStore {
     // MARK: - Standalone LaunchAgent Management
 
     public static func installLaunchAgent(intervalSeconds: Int = 180) throws {
+        if AppVariant.isDev { throw CocoaError(.featureUnsupported) }
         let executablePath = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
         var exSt = stat()
         let uid = getuid()

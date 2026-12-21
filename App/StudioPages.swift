@@ -80,6 +80,10 @@ struct ProviderDetailPane: View {
                                     Button(provider.connectionStyle == .openRouterSignIn ? "Connect or manage key…" : "Edit usage…") {
                                         connectionAccount = account
                                     }.buttonStyle(.link)
+                                        .disabled(AppVariant.isDev && provider.connectionStyle == .openRouterSignIn)
+                                    if AppVariant.isDev && provider.connectionStyle == .openRouterSignIn {
+                                        Text("Off in demo builds").font(.caption).foregroundStyle(StudioTheme.sub)
+                                    }
                                 }
                                 if let url = provider.statusPageURL { Link("Status page ↗",destination: url) }
                             }

@@ -1,4 +1,14 @@
 // Shared build configuration. Local secrets live in Config/Local.xcconfig (gitignored).
+// Empty for the installed app. Scripts/dev-app.sh fills these to build labelled local
+// profiles, and Scripts/dev-headless.sh fills them for the offscreen headless app.
+AGENTPACE_VARIANT =
+AGENTPACE_PROFILE =
+AGENTPACE_PROFILE_SLUG =
+AGENTPACE_BUNDLE_SUFFIX =
+AGENTPACE_NAME_SUFFIX =
+AGENTPACE_PRODUCT_SUFFIX =
+AGENTPACE_BUILD_LABEL =
+AGENTPACE_BUILD_COLOR =
 AGENTPACE_ANTIGRAVITY_CLIENT_ID =
 AGENTPACE_ANTIGRAVITY_CLIENT_SECRET =
 #include? "Local.xcconfig"

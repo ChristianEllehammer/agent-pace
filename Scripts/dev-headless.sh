@@ -20,8 +20,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DERIVED="$ROOT/build/headless"
-APP="$DERIVED/Build/Products/Release/AgentPace.app"
-EXE="$APP/Contents/MacOS/AgentPace"
+APP="$DERIVED/Build/Products/Release/AgentPace Headless.app"
+EXE="$APP/Contents/MacOS/AgentPace Headless"
 IOS_DERIVED="$ROOT/build/headless-ios"
 IOS_APP="$IOS_DERIVED/Build/Products/Debug-iphonesimulator/AgentPaceiOS.app"
 IOS_BUNDLE_ID="com.christian.agentpace.ios"
@@ -82,6 +82,10 @@ cmd_build() {
     -derivedDataPath "$DERIVED" \
     ONLY_ACTIVE_ARCH=YES \
     COMPILER_INDEX_STORE_ENABLE=NO \
+    AGENTPACE_VARIANT=headless \
+    AGENTPACE_BUNDLE_SUFFIX=.headless \
+    AGENTPACE_NAME_SUFFIX=' Headless' \
+    AGENTPACE_PRODUCT_SUFFIX=' Headless' \
     MARKETING_VERSION="$dev_version" \
     CURRENT_PROJECT_VERSION="$build_num" \
     CODE_SIGN_IDENTITY='-' \

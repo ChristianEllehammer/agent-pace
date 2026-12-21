@@ -4,8 +4,16 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>AgentPaceVariant</key>
+	<string>$(AGENTPACE_VARIANT)</string>
+	<key>AgentPaceProfile</key>
+	<string>$(AGENTPACE_PROFILE)</string>
+	<key>AgentPaceProfileSlug</key>
+	<string>$(AGENTPACE_PROFILE_SLUG)</string>
+	<key>AgentPaceBundleSuffix</key>
+	<string>$(AGENTPACE_BUNDLE_SUFFIX)</string>
 	<key>CFBundleDisplayName</key>
-	<string>AgentPace</string>
+	<string>AgentPace$(AGENTPACE_NAME_SUFFIX)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
