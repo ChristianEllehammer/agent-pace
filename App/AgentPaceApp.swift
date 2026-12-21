@@ -541,7 +541,6 @@ final class StudioViewModel: ObservableObject {
     @Published var backdrop: StageBackdrop = .sequoia
     @Published var appearance: WidgetAppearanceMode = .light
     @Published var isSyncing: Bool = false
-    @Published var nextAutoRefreshAt: Date?
     @Published var lastSyncSummary: String = "Ready"
     @Published var lastSyncMs: Int?
     @Published var launchAgentInstalled: Bool = false
@@ -571,7 +570,6 @@ final class StudioViewModel: ObservableObject {
     private let watcher = SnapshotDirectoryWatcher()
     private var clockTimer: Timer?
     private var autoRefreshTimer: Timer?
-    private var autoRefreshInterval: TimeInterval = 180
     private var hasRunInitialLaunchSync: Bool = false
     var hasRunAutomaticUpdateCheck: Bool = false
     var lastAutomaticUpdateCheck: Date?
@@ -1089,12 +1087,9 @@ final class StudioViewModel: ObservableObject {
     private func scheduleAutoRefreshTimer() {
         autoRefreshTimer?.invalidate()
         let baseSec = Double(generalPrefs.refreshInterval.rawValue)
-        autoRefreshInterval = baseSec
-        nextAutoRefreshAt = Date().addingTimeInterval(baseSec)
         autoRefreshTimer = Timer.scheduledTimer(withTimeInterval: baseSec, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.nextAutoRefreshAt = Date().addingTimeInterval(baseSec)
                 if self.generalPrefs.lowPowerModeThrottle && ProcessInfo.processInfo.isLowPowerModeEnabled {
                     if let gen = self.liveSnapshot.generatedAt, Date().timeIntervalSince(gen) < 30 * 60 {
                         return
@@ -1103,22 +1098,6 @@ final class StudioViewModel: ObservableObject {
                 await self.refreshNow(forceReload: false)
             }
         }
-    }
-
-    /// The next timer fire that will actually run an automatic sync. Under Low Power
-    /// Mode the repeating timer keeps firing but skips ticks until the snapshot is 30m old.
-    func nextAutomaticSyncDate(at now: Date) -> Date? {
-        guard let scheduled = nextAutoRefreshAt else { return nil }
-        var candidate = scheduled
-        if generalPrefs.lowPowerModeThrottle && ProcessInfo.processInfo.isLowPowerModeEnabled,
-           let generated = liveSnapshot.generatedAt {
-            let eligible = generated.addingTimeInterval(30 * 60)
-            if candidate < eligible && autoRefreshInterval > 0 {
-                let steps = ceil(eligible.timeIntervalSince(candidate) / autoRefreshInterval)
-                candidate = candidate.addingTimeInterval(steps * autoRefreshInterval)
-            }
-        }
-        return max(candidate, now)
     }
 }
 
