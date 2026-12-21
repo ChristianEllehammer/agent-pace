@@ -44,7 +44,13 @@ Privacy: use demo or sample data. Never capture real credentials, tokens, emails
   Scripts/dev-headless.sh showcase build/screenshots/showcase-light.png --demo
   Scripts/dev-headless.sh showcase build/screenshots/showcase-dark.png --demo --dark
   ```
-- **iPhone app and widgets** — build and run the Simulator headlessly with `simctl` (never open Simulator.app): `Scripts/dev-headless.sh ios-screenshot build/screenshots/ios-<state>.png`.
+  Flow videos can be generated from a sequence of offscreen surfaces (crossfades, no visible window):
+  ```bash
+  Scripts/dev-headless.sh video build/screenshots/onboarding-tour.mp4 \
+    onboarding:welcome onboarding:providers onboarding:menuBar onboarding:background onboarding:finish \
+    --light --seconds 1.5
+  ```
+- **iPhone app and widgets** — build and run the Simulator headlessly with `simctl` (never open Simulator.app): `Scripts/dev-headless.sh ios-screenshot build/screenshots/ios-<state>.png`. Record short headless Simulator videos with `Scripts/dev-headless.sh ios-video build/screenshots/ios-<flow>.mp4 --seconds 5`.
 
 ## Checks
 

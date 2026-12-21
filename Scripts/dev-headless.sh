@@ -12,8 +12,10 @@
 #   Scripts/dev-headless.sh snapshot <surface> <output.png> [options]
 #   Scripts/dev-headless.sh surfaces
 #   Scripts/dev-headless.sh showcase <output.png> [--demo] [--dark] [--icon-only]
+#   Scripts/dev-headless.sh video <output.mp4> [options] <surface> [surface...]
 #   Scripts/dev-headless.sh build-ios
 #   Scripts/dev-headless.sh ios-screenshot <output.png>
+#   Scripts/dev-headless.sh ios-video <output.mp4> [--seconds N]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -128,6 +130,71 @@ cmd_surfaces() {
   "$EXE" --list-snapshots
 }
 
+cmd_video() {
+  local output="${1:-}"
+  [[ -n "$output" ]] || die "usage: dev-headless.sh video <output.mp4> [--light|--dark] [--seconds N] [--fade N] [--scenario NAME] <surface> [surface...]"
+  shift
+  local seconds="1.5" fade="0.4" dark=false scenario="realistic" scale="1"
+  local surfaces=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --light) dark=false ;;
+      --dark) dark=true ;;
+      --seconds) shift; seconds="${1:?--seconds needs a value}" ;;
+      --fade) shift; fade="${1:?--fade needs a value}" ;;
+      --scenario) shift; scenario="${1:?--scenario needs a value}" ;;
+      --scale) shift; scale="${1:?--scale needs a value}" ;;
+      --*) die "unknown video option: $1" ;;
+      *) surfaces+=("$1") ;;
+    esac
+    shift
+  done
+  [[ ${#surfaces[@]} -gt 0 ]] || die "video needs at least one surface"
+  command -v ffmpeg >/dev/null 2>&1 || die "ffmpeg is required for video export"
+  python3 - "$seconds" "$fade" <<'PY' || die "--seconds must be greater than --fade (both > 0)"
+import sys
+s, f = float(sys.argv[1]), float(sys.argv[2])
+sys.exit(0 if s > f > 0 else 1)
+PY
+  ensure_fresh_build
+  local out frames
+  out="$(absolute_path "$output")"
+  mkdir -p "$(dirname "$out")"
+  frames="$(mktemp -d "${TMPDIR:-/tmp}/agentpace-video.XXXXXX")"
+  local color_args=(--light)
+  [[ "$dark" == true ]] && color_args=(--dark)
+
+  local frame_inputs=() filter=""
+  local index=0 surface frame
+  for surface in "${surfaces[@]}"; do
+    frame="$frames/frame-$(printf '%03d' "$index").png"
+    "$EXE" --export-snapshot "$surface" "$frame" "${color_args[@]}" --scenario "$scenario" --scale "$scale" >/dev/null
+    frame_inputs+=(-loop 1 -t "$seconds" -i "$frame")
+    filter+="[${index}:v]fps=30,format=yuv420p[v${index}];"
+    index=$((index + 1))
+  done
+
+  local count=${#surfaces[@]}
+  local map_label="[v0]"
+  if [[ $count -gt 1 ]]; then
+    local chain="[v0]"
+    index=1
+    while [[ $index -lt $count ]]; do
+      local offset
+      offset="$(python3 -c "import sys; k=float(sys.argv[1]); s=float(sys.argv[2]); f=float(sys.argv[3]); print(f'{k*(s-f):.3f}')" "$index" "$seconds" "$fade")"
+      filter+="${chain}[v${index}]xfade=transition=fade:duration=${fade}:offset=${offset}[x${index}];"
+      chain="[x${index}]"
+      map_label="[x${index}]"
+      index=$((index + 1))
+    done
+  fi
+  filter="${filter%;}"
+  ffmpeg -hide_banner -loglevel error -y "${frame_inputs[@]}" -filter_complex "$filter" -map "$map_label" \
+    -c:v libx264 -pix_fmt yuv420p -movflags +faststart -r 30 "$out"
+  rm -rf "$frames"
+  echo "Saved video: $output ($count surface(s), ${seconds}s each)"
+}
+
 ios_needs_build() {
   [[ ! -d "$IOS_APP" ]] && return 0
   local stamp="$IOS_APP/Info.plist"
@@ -229,6 +296,43 @@ cmd_ios_screenshot() {
   echo "Saved headless Simulator screenshot: $output (device $udid)"
 }
 
+cmd_ios_video() {
+  local output="${1:-}"
+  [[ -n "$output" ]] || die "usage: dev-headless.sh ios-video <output.mp4> [--seconds N]"
+  shift
+  local seconds="5"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --seconds) shift; seconds="${1:?--seconds needs a value}" ;;
+      *) die "unknown ios-video option: $1" ;;
+    esac
+    shift
+  done
+  ensure_fresh_ios_build
+  local udid out log
+  udid="$(headless_ios_device)"
+  out="$(absolute_path "$output")"
+  mkdir -p "$(dirname "$out")"
+  log="$IOS_DERIVED/record-video.log"
+  : >"$log"
+  xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+  xcrun simctl install "$udid" "$IOS_APP"
+  xcrun simctl terminate "$udid" "$IOS_BUNDLE_ID" >/dev/null 2>&1 || true
+  xcrun simctl io "$udid" recordVideo --codec=h264 --mask=ignored --force "$out" 2>"$log" &
+  local rec_pid=$!
+  local i
+  for ((i = 0; i < 50; i++)); do
+    grep -q 'Recording started' "$log" 2>/dev/null && break
+    sleep 0.1
+  done
+  xcrun simctl launch "$udid" "$IOS_BUNDLE_ID" >/dev/null
+  sleep "$seconds"
+  kill -INT "$rec_pid" 2>/dev/null || true
+  wait "$rec_pid" 2>/dev/null || true
+  echo "Saved headless Simulator video: $output (device $udid, ${seconds}s)"
+}
+
 usage() {
   sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
 }
@@ -240,8 +344,10 @@ case "$command" in
   snapshot) cmd_snapshot "$@" ;;
   showcase) cmd_showcase "$@" ;;
   surfaces) cmd_surfaces ;;
+  video) cmd_video "$@" ;;
   build-ios) cmd_build_ios ;;
   ios-screenshot) cmd_ios_screenshot "$@" ;;
+  ios-video) cmd_ios_video "$@" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $command (run Scripts/dev-headless.sh --help)" ;;
 esac

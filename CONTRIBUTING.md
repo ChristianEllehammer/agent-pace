@@ -55,8 +55,14 @@ Scripts/dev-headless.sh snapshot onboarding:providers build/screenshots/onboardi
 Scripts/dev-headless.sh snapshot popover:list build/screenshots/popover-list-light.png --light
 Scripts/dev-headless.sh showcase build/screenshots/showcase-light.png --demo
 Scripts/dev-headless.sh showcase build/screenshots/showcase-dark.png --demo --dark
+Scripts/dev-headless.sh video build/screenshots/onboarding-tour.mp4 \
+  onboarding:welcome onboarding:providers onboarding:menuBar onboarding:background onboarding:finish \
+  --light --seconds 1.5
 Scripts/dev-headless.sh ios-screenshot build/screenshots/ios.png   # headless simctl, no Simulator.app
+Scripts/dev-headless.sh ios-video build/screenshots/ios-flow.mp4 --seconds 5
 ```
+
+`video` renders the given surfaces with the selected theme/scenario and crossfades them into an H.264 MP4 with `ffmpeg` (no visible window). Use it for multi-state flows such as onboarding or settings tours; `ios-video` records the booted headless Simulator with `simctl io recordVideo` while launching the app.
 
 `--scenario empty` renders empty states (`burningHot` and `freshReset` are also available). Offscreen snapshots use the fixed demo fixture at 2x by default; pass `--scale 1` for 1x.
 
