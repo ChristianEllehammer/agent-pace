@@ -17,6 +17,7 @@ if [[ ! -x "$PYTHON_BIN" ]]; then
 fi
 
 "$PYTHON_BIN" -c '
+import datetime
 import json
 import math
 import os
@@ -53,6 +54,12 @@ for key in ("five_hour", "seven_day"):
         continue
     utilization = max(0.0, min(100.0, utilization))
     resets_at = bucket.get("resets_at")
+    # Claude Code sends Unix seconds; AgentPace reads ISO 8601 text.
+    if isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool):
+        try:
+            resets_at = datetime.datetime.fromtimestamp(resets_at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OverflowError, OSError, ValueError):
+            continue
     if resets_at is not None:
         if not isinstance(resets_at, str) or not (1 <= len(resets_at) <= 64):
             continue

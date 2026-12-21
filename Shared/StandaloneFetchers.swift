@@ -1818,6 +1818,23 @@ public enum StandaloneQuotaFetcher {
             )
         }
 
+        // 3. Claude Code only reports usage while it is running, so an idle account
+        // keeps its last known values until the weekly window resets.
+        if let lastKnown = loadClaudeLocalCache(account: account, now: now, maxAge: 7 * 86_400),
+           lastKnown.hasValidTiming(at: now),
+           let weeklyReset = lastKnown.weekly.resetsAt, weeklyReset > now {
+            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            return ProviderFetchResult(
+                provider: .claude,
+                accountID: accountID,
+                accountLabel: accountLabel,
+                quota: lastKnown,
+                source: .claudeLocalCache,
+                elapsedMs: ms,
+                note: "Last known Claude Code values"
+            )
+        }
+
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
         return ProviderFetchResult(
             provider: .claude,
@@ -1842,7 +1859,11 @@ public enum StandaloneQuotaFetcher {
         return tok
     }
 
-    private static func loadClaudeLocalCache(account: ProviderAccount, now: Date) -> ProviderQuota? {
+    private static func loadClaudeLocalCache(
+        account: ProviderAccount,
+        now: Date,
+        maxAge: TimeInterval = 30 * 60
+    ) -> ProviderQuota? {
         let url: URL
         if account.isDefault {
             url = FileManager.default.homeDirectoryForCurrentUser
@@ -1854,11 +1875,32 @@ public enum StandaloneQuotaFetcher {
         }
         guard let file = SecureFile.read(at: url, maxBytes: 65_536) else { return nil }
         let age = now.timeIntervalSince(file.modificationDate)
-        guard age >= 0, age < 30 * 60,
-              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: file.data) else {
+        guard age >= 0, age < maxAge,
+              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: file.data),
+              let quota = makeClaudeQuota(from: decoded, account: account, updatedAt: file.modificationDate, now: now) else {
             return nil
         }
-        return makeClaudeQuota(from: decoded, account: account, updatedAt: file.modificationDate, now: now)
+        return ProviderQuota(
+            provider: quota.provider,
+            accountID: quota.accountID,
+            accountLabel: quota.accountLabel,
+            session: clearedIfReset(quota.session, now: now),
+            weekly: quota.weekly,
+            updatedAt: quota.updatedAt
+        )
+    }
+
+    /// A cached window whose reset time has passed starts over unused.
+    private static func clearedIfReset(_ window: QuotaWindowMetrics, now: Date) -> QuotaWindowMetrics {
+        guard let resetsAt = window.resetsAt, resetsAt <= now else { return window }
+        return QuotaWindowMetrics.make(
+            label: window.label,
+            shortWindow: window.shortWindow,
+            windowMinutes: window.windowMinutes,
+            leftPercent: 100,
+            resetsAt: nil,
+            now: now
+        )
     }
 
     public static func authorizeClaudeKeychain(preferences: FetchPreferences) {
