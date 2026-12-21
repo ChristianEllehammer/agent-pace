@@ -242,8 +242,7 @@ struct SidebarUpdateButton: View {
         switch model.updateState {
         case .available: return "arrow.down"
         case .failed: return "exclamationmark.triangle"
-        case .checking: return "arrow.triangle.2.circlepath"
-        case .idle, .upToDate: return "arrow.triangle.2.circlepath"
+        case .checking, .idle, .upToDate: return "arrow.down.circle"
         }
     }
 
