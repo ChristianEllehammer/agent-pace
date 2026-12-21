@@ -1181,6 +1181,7 @@ private struct AppearancePresetCard: View {
 struct MenuBarSettingsPage: View {
     @ObservedObject var model: StudioViewModel
     let focusTarget: SettingsFocusTarget?
+    @State private var showPopoverPreview = false
 
     private var pinnedBinding: Binding<String> {
         Binding(
@@ -1209,6 +1210,26 @@ struct MenuBarSettingsPage: View {
                     HStack(alignment: .top, spacing: 12) {
                         MenuBarPreviewPane(title: "Dark menu bar", dark: true, quota: quota, model: model)
                         MenuBarPreviewPane(title: "Light menu bar", dark: false, quota: quota, model: model)
+                    }
+                }
+                SettingsDivider()
+                SettingsRow(
+                    title: "Interactive preview",
+                    description: "Open the menu bar popover to see how it looks with your current settings.",
+                    targetID: "menu-bar-popover-preview"
+                ) {
+                    T3Button(title: "Open Preview", systemImage: "menubar.rectangle", kind: .outline, size: .sm) {
+                        showPopoverPreview.toggle()
+                    }
+                    .popover(isPresented: $showPopoverPreview, arrowEdge: .bottom) {
+                        MenuBarPopoverView(
+                            model: model,
+                            close: { showPopoverPreview = false },
+                            onOpenStudio: {
+                                showPopoverPreview = false
+                                model.closeSettings()
+                            }
+                        )
                     }
                 }
             }

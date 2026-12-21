@@ -646,6 +646,7 @@ enum SettingsSearchIndex {
 
         // Menu Bar
         .init(id: "menu-bar-preview", page: .menuBar, targetID: "menu-bar-preview", title: "Menu bar preview", keywords: "dark light appearance sample"),
+        .init(id: "menu-bar-popover-preview", page: .menuBar, targetID: "menu-bar-popover-preview", title: "Interactive preview", keywords: "open popover test menu bar appearance"),
         .init(id: "menu-bar-enabled", page: .menuBar, targetID: "menu-bar-enabled", title: "Show AgentPace in the menu bar", keywords: "enable visible status item"),
         .init(id: "menu-bar-style", page: .menuBar, targetID: "menu-bar-style", title: "Menu bar style", keywords: "stacked compact icon app icon all accounts"),
         .init(id: "menu-bar-icon", page: .menuBar, targetID: "menu-bar-icon", title: "Menu bar icon", keywords: "pace bars gauge clock pulse signal"),
