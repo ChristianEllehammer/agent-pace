@@ -472,7 +472,15 @@ struct StudioSidebarView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     HStack(spacing: 7) {
                         Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
-                        Text(syncText(at: context.date)).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(syncText(at: context.date)).lineLimit(1)
+                            if let next = nextSyncText(at: context.date) {
+                                Text(next)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(StudioTheme.muted)
+                                    .lineLimit(1)
+                            }
+                        }
                         Spacer(minLength: 4)
                         if model.isSyncing {
                             ProgressView().controlSize(.small).scaleEffect(0.72).frame(width: 14, height: 14)
@@ -483,7 +491,7 @@ struct StudioSidebarView: View {
                     }
                     .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                     .padding(.horizontal, 9)
-                    .frame(height: 28)
+                    .frame(height: 40)
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -500,7 +508,7 @@ struct StudioSidebarView: View {
             .onHover { refreshHovered = $0 }
             .disabled(model.isSyncing)
             .help(model.isSyncing ? "Refreshing readings…" : "Refresh readings (⌘R)")
-            .accessibilityLabel(model.isSyncing ? "Refreshing readings" : "Refresh readings. \(syncText(at: Date()))")
+            .accessibilityLabel(accessibilitySyncLabel(at: Date()))
             .accessibilityHint(model.lastSyncSummary)
             .keyboardShortcut("r", modifiers: .command)
             .padding(.horizontal, 8).padding(.bottom, 10)
@@ -617,6 +625,22 @@ struct StudioSidebarView: View {
         else if seconds < 86400 { age = "\(seconds / 3600) hr ago" }
         else { age = "\(seconds / 86400) d ago" }
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
+    }
+
+    private func nextSyncText(at now: Date) -> String? {
+        guard let next = model.nextAutomaticSyncDate(at: now) else { return nil }
+        let seconds = max(0, Int(next.timeIntervalSince(now).rounded(.up)))
+        let countdown: String
+        if seconds < 2 { countdown = "now" }
+        else if seconds < 60 { countdown = "\(seconds)s" }
+        else { countdown = "\(seconds / 60)m \(seconds % 60)s" }
+        return "Next auto-sync in \(countdown)"
+    }
+
+    private func accessibilitySyncLabel(at now: Date) -> String {
+        if model.isSyncing { return "Refreshing readings" }
+        let next = nextSyncText(at: now).map { ". \($0)" } ?? ""
+        return "Refresh readings. \(syncText(at: now))\(next)"
     }
 
     private var search: some View {
