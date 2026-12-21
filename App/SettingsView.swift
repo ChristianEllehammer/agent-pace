@@ -308,15 +308,10 @@ struct SettingsOverlayView: View {
     private var sidebarFooter: some View {
         HStack(spacing: 8) {
             BrandMark(size: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("AgentPace")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(SettingsTheme.foreground)
-                Text(AppUpdateChecker.buildKindLabel)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(SettingsTheme.muted)
-                    .lineLimit(1)
-            }
+            Text("AgentPace")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(SettingsTheme.foreground)
+                .lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
@@ -1849,6 +1844,13 @@ struct AboutSettingsPage: View {
         }
     }
 
+    private var buildKindColor: Color {
+        let version = AppUpdateChecker.currentVersion
+        if version.isDeveloperBuild { return SettingsTheme.primary }
+        if version.isBetaBuild { return SettingsTheme.warning }
+        return SettingsTheme.success
+    }
+
     private var channelBinding: Binding<UpdateChannel> {
         Binding(
             get: { model.updateChannel },
@@ -1883,6 +1885,7 @@ struct AboutSettingsPage: View {
                                 .fixedSize(horizontal: false, vertical: true)
 
                             FlowLayout(spacing: 6) {
+                                AboutPill(text: AppUpdateChecker.buildKindLabel, color: buildKindColor)
                                 AboutPill(text: "macOS 14+", color: SettingsTheme.success)
                                 AboutPill(text: "iOS 17+", color: SettingsTheme.primary)
                                 AboutPill(text: "No dependencies", color: SettingsTheme.muted)
