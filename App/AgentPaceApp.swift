@@ -114,6 +114,14 @@ struct AgentPaceApp: App {
         .defaultSize(width: 1210, height: 820)
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    StudioViewModel.shared.openSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }
 
@@ -346,8 +354,7 @@ final class StatusBarBridge {
 // MARK: - Navigation & Studio Enums
 
 enum SidebarDestination: Hashable, Identifiable {
-    case overview, providers, widgets, pacing, notifications, customize
-    case menuBar, general, security, about
+    case overview, providers, widgets, pacing, customize
     case provider(TrackedProvider)
 
     var id: String { title }
@@ -358,12 +365,7 @@ enum SidebarDestination: Hashable, Identifiable {
         case .providers: return "Providers"
         case .widgets: return "Widgets"
         case .pacing: return "Pacing"
-        case .notifications: return "Alerts"
         case .customize: return "Settings"
-        case .menuBar: return "Menu Bar"
-        case .general: return "General"
-        case .security: return "Sync & Security"
-        case .about: return "About"
         case .provider(let provider): return provider.displayName
         }
     }
@@ -374,24 +376,11 @@ enum SidebarDestination: Hashable, Identifiable {
         case .providers, .provider: return "square.stack.3d.up"
         case .widgets: return "rectangle.3.group"
         case .pacing: return "chart.xyaxis.line"
-        case .notifications: return "bell"
         case .customize: return "gearshape"
-        case .menuBar: return "menubar.rectangle"
-        case .general: return "slider.horizontal.3"
-        case .security: return "lock.shield"
-        case .about: return "info.circle"
         }
     }
 
     static let mainSections: [Self] = [.overview, .providers, .widgets]
-    static let advanced: [Self] = [.general, .menuBar, .notifications, .security, .about]
-}
-
-enum SettingsSection: String, CaseIterable, Identifiable {
-    case widgets = "Widgets"
-    case app = "Application"
-
-    var id: String { rawValue }
 }
 
 enum StageBackdrop: String, CaseIterable, Identifiable {
@@ -523,7 +512,8 @@ final class StudioViewModel: ObservableObject {
     static let shared = StudioViewModel()
 
     @Published var selection: SidebarDestination? = .overview
-    @Published var settingsSection: SettingsSection = .widgets
+    @Published var isSettingsPresented: Bool = false
+    @Published var settingsPage: SettingsPage = .general
     @Published var sidebarSearch: String = ""
 
     @Published var liveSnapshot: PaceSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
@@ -1219,6 +1209,14 @@ struct StudioRootView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .blur(radius: model.isSettingsPresented ? 6 : 0)
+            .allowsHitTesting(!model.isSettingsPresented)
+            .animation(.easeInOut(duration: 0.18), value: model.isSettingsPresented)
+
+            if model.isSettingsPresented {
+                SettingsOverlayView(model: model)
+                    .transition(.opacity)
+            }
 
             if let toast = model.toastMessage {
                 HStack(spacing: 7) {
@@ -1245,6 +1243,7 @@ struct StudioRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.isOnboardingPresented)
+        .animation(.easeInOut(duration: 0.18), value: model.isSettingsPresented)
         .onAppear { model.prepareOnboardingIfNeeded() }
         .foregroundStyle(StudioTheme.ink)
         .tint(StudioTheme.accent)
@@ -1275,17 +1274,7 @@ struct StudioRootView: View {
         case .widgets:
             WidgetsGalleryPane(model: model)
         case .customize:
-            CustomizePane(model: model)
-        case .menuBar:
-            MenuBarSettingsPane(model: model)
-        case .notifications:
-            NotificationsSettingsPane(model: model)
-        case .general:
-            GeneralSettingsPane(model: model)
-        case .security:
-            SyncAndSecurityPane(model: model)
-        case .about:
-            AboutPane(model: model)
+            OverviewPane(model: model)
         case .provider(let prov):
             ProviderDetailPane(model: model, provider: prov)
         }
@@ -1422,778 +1411,6 @@ extension TrackedProvider {
                 ]
             )
         }
-    }
-}
-
-// MARK: - Pane 0: Overview Dashboard
-
-struct MenuBarSettingsPane: View {
-    @ObservedObject var model: StudioViewModel
-
-    var body: some View {
-        let quota = model.menuBarQuota
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                StudioHeader(
-                    model: model,
-                    title: "Menu Bar",
-                    subtitle: "Show quota usage in the macOS menu bar with a popover for details.",
-                    onBack: { model.returnToSettings() }
-                )
-                VStack(alignment: .leading, spacing: 15) {
-                // Live Menu Bar Preview Strip
-                SettingsCard("Live Menu Bar Preview") {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Dark Menu Bar")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 14) {
-                                menuBarPreview(quota: quota, dark: true)
-                                Spacer()
-                                Text("11:42")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.9))
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(height: 30)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(red: 0.09, green: 0.14, blue: 0.15)))
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Light Menu Bar")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 14) {
-                                menuBarPreview(quota: quota, dark: false)
-                                Spacer()
-                                Text("11:42")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.black.opacity(0.85))
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(height: 30)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(white: 0.94)))
-                        }
-                    }
-                }
-
-                SettingsCard("Menu Bar Item") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle("Show AgentPace in the macOS menu bar", isOn: $model.menuBarPrefs.enabled)
-                            .toggleStyle(StudioSwitchToggleStyle())
-
-                        StudioRule()
-
-                        HStack {
-                            Text("Menu bar style")
-                            Spacer()
-                            Picker("Style", selection: $model.menuBarPrefs.style) {
-                                ForEach(MenuBarDisplayStyle.allCases) { style in
-                                    Text(style.rawValue).tag(style)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: 220)
-                        }
-
-                        StudioRule()
-
-                        if model.menuBarPrefs.style.showsAllAccounts {
-                            VStack(alignment: .leading, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Menu bar icon")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(StudioTheme.ink)
-                                    Text("Monochrome icon shown in the menu bar. Clicking it lists every enabled account.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                HStack(spacing: 8) {
-                                    ForEach(MenuBarIconStyle.allCases) { iconStyle in
-                                        MenuBarIconChoice(
-                                            style: iconStyle,
-                                            selected: model.menuBarPrefs.appIconStyle == iconStyle
-                                        ) {
-                                            model.menuBarPrefs.appIconStyle = iconStyle
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            HStack {
-                                Text("Pinned account")
-                                Spacer()
-                                Picker("Pinned account", selection: Binding(
-                                    get: { model.menuBarPrefs.selectedAccountID },
-                                    set: { accountID in
-                                        model.menuBarPrefs.selectedAccountID = accountID
-                                        if let account = model.displayAccounts.first(where: { $0.id == accountID }) {
-                                            model.menuBarPrefs.selectedProvider = account.provider
-                                        }
-                                        model.saveMenuBarPrefs()
-                                    }
-                                )) {
-                                    ForEach(model.displayAccounts.filter { model.displaySettings.isProviderEnabled($0.provider) }) { account in
-                                        Text(account.accountDisplayTitle).tag(account.id)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .labelsHidden()
-                                .frame(width: 210)
-                            }
-                        }
-
-                        StudioRule()
-
-                        Toggle("Show pace delta (+31% / -24%)", isOn: $model.menuBarPrefs.showPaceDelta)
-                            .toggleStyle(StudioSwitchToggleStyle())
-                        Toggle("Color pace indicator bar (green reserve, red deficit)", isOn: $model.menuBarPrefs.colorPaceIndicator)
-                            .toggleStyle(StudioSwitchToggleStyle())
-
-                        HStack {
-                            Text("Pace sign convention")
-                            Spacer()
-                            Picker("Pace Sign", selection: $model.menuBarPrefs.reserveIsPositive) {
-                                Text("Reserve is +").tag(true)
-                                Text("Deficit is +").tag(false)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: 210)
-                        }
-
-                        StudioRule()
-
-                        Toggle("Refresh quotas automatically when opening menu bar popover", isOn: $model.menuBarPrefs.refreshWhenMenuOpens)
-                            .toggleStyle(StudioSwitchToggleStyle())
-                    }
-                }
-                }
-            }
-            .studioPage()
-        }
-        .onChange(of: model.menuBarPrefs) { _, _ in
-            model.saveMenuBarPrefs()
-        }
-    }
-
-    @ViewBuilder
-    private func menuBarPreview(quota: ProviderQuota?, dark: Bool) -> some View {
-        if model.menuBarPrefs.style.showsAllAccounts {
-            Image(nsImage: MenuBarLabelRenderer.renderAppIcon(
-                style: model.menuBarPrefs.appIconStyle,
-                tint: dark ? .white : NSColor(white: 0.1, alpha: 1)
-            ))
-            .interpolation(.high)
-        } else if let quota {
-            Image(nsImage: MenuBarLabelRenderer.render(
-                quota: quota,
-                prefs: model.menuBarPrefs,
-                displaySettings: model.displaySettings,
-                now: model.clockNow,
-                forDarkBackground: dark
-            ))
-            .interpolation(.high)
-        } else {
-            Text("--").foregroundStyle(dark ? Color.white : Color.black)
-        }
-    }
-}
-
-private struct MenuBarIconChoice: View {
-    let style: MenuBarIconStyle
-    let selected: Bool
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(nsImage: MenuBarLabelRenderer.renderAppIcon(
-                    style: style,
-                    tint: colorScheme == .dark ? .white : NSColor(white: 0.1, alpha: 1)
-                ))
-                .interpolation(.high)
-                .frame(height: 22)
-                Text(style.rawValue)
-                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? StudioTheme.accentBlue : StudioTheme.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? StudioTheme.selectionFill : (hovering ? StudioTheme.softFill : Color.clear))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        selected ? StudioTheme.accentBlue.opacity(0.55) : StudioTheme.hairline,
-                        lineWidth: selected ? 1.4 : 0.8
-                    )
-            )
-            .overlay(alignment: .topTrailing) {
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(StudioTheme.accentBlue)
-                        .padding(5)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityLabel(style.rawValue)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct GeneralSettingsPane: View {
-    @ObservedObject var model: StudioViewModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                StudioHeader(
-                    model: model,
-                    title: "General",
-                    subtitle: "Startup behavior, refresh interval, preference export, and CLI setup.",
-                    onBack: { model.returnToSettings() }
-                )
-                VStack(alignment: .leading, spacing: 15) {
-                SettingsCard("Setup Guide") {
-                    HStack(alignment: .center, spacing: 12) {
-                        StudioIconTile(
-                            systemImage: "sparkles",
-                            gradient: [StudioTheme.accentBlue, StudioTheme.accentIndigo],
-                            size: 30,
-                            radius: 8
-                        )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(generalOnboardingTitle)
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(model.onboardingStatusSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 12)
-                        HStack(spacing: 8) {
-                            if model.onboardingPrefs.hidesSidebarResumeCard && (model.onboarding.status == .inProgress || model.onboarding.status == .skipped) {
-                                Button("Show in Sidebar") {
-                                    model.showOnboardingResumeCard()
-                                }
-                                .buttonStyle(StudioButton())
-                                .help("Show the setup guide reminder in the sidebar again")
-                                .accessibilityIdentifier("onboarding-show-sidebar")
-                            }
-                            Button(generalOnboardingActionTitle) {
-                                if model.onboarding.status == .completed {
-                                    model.replayOnboarding()
-                                } else {
-                                    model.presentOnboarding()
-                                }
-                            }
-                            .buttonStyle(StudioButton())
-                            .accessibilityIdentifier("onboarding-general-action")
-                        }
-                    }
-                }
-
-                SettingsCard("System & Refreshing") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle("Start AgentPace at login", isOn: Binding(
-                            get: { model.launchAtLogin },
-                            set: { model.setLaunchAtLogin($0) }
-                        ))
-                        .toggleStyle(StudioSwitchToggleStyle())
-
-                        StudioRule()
-
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Refresh interval")
-                                    .font(.system(size: 12.5))
-                                Text("Applies to both in-app polling and the background LaunchAgent.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 12)
-                            Picker("Refresh interval", selection: $model.generalPrefs.refreshInterval) {
-                                ForEach(RefreshIntervalOption.allCases) { opt in
-                                    Text(opt.label).tag(opt)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: 110)
-                        }
-
-                        StudioRule()
-
-                        Toggle(isOn: $model.generalPrefs.lowPowerModeThrottle) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Low Power Mode throttle")
-                                Text("Limits automatic background syncs to every 30 minutes in Low Power Mode. Manual refresh still runs immediately.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .toggleStyle(StudioSwitchToggleStyle())
-
-                        StudioRule()
-
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Background Auto-Sync LaunchAgent")
-                                    .font(.system(size: 12.5))
-                                Text("Updates Notification Center widgets even when AgentPace is closed.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 12)
-                            Button(model.launchAgentInstalled ? "Disable" : "Install") {
-                                model.toggleLaunchAgent()
-                            }
-                            .buttonStyle(StudioButton())
-                        }
-                    }
-                }
-
-                SettingsCard("Portable Preferences") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            Button("Export Preferences…") {
-                                model.exportPortablePreferences()
-                            }
-                            .buttonStyle(StudioButton())
-
-                            Button("Import Preferences…") {
-                                model.importPortablePreferences()
-                            }
-                            .buttonStyle(StudioButton())
-                        }
-                        Text("Saves widget layout, menu bar, and notification preferences to JSON. Credentials, server tokens, and local paths are never included.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                SettingsCard("Command Line") {
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Install `agentpace` CLI")
-                                .font(.system(size: 12.5))
-                            Text("Symlinks AgentPace into `/opt/homebrew/bin/agentpace` (or `~/.local/bin/agentpace`) for `agentpace --sync-once`.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 12)
-                        Button("Install CLI") {
-                            model.installCLI()
-                        }
-                        .buttonStyle(StudioButton())
-                    }
-                }
-                }
-            }
-            .studioPage()
-        }
-        .onChange(of: model.generalPrefs) { _, _ in
-            model.saveGeneralPrefs()
-        }
-    }
-
-    private var generalOnboardingTitle: String {
-        switch model.onboarding.status {
-        case .notStarted: return "Guided setup"
-        case .inProgress: return "Guided setup in progress"
-        case .skipped: return "Guided setup skipped"
-        case .completed: return "Guided setup complete"
-        }
-    }
-
-    private var generalOnboardingActionTitle: String {
-        switch model.onboarding.status {
-        case .notStarted: return "Start Guide"
-        case .inProgress, .skipped: return "Resume Guide"
-        case .completed: return "Replay Guide"
-        }
-    }
-}
-
-// MARK: - Pane 6: Sync & Security
-
-struct SyncAndSecurityPane: View {
-    @ObservedObject var model: StudioViewModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                StudioHeader(
-                    model: model,
-                    title: "Sync & Security",
-                    subtitle: "Local credentials, Hardened Runtime, and no browser cookie access.",
-                    onBack: { model.returnToSettings() }
-                )
-                VStack(alignment: .leading, spacing: 15) {
-                SettingsCard("Privacy & Data Sources") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: $model.disableKeychainAccess) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Credential-free mode")
-                                Text("Uses local quota logs, caches, and in-app usage entries. Disables authenticated CLIs, credential file reads, and Keychain access.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .toggleStyle(StudioSwitchToggleStyle())
-                        .onChange(of: model.disableKeychainAccess) { _, _ in model.updateFetchPreferences() }
-
-                        StudioRule()
-
-                        Toggle("Allow direct Claude OAuth using Claude Code’s credential file or Keychain", isOn: $model.allowClaudeKeychainOAuth)
-                            .toggleStyle(StudioSwitchToggleStyle())
-                            .disabled(!model.fetchPreferences.credentialUseAllowed)
-                            .onChange(of: model.allowClaudeKeychainOAuth) { _, _ in model.updateFetchPreferences() }
-
-                        if model.fetchPreferences.effectiveClaudeOAuth {
-                            Button("Authorize Claude Keychain Access…") {
-                                StandaloneQuotaFetcher.authorizeClaudeKeychain(preferences: model.fetchPreferences)
-                                Task { await model.refreshNow(forceReload: true) }
-                            }
-                            .buttonStyle(StudioButton())
-                        }
-                    }
-                }
-
-                SettingsCard("Security") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        securityBullet("Never reads browser cookies from Chrome, Safari, Arc, or Firefox.")
-                        securityBullet("Widget extensions run in the App Sandbox with no network access.")
-                        securityBullet("Built with Hardened Runtime and no third-party Swift packages.")
-                        securityBullet("Runs CLI binaries directly without a shell and checks file ownership and permissions.")
-                        securityBullet("Saved snapshot files use 0600 permissions, reject symlinks, and omit emails, account IDs, and tokens.")
-                    }
-                }
-
-                SettingsCard("Snapshot") {
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Copy Snapshot JSON for iPhone")
-                                .font(.system(size: 12.5))
-                            Text("Zero-PII quota data only. Credentials and account identifiers are never included.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 12)
-                        Button("Copy JSON") { model.copySnapshotJSONToClipboard() }
-                            .buttonStyle(StudioButton())
-                    }
-                }
-                }
-            }
-            .studioPage()
-        }
-    }
-
-    private func securityBullet(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "checkmark.shield.fill")
-                .foregroundStyle(StudioTheme.good)
-                .font(.system(size: 11.5))
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(StudioTheme.sub)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-// MARK: - Pane 7: About & Credits
-
-struct AboutPane: View {
-    @ObservedObject var model: StudioViewModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                StudioHeader(
-                    model: model,
-                    title: "About AgentPace",
-                    subtitle: "Local quota monitor and widgets for AI coding tools.",
-                    onBack: { model.returnToSettings() }
-                )
-                VStack(alignment: .leading, spacing: 15) {
-                heroCard
-
-                updateCard
-
-                SettingsCard("Links & Open Source") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        linkRow("GitHub Repository", url: "https://github.com/ChristianEllehammer/agent-pace", icon: "chevron.left.forwardslash.chevron.right")
-                        StudioRule()
-                        linkRow("Website & Documentation", url: "https://christianellehammer.github.io/agent-pace/", icon: "globe")
-                        StudioRule()
-                        linkRow("Security Architecture (SECURITY.md)", url: "https://github.com/ChristianEllehammer/agent-pace/blob/main/SECURITY.md", icon: "lock.shield")
-                    }
-                }
-
-                SettingsCard("Support AgentPace") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("AgentPace is free and MIT-licensed, with no ads, accounts, or telemetry. If it saves you time, you can support development through GitHub Sponsors.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(StudioTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        linkRow("Sponsor on GitHub", url: "https://github.com/sponsors/ChristianEllehammer", icon: "heart")
-                    }
-                }
-
-                SettingsCard("Acknowledgements & Inspiration") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Inspired by CodexBar by Peter Steinberger (@steipete).")
-                            .font(.system(size: 12))
-                            .foregroundStyle(StudioTheme.sub)
-                        HStack(spacing: 14) {
-                            Link("CodexBar on GitHub ↗", destination: URL(string: "https://github.com/steipete/CodexBar")!)
-                            Link("@steipete on GitHub ↗", destination: URL(string: "https://github.com/steipete")!)
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
-                }
-                }
-            }
-            .studioPage()
-        }
-    }
-
-    private var heroCard: some View {
-        HStack(spacing: 16) {
-            if let icon = studioAppIcon() {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(StudioTheme.brandGradient)
-                        .frame(width: 88, height: 88)
-                        .blur(radius: 18)
-                        .opacity(0.35)
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 74, height: 74)
-                        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
-                        .shadow(color: .black.opacity(0.24), radius: 10, y: 5)
-                }
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 0) {
-                    Text("Agent")
-                        .foregroundStyle(StudioTheme.ink)
-                    Text("Pace")
-                        .foregroundStyle(StudioTheme.accentGreen)
-                }
-                .font(.system(size: 24, weight: .bold))
-                .tracking(-0.4)
-
-                Text("Quota widgets and menu bar tracking for AI coding tools.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(StudioTheme.muted)
-
-                HStack(spacing: 6) {
-                    StudioPill(
-                        text: AppUpdateChecker.currentVersionDisplay,
-                        color: buildKindColor
-                    )
-                    StudioPill(text: AppUpdateChecker.buildKindLabel, color: buildKindColor)
-                    StudioPill(text: "macOS 14+", color: StudioTheme.accentGreen)
-                    StudioPill(text: "iOS 17+", color: StudioTheme.accentIndigo)
-                    StudioPill(text: "No dependencies", color: StudioTheme.muted)
-                    StudioPill(text: "MIT", color: StudioTheme.muted)
-                }
-                .padding(.top, 2)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(StudioTheme.cardFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(StudioTheme.cardBorder, lineWidth: 1)
-        )
-        .overlay(alignment: .topTrailing) {
-            Circle()
-                .fill(StudioTheme.accentGreen.opacity(0.14))
-                .frame(width: 150, height: 150)
-                .blur(radius: 40)
-                .offset(x: 30, y: -50)
-                .allowsHitTesting(false)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private var buildKindColor: Color {
-        let version = AppUpdateChecker.currentVersion
-        if version.isDeveloperBuild { return StudioTheme.accentIndigo }
-        if version.isBetaBuild { return StudioTheme.accentAmber }
-        return StudioTheme.accentBlue
-    }
-
-    private var updateCard: some View {
-        let build = AppUpdateChecker.currentBuildString
-        return SettingsCard("Updates") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("AgentPace \(AppUpdateChecker.currentVersionDisplay)" + (build.isEmpty ? "" : " (\(build))") + " · \(AppUpdateChecker.buildKindLabel)")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(updateStatusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 12)
-                    Button(updateButtonTitle) {
-                        Task { await model.checkForUpdates() }
-                    }
-                    .buttonStyle(StudioButton())
-                    .disabled(model.updateState.isChecking)
-                }
-
-                StudioRule()
-
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Update channel")
-                            .font(.system(size: 12.5))
-                        Text(model.updateChannel.blurb)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 12)
-                    Picker("Update channel", selection: Binding(
-                        get: { model.updateChannel },
-                        set: { model.setUpdateChannel($0) }
-                    )) {
-                        ForEach(UpdateChannel.allCases) { channel in
-                            Text(channel.label).tag(channel)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 170)
-                }
-
-                if case .available(let release) = model.updateState {
-                    StudioRule()
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack(spacing: 8) {
-                            StudioPill(text: "v\(release.version.description)", color: StudioTheme.accentGreen)
-                            Text(release.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
-                            Spacer(minLength: 8)
-                            Button("Download Update") {
-                                model.openUpdateDownload(release)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            Button("Release Page") {
-                                model.openReleasePage(release)
-                            }
-                            .buttonStyle(StudioButton())
-                        }
-                        let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !notes.isEmpty {
-                            ScrollView {
-                                Text(notes)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .frame(maxHeight: 140)
-                            .padding(10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(StudioTheme.softFill)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(StudioTheme.cardBorder, lineWidth: 0.7)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var updateButtonTitle: String {
-        switch model.updateState {
-        case .checking: return "Checking…"
-        case .available: return "Check Again"
-        case .idle, .upToDate, .failed: return "Check for Updates"
-        }
-    }
-
-    private var updateStatusText: String {
-        switch model.updateState {
-        case .idle:
-            return "\(model.updateChannel.label) channel · current version \(currentVersionLine)"
-        case .checking:
-            return "Checking the \(model.updateChannel.label.lowercased()) channel on GitHub…"
-        case .upToDate(let latestVersion):
-            if let latestVersion {
-                return "Up to date on the \(model.updateChannel.label.lowercased()) channel (latest release: v\(latestVersion))."
-            }
-            return "No releases have been published on the \(model.updateChannel.label.lowercased()) channel yet."
-        case .available(let release):
-            return "Update available: v\(release.version.description) is available on the \(model.updateChannel.label.lowercased()) channel."
-        case .failed(let message):
-            return message
-        }
-    }
-
-    private var currentVersionLine: String {
-        let build = AppUpdateChecker.currentBuildString
-        return build.isEmpty
-            ? AppUpdateChecker.currentVersionDisplay
-            : "\(AppUpdateChecker.currentVersionDisplay) (\(build))"
-    }
-
-    private func linkRow(_ title: String, url: String, icon: String) -> some View {
-        Link(destination: URL(string: url)!) {
-            HStack {
-                Label(title, systemImage: icon)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(StudioTheme.ink)
-                Spacer()
-                Image(systemName: "arrow.up.right")
-                    .font(.caption)
-                    .foregroundStyle(StudioTheme.muted)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -2562,7 +1779,7 @@ struct ProviderSetupCard: View {
             }
             if model.disableKeychainAccess {
                 Button("Credential-free mode is on · Open Sync & Security") {
-                    model.selection = .security
+                    model.openSettings(.security)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 11.5))
@@ -2654,7 +1871,7 @@ struct ProviderSetupCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Button("Sync & Security") {
-                    model.selection = .security
+                    model.openSettings(.security)
                 }
                 .buttonStyle(StudioButton())
                 .controlSize(.small)

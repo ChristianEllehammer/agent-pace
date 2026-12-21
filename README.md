@@ -213,7 +213,7 @@ AgentPace follows the T3 Code versioning style and uses three clearly labelled b
 
 The single source of truth for resolving these versions is [`Scripts/release_version.py`](Scripts/release_version.py) (`stable`, `beta`, and `dev` channels).
 
-Open **AgentPace Studio → About → Updates** to switch between the **Stable** and **Beta** update channels and choose **Check for Updates**. Beta builds default to the Beta channel; stable and developer builds default to Stable. Switching channels re-checks immediately, and an available update opens its release download in your browser. Checks only contact the GitHub Releases API when you trigger them; there is no background polling.
+Open **Settings** from the sidebar (or press **⌘,**) to switch between the **Stable** and **Beta** update channels under **About**. Beta builds default to the Beta channel; stable and developer builds default to Stable. To check for updates, use the small update button beside **Settings** in the sidebar or **Check for Updates** under **About**. When a newer build is available, the sidebar button highlights and opens a release-notes popover with a **Download Update** action. Switching channels re-checks immediately, and an available update opens its release download in your browser. Checks only contact the GitHub Releases API when you trigger them; there is no background polling.
 
 Releases are published by [`.github/workflows/release.yml`](.github/workflows/release.yml):
 

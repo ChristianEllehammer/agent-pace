@@ -533,7 +533,7 @@ struct ProviderConnectionSheet: View {
                     .foregroundStyle(StudioTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open Sync & Security") {
-                    model.selection = .security
+                    model.openSettings(.security)
                     dismiss()
                 }
                 .buttonStyle(StudioButton())

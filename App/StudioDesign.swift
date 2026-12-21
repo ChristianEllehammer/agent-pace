@@ -374,11 +374,6 @@ extension StudioViewModel {
         selection = .provider(provider)
     }
 
-    func returnToSettings() {
-        settingsSection = .app
-        selection = .customize
-    }
-
     func pin(_ account: ProviderAccount) {
         menuBarPrefs.selectedAccountID = account.id
         menuBarPrefs.selectedProvider = account.provider
@@ -405,7 +400,7 @@ struct StudioSidebarView: View {
     private var pages: [SidebarDestination] {
         let main = SidebarDestination.mainSections
         guard !query.isEmpty else { return main }
-        return (main + [.customize, .pacing] + SidebarDestination.advanced)
+        return (main + [.customize, .pacing])
             .filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
     private var providers: [TrackedProvider] {
@@ -458,7 +453,14 @@ struct StudioSidebarView: View {
             if query.isEmpty && model.showsOnboardingResume {
                 onboardingResumeCard.padding(.horizontal, 8).padding(.bottom, 4)
             }
-            if query.isEmpty { row(.customize).padding(.horizontal, 8) }
+            if query.isEmpty {
+                HStack(spacing: 4) {
+                    row(.customize)
+                        .frame(maxWidth: .infinity)
+                    SidebarUpdateButton(model: model)
+                }
+                .padding(.horizontal, 8)
+            }
             StudioRule().padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 6)
             Button { Task { await model.refreshNow(forceReload: true) } } label: {
                 HStack(spacing: 7) {
@@ -563,9 +565,10 @@ struct StudioSidebarView: View {
         if case .provider(let p) = page {
             let id = account ?? model.studioSnapshot.quota(for: p)?.id ?? p.id
             model.openAccount(id, provider: p)
+        } else if page == .customize {
+            model.openSettings()
         } else {
             if page == .pacing { model.pacingReturn = .overview }
-            if page == .customize { model.settingsSection = .widgets }
             model.selection = page
         }
         clearSearch()
@@ -593,11 +596,13 @@ struct StudioSidebarView: View {
 
     private func row(_ page: SidebarDestination) -> some View {
         let selection = model.selection ?? .overview
-        let settingsSubpage = SidebarDestination.advanced.contains(selection) || selection == .notifications
         let pacingDetail = selection == .pacing
-        let selected = model.selection == page
-            || (page == .customize && settingsSubpage)
-            || (page == .overview && pacingDetail)
+        let selected: Bool
+        if page == .customize {
+            selected = model.isSettingsPresented
+        } else {
+            selected = model.selection == page || (page == .overview && pacingDetail)
+        }
         return Button { select(page) } label: {
             HStack(spacing: 9) {
                 if case .provider(let p) = page {

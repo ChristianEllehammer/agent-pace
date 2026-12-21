@@ -386,7 +386,7 @@ extension StudioViewModel {
     }
 
     func openAboutAndCheckForUpdates() {
-        selection = .about
+        openSettings(.about)
         Task { await checkForUpdates() }
     }
 

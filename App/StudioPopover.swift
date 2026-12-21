@@ -191,8 +191,11 @@ struct MenuBarPopoverView: View {
     }
 
     private func open(_ destination: SidebarDestination) {
-        if destination == .customize { model.settingsSection = .widgets }
-        model.selection = destination
+        if destination == .customize {
+            model.openSettings()
+        } else {
+            model.selection = destination
+        }
         onOpenStudio()
     }
 
