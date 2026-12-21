@@ -197,7 +197,14 @@ struct SettingsOverlayView: View {
 
     private var navList: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(SettingsNavGroup.all) { group in
+            ForEach(Array(SettingsNavGroup.all.enumerated()), id: \.element.id) { index, group in
+                // A headingless group after a titled section (About) reads as part of the
+                // previous group unless it is visually detached from it.
+                if index > 0, group.heading == nil {
+                    SettingsTheme.divider
+                        .frame(height: 1)
+                        .padding(.horizontal, 8)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     if let heading = group.heading {
                         Text(heading)
