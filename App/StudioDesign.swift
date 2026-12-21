@@ -269,7 +269,6 @@ struct StudioHeader: View {
     let title: String
     var subtitle: String? = nil
     var onBack: (() -> Void)? = nil
-    @State private var showMenu = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
@@ -291,16 +290,6 @@ struct StudioHeader: View {
                     Text(subtitle).font(.system(size: 12.5)).foregroundStyle(StudioTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            Spacer(minLength: 12)
-            Button { showMenu.toggle() } label: {
-                Label("Menu bar", systemImage: "menubar.rectangle").font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 7).frame(height: 26)
-            }
-            .foregroundStyle(StudioTheme.sub)
-            .buttonStyle(.borderless)
-            .popover(isPresented: $showMenu, arrowEdge: .bottom) {
-                MenuBarPopoverView(model: model, close: { showMenu = false }, onOpenStudio: { showMenu = false })
             }
         }
         .padding(.top, 20).padding(.bottom, 14)
@@ -480,36 +469,38 @@ struct StudioSidebarView: View {
             }
             StudioRule().padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 6)
             Button { Task { await model.refreshNow(forceReload: true) } } label: {
-                HStack(spacing: 7) {
-                    Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
-                    Text(syncText).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if model.isSyncing {
-                        ProgressView().controlSize(.small).scaleEffect(0.72).frame(width: 14, height: 14)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    HStack(spacing: 7) {
+                        Circle().fill(model.isSyncing ? StudioTheme.accent : syncColor).frame(width: 6, height: 6)
+                        Text(syncText(at: context.date)).lineLimit(1)
+                        Spacer(minLength: 4)
+                        if model.isSyncing {
+                            ProgressView().controlSize(.small).scaleEffect(0.72).frame(width: 14, height: 14)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
                     }
+                    .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(refreshHovered && !model.isSyncing ? StudioTheme.selection : StudioTheme.cardFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(refreshHovered && !model.isSyncing ? StudioTheme.accent.opacity(0.45) : StudioTheme.cardBorder, lineWidth: 0.75)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .frame(maxWidth: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(refreshHovered && !model.isSyncing ? StudioTheme.selection : StudioTheme.cardFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(refreshHovered && !model.isSyncing ? StudioTheme.accent.opacity(0.45) : StudioTheme.cardBorder, lineWidth: 0.75)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
             .onHover { refreshHovered = $0 }
             .disabled(model.isSyncing)
             .help(model.isSyncing ? "Refreshing readings…" : "Refresh readings (⌘R)")
-            .accessibilityLabel(model.isSyncing ? "Refreshing readings" : "Refresh readings. \(syncText)")
+            .accessibilityLabel(model.isSyncing ? "Refreshing readings" : "Refresh readings. \(syncText(at: Date()))")
             .accessibilityHint(model.lastSyncSummary)
             .keyboardShortcut("r", modifiers: .command)
             .padding(.horizontal, 8).padding(.bottom, 10)
@@ -615,11 +606,16 @@ struct StudioSidebarView: View {
     private var syncColor: Color {
         model.fetchResults.contains { $0.source.isStandalone } ? StudioTheme.mint : StudioTheme.muted
     }
-    private var syncText: String {
+    private func syncText(at now: Date) -> String {
         if model.isSyncing { return "Syncing…" }
         guard let time = model.liveSnapshot.generatedAt else { return "No snapshot yet" }
-        let mins = max(0, Int(model.clockNow.timeIntervalSince(time) / 60))
-        let age = mins < 1 ? "just now" : mins < 60 ? "\(mins) min ago" : "\(mins / 60) hr ago"
+        let seconds = max(0, Int(now.timeIntervalSince(time)))
+        let age: String
+        if seconds < 5 { age = "just now" }
+        else if seconds < 60 { age = "\(seconds)s ago" }
+        else if seconds < 3600 { age = "\(seconds / 60) min ago" }
+        else if seconds < 86400 { age = "\(seconds / 3600) hr ago" }
+        else { age = "\(seconds / 86400) d ago" }
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
     }
 
