@@ -1,10 +1,18 @@
 import Foundation
 import OSLog
 
+/// "AgentPace Dev" runs beside the installed app. It shows demo data, keeps its own storage,
+/// and never reads real provider accounts or installs anything that outlives it.
+public enum AppVariant {
+    public static let isDev = (Bundle.main.bundleIdentifier ?? "").split(separator: ".").contains("dev")
+    static var idSuffix: String { isDev ? ".dev" : "" }
+    static var supportDirectoryName: String { isDev ? "AgentPace Dev" : "AgentPace" }
+}
+
 public enum SnapshotPaths {
-    public static let widgetBundleIdentifier = "com.christian.agentpace.widget"
+    public static let widgetBundleIdentifier = "com.christian.agentpace\(AppVariant.idSuffix).widget"
     public static let iosAppGroupIdentifier = "group.com.christianellehammer.agentpace"
-    public static let launchAgentLabel = "com.christian.agentpace.sync"
+    public static let launchAgentLabel = "com.christian.agentpace\(AppVariant.idSuffix).sync"
     public static let maxSnapshotBytes = 262_144
     public static let maxSnapshotAccounts = 64
     private static let snapshotFilename = "agentpace-snapshot.json"
@@ -36,7 +44,7 @@ public enum SnapshotPaths {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support")
         return base
-            .appendingPathComponent("AgentPace", isDirectory: true)
+            .appendingPathComponent(AppVariant.supportDirectoryName, isDirectory: true)
             .appendingPathComponent(snapshotFilename)
     }
 
@@ -44,12 +52,12 @@ public enum SnapshotPaths {
     /// Host-side destination path for writing the sanitized snapshot into the widget sandbox container.
     public static var hostNormalizedSnapshotURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers/\(widgetBundleIdentifier)/Data/Library/Application Support/AgentPace/agentpace-snapshot.json")
+            .appendingPathComponent("Library/Containers/\(widgetBundleIdentifier)/Data/Library/Application Support/\(AppVariant.supportDirectoryName)/agentpace-snapshot.json")
     }
 
     public static var localConfigDirectoryURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/agentpace", isDirectory: true)
+            .appendingPathComponent(AppVariant.isDev ? ".config/agentpace-dev" : ".config/agentpace", isDirectory: true)
     }
 
     public static var claudeLocalCacheURL: URL {
@@ -1061,6 +1069,7 @@ public enum SnapshotStore {
     // MARK: - Standalone LaunchAgent Management
 
     public static func installLaunchAgent(intervalSeconds: Int = 180) throws {
+        if AppVariant.isDev { throw CocoaError(.featureUnsupported) }
         let executablePath = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
         var exSt = stat()
         let uid = getuid()

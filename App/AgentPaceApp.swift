@@ -521,7 +521,10 @@ struct StudioSnapshotCacheEntry {
 
 @MainActor
 final class StudioViewModel: ObservableObject {
-    static let shared = StudioViewModel()
+    static let shared = AppVariant.isDev
+        ? OffscreenSnapshots.makeDemoModel(
+            snapshot: .demo(.realistic), appearance: .dark, now: Date())
+        : StudioViewModel()
 
     @Published var selection: SidebarDestination? = .overview
     @Published var isSettingsPresented: Bool = false
@@ -807,6 +810,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshNow(forceReload: Bool = false) async {
+        if AppVariant.isDev { return }
         if isSyncing {
             // Coalesce overlapping requests (watcher + timer) instead of dropping them,
             // and preserve whether the queued request actually needs a forced fetch.

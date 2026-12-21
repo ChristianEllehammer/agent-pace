@@ -134,7 +134,7 @@ public extension TrackedProvider {
 /// Tokens live only in the macOS Keychain, keyed by provider + opaque account ID.
 /// No credential is ever written to UserDefaults, snapshots, or provider JSON files.
 public enum ProviderCredentialStore {
-    private static let service = "com.christian.agentpace.provider-credentials"
+    private static let service = "com.christian.agentpace\(AppVariant.idSuffix).provider-credentials"
 
     private static func key(for account: ProviderAccount) -> String {
         "\(account.provider.rawValue):\(account.id)"
@@ -669,6 +669,7 @@ public enum StandaloneQuotaFetcher {
         accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults(),
         onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
+        if AppVariant.isDev { return (.unavailable, []) }
         let previous = SnapshotStore.loadSnapshot(now: now)
         let recentlyAttempted: Bool = {
             guard !forceRefresh, let previous, let generatedAt = previous.generatedAt else { return false }
@@ -1869,7 +1870,7 @@ public enum StandaloneQuotaFetcher {
     /// Disables legacy login-keychain modal interaction when `interactive == false` so background sync
     /// never blocks waiting for a Keychain ACL prompt.
     private static func readClaudeOAuthTokenFromKeychain(preferences: FetchPreferences, interactive: Bool = false) -> String? {
-        guard preferences.effectiveClaudeOAuth else { return nil }
+        guard !AppVariant.isDev, preferences.effectiveClaudeOAuth else { return nil }
         if !interactive {
             SecKeychainSetUserInteractionAllowed(false)
         }

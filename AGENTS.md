@@ -10,7 +10,7 @@ AgentPace is native SwiftUI macOS/iOS quota widgets plus a menu bar and Studio a
 
 Every change that affects anything a person sees or interacts with — the macOS app, Studio pages, onboarding, menu bar/popover, widgets, iPhone app and widgets, the website, or HTML mockups — **must include screenshots** before the work is reported complete. This is not optional and applies to small tweaks (copy, spacing, color, icons, layout) as well as new screens.
 
-**Never run `./build-and-install.sh`, launch the macOS app, or open `Simulator.app` on the host Mac during development.** Use the headless helper (`Scripts/dev-headless.sh`, see `CONTRIBUTING.md`): it builds into `build/headless/` and renders screenshots offscreen, so no windows, menu-bar items, or widget registrations appear on the host screen or overwrite the user's `/Applications/AgentPace.app`.
+**Never run `./build-and-install.sh`, launch the macOS app, or open `Simulator.app` on the host Mac during development.** The one exception is the "AgentPace Dev" copy from `Scripts/dev-app.sh` (own bundle id and storage, demo data only), which may run beside the installed app. Use the headless helper (`Scripts/dev-headless.sh`, see `CONTRIBUTING.md`): it builds into `build/headless/` and renders screenshots offscreen, so no windows, menu-bar items, or widget registrations appear on the host screen or overwrite the user's `/Applications/AgentPace.app`.
 
 For each UI/UX change:
 

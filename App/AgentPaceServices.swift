@@ -481,7 +481,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
     private let stateKey = "agentpace.alertState.v1"
 
     func requestAuthorizationIfNeeded() {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+        guard Bundle.main.bundleIdentifier != nil, !AppVariant.isDev else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -685,7 +685,7 @@ final class LocalSnapshotHTTPServer: @unchecked Sendable {
     private var tokenFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("AgentPace", isDirectory: true).appendingPathComponent(".server-token")
+        return base.appendingPathComponent(AppVariant.supportDirectoryName, isDirectory: true).appendingPathComponent(".server-token")
     }
 
     private func readPersistedToken() -> String? {
@@ -1004,6 +1004,7 @@ enum SystemIntegrationHelper {
     }
 
     static func setLaunchAtLogin(_ enabled: Bool) throws {
+        if AppVariant.isDev { throw CocoaError(.featureUnsupported) }
         if enabled {
             try SMAppService.mainApp.register()
         } else {
@@ -1012,6 +1013,7 @@ enum SystemIntegrationHelper {
     }
 
     static func installCLISymlink() throws -> String {
+        if AppVariant.isDev { throw CocoaError(.featureUnsupported) }
         let executable = Bundle.main.executablePath ?? "/Applications/AgentPace.app/Contents/MacOS/AgentPace"
         var exSt = stat()
         guard lstat(executable, &exSt) == 0,

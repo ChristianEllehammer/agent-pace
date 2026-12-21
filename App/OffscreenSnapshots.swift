@@ -230,9 +230,10 @@ enum OffscreenSnapshots {
         return 1
     }
 
-    private static func makeDemoModel(snapshot: PaceSnapshot, appearance: WidgetAppearanceMode) -> StudioViewModel {
+    static func makeDemoModel(
+        snapshot: PaceSnapshot, appearance: WidgetAppearanceMode, now: Date = fixtureNow
+    ) -> StudioViewModel {
         let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
-        let now = fixtureNow
         model.clockNow = now
         let demo = snapshot
         model.liveSnapshot = demo.isLiveData ? demo : PaceSnapshot(

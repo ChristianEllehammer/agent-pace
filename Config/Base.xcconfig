@@ -1,4 +1,7 @@
 // Shared build configuration. Local secrets live in Config/Local.xcconfig (gitignored).
+// Both empty for the real app. Scripts/dev-app.sh sets them to build "AgentPace Dev".
+AGENTPACE_BUNDLE_SUFFIX =
+AGENTPACE_NAME_SUFFIX =
 AGENTPACE_ANTIGRAVITY_CLIENT_ID =
 AGENTPACE_ANTIGRAVITY_CLIENT_SECRET =
 #include? "Local.xcconfig"
