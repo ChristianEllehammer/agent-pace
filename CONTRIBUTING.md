@@ -40,6 +40,28 @@ Local install / widget registration:
 ./build-and-install.sh
 ```
 
+## Headless Build & Screenshots
+
+Agents and contributors doing UI/screenshot verification should keep builds and captures off the host desktop and out of `/Applications` by using `Scripts/dev-headless.sh`. It builds into `build/headless/` and renders real SwiftUI/AppKit views in a never-ordered offscreen window with demo data, so nothing appears on screen, the host's running `/Applications/AgentPace.app` (and widgets) is untouched, and no widget/LaunchAgent registration happens.
+
+No extra tooling or large downloads are needed beyond Xcode. `snapshot` and `showcase` auto-rebuild when sources are newer than the built binary:
+
+```bash
+Scripts/dev-headless.sh build
+Scripts/dev-headless.sh surfaces
+Scripts/dev-headless.sh snapshot studio build/screenshots/studio-light.png --light
+Scripts/dev-headless.sh snapshot settings:appearance build/screenshots/settings-dark.png --dark --scenario realistic
+Scripts/dev-headless.sh snapshot onboarding:providers build/screenshots/onboarding-providers-light.png --light
+Scripts/dev-headless.sh snapshot popover:list build/screenshots/popover-list-light.png --light
+Scripts/dev-headless.sh showcase build/screenshots/showcase-light.png --demo
+Scripts/dev-headless.sh showcase build/screenshots/showcase-dark.png --demo --dark
+Scripts/dev-headless.sh ios-screenshot build/screenshots/ios.png   # headless simctl, no Simulator.app
+```
+
+`--scenario empty` renders empty states (`burningHot` and `freshReset` are also available). Offscreen snapshots use the fixed demo fixture at 2x by default; pass `--scale 1` for 1x.
+
+Offscreen rendering covers SwiftUI/AppKit screens, Settings, onboarding, popovers, and widgets. It does not exercise real mouse interaction, Notification Center widget rendering, or menu-bar popover runtime; for those rare checks use CI or a separate machine rather than launching the app on the user's desktop.
+
 ## Website Checks
 
 The site in `site/` is static HTML/CSS/JS with no build step and no external requests.

@@ -32,7 +32,7 @@ enum ProviderConnectionError: LocalizedError {
         case .keychainWriteFailed:
             return "Couldn’t save the key in your Keychain."
         case .credentialFreeMode:
-            return "Credential-free mode is on. Turn it off in Sync & Security to connect."
+            return "Credential-free mode is on. Turn it off in Security to connect."
         }
     }
 }
@@ -528,11 +528,11 @@ struct ProviderConnectionSheet: View {
                 Text("Credential-free mode is on")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(StudioTheme.ink)
-                Text("Turn it off in Sync & Security to sign in to OpenRouter. AgentPace stores the connection key in your Keychain.")
+                Text("Turn it off in Security to sign in to OpenRouter. AgentPace stores the connection key in your Keychain.")
                     .font(.system(size: 12))
                     .foregroundStyle(StudioTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Open Sync & Security") {
+                Button("Open Security") {
                     model.openSettings(.security)
                     dismiss()
                 }

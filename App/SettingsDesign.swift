@@ -50,7 +50,7 @@ enum SettingsTheme {
 }
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general, appearance, menuBar, alerts, security, about
+    case general, appearance, menuBar, alerts, sync, security, about
 
     var id: String { rawValue }
 
@@ -60,7 +60,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .appearance: return "Appearance"
         case .menuBar: return "Menu Bar"
         case .alerts: return "Alerts"
-        case .security: return "Sync & Security"
+        case .sync: return "Sync"
+        case .security: return "Security"
         case .about: return "About"
         }
     }
@@ -71,6 +72,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .appearance: return "paintpalette"
         case .menuBar: return "menubar.rectangle"
         case .alerts: return "bell"
+        case .sync: return "arrow.triangle.2.circlepath"
         case .security: return "lock.shield"
         case .about: return "info.circle"
         }
@@ -79,15 +81,17 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     var searchKeywords: String {
         switch self {
         case .general:
-            return "general startup refresh setup guide preferences portable export import cli command line login"
+            return "general startup setup guide preferences portable export import cli command line login"
         case .appearance:
             return "appearance widgets theme color scheme light dark system palette preview presets labels markers"
         case .menuBar:
             return "menu bar status item status bar popover pin account style delta pace"
         case .alerts:
             return "notifications alerts thresholds warning critical pace reset sound provider overrides"
+        case .sync:
+            return "sync auto refresh interval polling launch agent low power snapshot iphone json background"
         case .security:
-            return "sync security privacy credential free keychain oauth snapshot data sources"
+            return "security privacy credential free keychain oauth data sources"
         case .about:
             return "about version updates release channel links GitHub sponsor credits"
         }
@@ -102,7 +106,7 @@ struct SettingsNavGroup: Identifiable {
     static let all: [SettingsNavGroup] = [
         SettingsNavGroup(id: "preferences", heading: nil, pages: [.general, .appearance]),
         SettingsNavGroup(id: "device", heading: "Device", pages: [.menuBar, .alerts]),
-        SettingsNavGroup(id: "data", heading: "Data", pages: [.security]),
+        SettingsNavGroup(id: "data", heading: "Data", pages: [.sync, .security]),
         SettingsNavGroup(id: "more", heading: nil, pages: [.about]),
     ]
 }
@@ -607,10 +611,7 @@ enum SettingsSearchIndex {
         // General
         .init(id: "general-setup", page: .general, targetID: "general-setup", title: "Guided setup", keywords: "onboarding setup guide resume replay start walkthrough"),
         .init(id: "general-login", page: .general, targetID: "general-login", title: "Start AgentPace at login", keywords: "login item startup launch open"),
-        .init(id: "general-refresh", page: .general, targetID: "general-refresh", title: "Refresh interval", keywords: "polling frequency minutes launch agent auto sync"),
         .init(id: "general-auto-update", page: .general, targetID: "general-auto-update", title: "Check for updates automatically", keywords: "automatic update check github launch daily background update button release"),
-        .init(id: "general-low-power", page: .general, targetID: "general-low-power", title: "Low Power Mode throttle", keywords: "battery background sync 30 minutes"),
-        .init(id: "general-launchagent", page: .general, targetID: "general-launchagent", title: "Background Auto-Sync LaunchAgent", keywords: "install disable daemon widgets closed"),
         .init(id: "general-portable", page: .general, targetID: "general-portable", title: "Portable preferences", keywords: "export import json backup settings"),
         .init(id: "general-cli", page: .general, targetID: "general-cli", title: "Install agentpace CLI", keywords: "command line symlink terminal shell"),
 
@@ -670,12 +671,17 @@ enum SettingsSearchIndex {
         .init(id: "alerts-preview", page: .alerts, targetID: "alerts-preview", title: "Preview notification", keywords: "test notification bell sound"),
         .init(id: "alerts-provider-overrides", page: .alerts, targetID: "alerts-provider-overrides", title: "Provider overrides", keywords: "per provider threshold alerts custom off"),
 
-        // Sync & Security
+        // Sync
+        .init(id: "sync-refresh", page: .sync, targetID: "sync-refresh", title: "Refresh interval", keywords: "polling frequency minutes launch agent auto sync"),
+        .init(id: "sync-low-power", page: .sync, targetID: "sync-low-power", title: "Low Power Mode throttle", keywords: "battery background sync 30 minutes"),
+        .init(id: "sync-launchagent", page: .sync, targetID: "sync-launchagent", title: "Background Auto-Sync LaunchAgent", keywords: "install disable daemon widgets closed"),
+        .init(id: "sync-copy-snapshot", page: .sync, targetID: "sync-copy-snapshot", title: "Copy Snapshot JSON for iPhone", keywords: "snapshot json iphone clipboard copy"),
+
+        // Security
         .init(id: "security-credential-free", page: .security, targetID: "security-credential-free", title: "Credential-free mode", keywords: "privacy keychain credentials logs caches"),
         .init(id: "security-claude-oauth", page: .security, targetID: "security-claude-oauth", title: "Direct Claude OAuth", keywords: "claude keychain credential file"),
         .init(id: "security-authorize-claude", page: .security, targetID: "security-authorize-claude", title: "Authorize Claude Keychain Access", keywords: "claude keychain authorize"),
         .init(id: "security-details", page: .security, targetID: "security-details", title: "Security protections", keywords: "browser cookies sandbox hardened runtime third-party snapshot permissions"),
-        .init(id: "security-copy-snapshot", page: .security, targetID: "security-copy-snapshot", title: "Copy Snapshot JSON for iPhone", keywords: "snapshot json iphone clipboard copy"),
 
         // About
         .init(id: "about-version", page: .about, targetID: "about-version", title: "Version and updates", keywords: "check for updates release available download"),
