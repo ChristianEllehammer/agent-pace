@@ -1901,6 +1901,9 @@ struct AboutSettingsPage: View {
 
                             FlowLayout(spacing: 6) {
                                 AboutPill(text: AppUpdateChecker.buildKindLabel, color: buildKindColor)
+                                if AppVariant.isProfileBuild && !AppVariant.profile.isEmpty {
+                                    AboutPill(text: "Profile: \(AppVariant.profile)", color: SettingsTheme.primary)
+                                }
                                 AboutPill(text: "macOS 14+", color: SettingsTheme.success)
                                 AboutPill(text: "iOS 17+", color: SettingsTheme.primary)
                                 AboutPill(text: "No dependencies", color: SettingsTheme.muted)

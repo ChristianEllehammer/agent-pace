@@ -1,27 +1,261 @@
 #!/bin/bash
-# Builds "AgentPace Dev" into build/dev-app/: its own bundle id and storage, demo data only.
-# It runs beside the installed AgentPace and never touches it.
+# Build and run labelled AgentPace profiles beside the installed /Applications/AgentPace.app.
+# Each profile has its own app name, bundle id, storage and Keychain service, shows demo data
+# only, and never touches the installed app or another profile.
 #
-#   Scripts/dev-app.sh            build
-#   Scripts/dev-app.sh run        build, then start it
+# From a checkout:
+#   Scripts/dev-app.sh [build] [profile]   build (profile defaults to the current branch)
+#   Scripts/dev-app.sh run [profile]       build, then open it
+#   Scripts/dev-app.sh list                show installed and local builds, and which are running
+#
+# Installed as ~/.local/bin/agentpace-build (same script, checkout-folder argument):
+#   agentpace-build [checkout-folder] [profile-name]   build and open
+#   agentpace-build list                               show builds and which are running
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DERIVED="$ROOT/build/dev-app"
-APP="$DERIVED/Build/Products/Release/AgentPace.app"
-mkdir -p "$DERIVED"
-touch "$DERIVED/.metadata_never_index"
-if ! xcodebuild -project "$ROOT/AgentPace.xcodeproj" -scheme AgentPace -configuration Release \
-  -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DERIVED" \
-  ONLY_ACTIVE_ARCH=YES COMPILER_INDEX_STORE_ENABLE=NO \
-  AGENTPACE_BUNDLE_SUFFIX=.dev AGENTPACE_NAME_SUFFIX=' Dev' \
-  CODE_SIGN_IDENTITY='-' DEVELOPMENT_TEAM='' CODE_SIGNING_REQUIRED=NO \
-  build >"$DERIVED/xcodebuild.log" 2>&1; then
-  tail -n 60 "$DERIVED/xcodebuild.log" >&2
-  exit 1
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT=""
+if [[ -f "$SCRIPT_DIR/../AgentPace.xcodeproj/project.pbxproj" && -f "$SCRIPT_DIR/../App/Info.plist" ]]; then
+  REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 fi
-id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
-# Never start a build that would pass for the installed app.
-[[ "$id" == com.christian.agentpace.dev ]] || { echo "dev-app: unexpected bundle id $id" >&2; exit 1; }
-echo "Built $APP"
-[[ "${1:-}" == run ]] && open -n -g "$APP"
-exit 0
+PROFILES_ROOT="${AGENTPACE_PROFILES_ROOT:-$HOME/Library/Application Support/AgentPace builds}"
+INSTALLED_APP="${AGENTPACE_INSTALLED_APP:-/Applications/AgentPace.app}"
+PROG="$(basename "$0")"
+
+die() { echo "$PROG: $*" >&2; exit 1; }
+
+usage() {
+  cat <<EOF
+usage: agentpace-build [checkout-folder] [profile-name]   build and open a profile
+       agentpace-build list                               show builds and which are running
+
+In a checkout:
+  Scripts/dev-app.sh [build] [profile]   build only (profile defaults to the current branch)
+  Scripts/dev-app.sh run [profile]       build and open
+  Scripts/dev-app.sh list                show builds and which are running
+EOF
+}
+
+plist_value() {
+  /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true
+}
+
+slug_for() {
+  local slug
+  slug="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+  if [[ -z "$slug" ]]; then slug="profile"; fi
+  printf '%s' "$slug"
+}
+
+default_profile() {
+  local checkout="$1" branch
+  branch="$(git -C "$checkout" branch --show-current 2>/dev/null || true)"
+  if [[ -n "$branch" ]]; then
+    printf '%s' "$branch" | sed 's#[\\/]#-#g'
+  else
+    basename "$checkout"
+  fi
+}
+
+app_executable() {
+  local app="$1" exe
+  exe="$(plist_value "$app" CFBundleExecutable)"
+  [[ -n "$exe" ]] || exe="AgentPace"
+  printf '%s/Contents/MacOS/%s\n' "$app" "$exe"
+}
+
+running_pid() {
+  local app="$1" exe
+  [[ -d "$app" ]] || return 0
+  exe="$(app_executable "$app")"
+  ps -axww -o pid=,command= | awk -v exe="$exe" '
+    {
+      line = $0
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", line)
+      if (substr(line, 1, 1) == "\"") line = substr(line, 2)
+      if (found == "" &&
+          substr(line, 1, length(exe)) == exe &&
+          index(line, "--sync-once") == 0 &&
+          index(line, "--export-snapshot") == 0 &&
+          index(line, "--export-showcase") == 0 &&
+          index(line, "--list-snapshots") == 0) { found = $1 }
+    }
+    END { if (found != "") print found }
+  '
+}
+
+resolve_version() {
+  local checkout="$1" sha args=() version
+  version="0.0.0-alpha.local"
+  if git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 && [[ -f "$checkout/Scripts/release_version.py" ]]; then
+    sha="$(git -C "$checkout" rev-parse --short=7 HEAD)"
+    args=(--channel dev --sha "$sha")
+    if [[ -n "$(git -C "$checkout" status --porcelain 2>/dev/null || true)" ]]; then
+      args+=(--dirty)
+    fi
+    version="$(python3 "$checkout/Scripts/release_version.py" resolve "${args[@]}" | awk -F= '$1=="version" {print $2}')"
+  fi
+  [[ -n "$version" ]] || die "could not resolve developer build version"
+  printf '%s' "$version"
+}
+
+build_profile() {
+  local checkout="$1" profile="$2" should_run="$3"
+  [[ -n "$profile" ]] || die "profile name cannot be empty"
+  if printf '%s' "$profile" | grep -Eq '[:<>"&/\\]'; then
+    die "profile name cannot contain slashes, colons, quotes, ampersands, or angle brackets"
+  fi
+  local checkout_abs
+  checkout_abs="$(cd "$checkout" && pwd)" || die "checkout folder not found: $checkout"
+  [[ -f "$checkout_abs/AgentPace.xcodeproj/project.pbxproj" ]] || die "$checkout_abs is not an AgentPace checkout"
+  if ! grep -q 'AGENTPACE_BUNDLE_SUFFIX' "$checkout_abs/AgentPace.xcodeproj/project.pbxproj"; then
+    die "this checkout does not support labelled local builds yet; update it to main first"
+  fi
+
+  local slug profile_dir app_name app_dest app_src derived log version build_num pid
+  slug="$(slug_for "$profile")"
+  profile_dir="$PROFILES_ROOT/$slug"
+  app_name="AgentPace Dev ($profile).app"
+  app_dest="$profile_dir/$app_name"
+  pid="$(running_pid "$app_dest")"
+  if [[ -n "$pid" ]]; then
+    echo "The '$profile' build is already open (pid $pid). Quit it first, or pass another profile name." >&2
+    exit 1
+  fi
+
+  version="$(resolve_version "$checkout_abs")"
+  build_num="$(date -u +%Y%m%d%H%M)"
+  derived="$checkout_abs/build/dev-app/$slug"
+  log="$derived/xcodebuild.log"
+  app_src="$derived/Build/Products/Release/AgentPace-Dev-$slug.app"
+  echo "Building AgentPace Dev ($profile) $version from $checkout_abs..."
+  mkdir -p "$derived"
+  touch "$derived/.metadata_never_index"
+  if ! xcodebuild \
+    -project "$checkout_abs/AgentPace.xcodeproj" \
+    -scheme AgentPace \
+    -configuration Release \
+    -destination 'platform=macOS,arch=arm64' \
+    -derivedDataPath "$derived" \
+    ONLY_ACTIVE_ARCH=YES \
+    COMPILER_INDEX_STORE_ENABLE=NO \
+    AGENTPACE_VARIANT=dev \
+    AGENTPACE_PROFILE="$profile" \
+    AGENTPACE_PROFILE_SLUG="$slug" \
+    AGENTPACE_BUNDLE_SUFFIX=".dev.$slug" \
+    AGENTPACE_NAME_SUFFIX=" Dev ($profile)" \
+    AGENTPACE_PRODUCT_SUFFIX="-Dev-$slug" \
+    MARKETING_VERSION="$version" \
+    CURRENT_PROJECT_VERSION="$build_num" \
+    CODE_SIGN_IDENTITY='-' \
+    DEVELOPMENT_TEAM='' \
+    CODE_SIGNING_REQUIRED=NO \
+    build >"$log" 2>&1; then
+    echo "Build failed. Last lines of $log:" >&2
+    tail -n 80 "$log" >&2
+    exit 1
+  fi
+  [[ -d "$app_src" ]] || die "build finished but $app_src is missing"
+
+  local built_id
+  built_id="$(plist_value "$app_src" CFBundleIdentifier)"
+  if [[ "$built_id" != "com.christian.agentpace.dev.$slug" ]]; then
+    die "unexpected bundle id '$built_id' (expected com.christian.agentpace.dev.$slug)"
+  fi
+
+  mkdir -p "$profile_dir"
+  local staged="$profile_dir/.new-$app_name"
+  rm -rf "$staged"
+  ditto "$app_src" "$staged"
+  if ! codesign --verify --deep --strict "$staged" >/dev/null 2>&1; then
+    rm -rf "$staged"
+    die "staged app failed signature verification"
+  fi
+  local old_app
+  for old_app in "$profile_dir"/*.app; do
+    if [[ -d "$old_app" ]]; then rm -rf "$old_app"; fi
+  done
+  mv "$staged" "$app_dest"
+  printf '%s\n' "$checkout_abs" > "$profile_dir/source"
+  printf '%s\n' "$profile" > "$profile_dir/profile"
+
+  echo "Built $app_dest ($version)"
+  if [[ "$should_run" == "1" ]]; then
+    open -n "$app_dest"
+    echo "Opened '$profile' — $(plist_value "$app_dest" CFBundleDisplayName) from $checkout_abs"
+  fi
+}
+
+print_build_row() {
+  local label="$1" app="$2" source="$3"
+  if [[ ! -d "$app" ]]; then
+    printf '%-20s %-30s %-28s %-16s %s\n' "$label" "-" "-" "not installed" "-"
+    return
+  fi
+  local name version pid state branch
+  name="$(plist_value "$app" CFBundleDisplayName)"
+  version="$(plist_value "$app" CFBundleShortVersionString)"
+  pid="$(running_pid "$app")"
+  state="not running"
+  if [[ -n "$pid" ]]; then state="running ($pid)"; fi
+  branch=""
+  if [[ -n "$source" && -d "$source" ]]; then
+    branch="$(git -C "$source" branch --show-current 2>/dev/null || true)"
+    source="$source${branch:+ ($branch)}"
+  fi
+  printf '%-20s %-30s %-28s %-16s %s\n' "$label" "$name" "$version" "$state" "$source"
+}
+
+list_builds() {
+  printf '%-20s %-30s %-28s %-16s %s\n' "PROFILE" "APP" "VERSION" "STATE" "SOURCE"
+  print_build_row "installed" "$INSTALLED_APP" ""
+  [[ -d "$PROFILES_ROOT" ]] || return 0
+  local rows dir app slug
+  rows="$(mktemp "${TMPDIR:-/tmp}/agentpace-builds.XXXXXX")"
+  for dir in "$PROFILES_ROOT"/*; do
+    [[ -d "$dir" ]] || continue
+    app=""
+    for candidate in "$dir"/*.app; do
+      if [[ -d "$candidate" ]]; then app="$candidate"; break; fi
+    done
+    [[ -n "$app" ]] || continue
+    slug="$(basename "$dir")"
+    print_build_row "$slug" "$app" "$(cat "$dir/source" 2>/dev/null || true)" >> "$rows"
+  done
+  sort "$rows"
+  rm -f "$rows"
+}
+
+if [[ -n "$REPO_ROOT" ]]; then
+  case "${1:-build}" in
+    -h|--help|help) usage ;;
+    list|status)
+      [[ $# -le 1 ]] || die "usage: dev-app.sh list"
+      list_builds
+      ;;
+    build)
+      [[ $# -le 2 ]] || die "usage: dev-app.sh build [profile]"
+      build_profile "$REPO_ROOT" "${2:-$(default_profile "$REPO_ROOT")}" 0
+      ;;
+    run)
+      [[ $# -le 2 ]] || die "usage: dev-app.sh run [profile]"
+      build_profile "$REPO_ROOT" "${2:-$(default_profile "$REPO_ROOT")}" 1
+      ;;
+    *) die "unknown command: $1 (try --help)" ;;
+  esac
+else
+  case "${1:-}" in
+    -h|--help|help) usage; exit 0 ;;
+    list|status)
+      [[ $# -le 1 ]] || die "usage: agentpace-build list"
+      list_builds
+      ;;
+    *)
+      checkout="${1:-$(pwd)}"
+      if [[ ! -d "$checkout" ]]; then die "checkout folder not found: $checkout"; fi
+      checkout_abs="$(cd "$checkout" && pwd)"
+      profile="${2:-$(default_profile "$checkout_abs")}"
+      build_profile "$checkout_abs" "$profile" 1
+      ;;
+  esac
+fi

@@ -529,7 +529,7 @@
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.christian.agentpace$(AGENTPACE_BUNDLE_SUFFIX)";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = "$(TARGET_NAME)$(AGENTPACE_PRODUCT_SUFFIX)";
 				SDKROOT = macosx;
 			};
 			name = Debug;
@@ -543,7 +543,7 @@
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.christian.agentpace$(AGENTPACE_BUNDLE_SUFFIX)";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = "$(TARGET_NAME)$(AGENTPACE_PRODUCT_SUFFIX)";
 				SDKROOT = macosx;
 			};
 			name = Release;

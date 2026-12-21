@@ -113,7 +113,7 @@ struct AgentPaceApp: App {
     @NSApplicationDelegateAdaptor(AgentPaceAppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("AgentPace", id: "studio") {
+        WindowGroup(AppVariant.displayName, id: "studio") {
             StudioRootView(model: StudioViewModel.shared)
                 .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
                 .task {
@@ -219,7 +219,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             guard key != lastRenderKey else { return }
             lastRenderKey = key
             statusItem?.button?.title = ""
-            statusItem?.button?.toolTip = "AgentPace: All Accounts"
+            statusItem?.button?.toolTip = "\(AppVariant.displayName): All Accounts"
             statusItem?.button?.image = MenuBarLabelRenderer.renderAppIcon(style: iconStyle)
             return
         }
@@ -228,7 +228,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             lastRenderKey = ""
             statusItem?.button?.image = nil
             statusItem?.button?.title = "--"
-            statusItem?.button?.toolTip = "AgentPace: No quota data"
+            statusItem?.button?.toolTip = "\(AppVariant.displayName): No quota data"
             return
         }
         let sPct = quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
@@ -291,7 +291,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
 
     func openStudioWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        for win in NSApp.windows where !(win is NSPanel) && win.title == "AgentPace" {
+        for win in NSApp.windows where !(win is NSPanel) && win.title == AppVariant.displayName {
             win.makeKeyAndOrderFront(nil)
             return
         }
@@ -304,7 +304,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
                 .frame(minWidth: 960, idealWidth: 1080, minHeight: 700, idealHeight: 820)
         )
         let win = NSWindow(contentViewController: host)
-        win.title = "AgentPace"
+        win.title = AppVariant.displayName
         win.setContentSize(NSSize(width: 1080, height: 820))
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.isReleasedWhenClosed = false
@@ -315,11 +315,11 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
 
     private func installNativeMenuItems() {
         guard let mainMenu = NSApp.mainMenu else { return }
-        if mainMenu.items.contains(where: { $0.title == "AgentPace" && $0 != mainMenu.items.first }) {
+        if mainMenu.items.contains(where: { $0.title == AppVariant.displayName && $0 != mainMenu.items.first }) {
             return
         }
-        let item = NSMenuItem(title: "AgentPace", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "AgentPace")
+        let item = NSMenuItem(title: AppVariant.displayName, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: AppVariant.displayName)
 
         let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         updateItem.target = self

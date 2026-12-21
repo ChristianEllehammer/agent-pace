@@ -1,12 +1,57 @@
 import Foundation
 import OSLog
 
-/// "AgentPace Dev" runs beside the installed app. It shows demo data, keeps its own storage,
-/// and never reads real provider accounts or installs anything that outlives it.
+/// Labelled local builds (for example "AgentPace Dev (feature-x)") run beside the installed
+/// app. They show demo data, keep their own storage, and never read real provider accounts,
+/// check for updates, or install anything that outlives them.
 public enum AppVariant {
-    public static let isDev = (Bundle.main.bundleIdentifier ?? "").split(separator: ".").contains("dev")
-    static var idSuffix: String { isDev ? ".dev" : "" }
-    static var supportDirectoryName: String { isDev ? "AgentPace Dev" : "AgentPace" }
+    private static let bundleIdentifier = Bundle.main.bundleIdentifier ?? ""
+    private static let legacyDevSegment = bundleIdentifier.split(separator: ".").contains("dev")
+
+    private static func info(_ key: String) -> String {
+        (Bundle.main.object(forInfoDictionaryKey: key) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    public static let variantName = info("AgentPaceVariant")
+    public static let profile = info("AgentPaceProfile")
+    public static let profileSlug = info("AgentPaceProfileSlug")
+    private static let infoBundleSuffix = info("AgentPaceBundleSuffix")
+
+    public static let isProfileBuild = variantName == "dev" || (variantName.isEmpty && legacyDevSegment)
+    public static let isHeadless = variantName == "headless"
+    /// True for every local non-installed build: demo data only and its own storage.
+    public static let isDev = isProfileBuild || isHeadless
+
+    static var idSuffix: String {
+        if !infoBundleSuffix.isEmpty { return infoBundleSuffix }
+        return legacyDevSegment ? ".dev" : ""
+    }
+
+    public static var displayName: String {
+        if isProfileBuild {
+            return profile.isEmpty ? "AgentPace Dev" : "AgentPace Dev (\(profile))"
+        }
+        if isHeadless { return "AgentPace Headless" }
+        return "AgentPace"
+    }
+
+    static var supportDirectoryName: String {
+        if isProfileBuild {
+            let identifier = profileSlug.isEmpty ? profile : profileSlug
+            return identifier.isEmpty ? "AgentPace Dev" : "AgentPace Dev-\(identifier)"
+        }
+        if isHeadless { return "AgentPace Headless" }
+        return "AgentPace"
+    }
+
+    static var configDirectoryName: String {
+        if isProfileBuild {
+            return profileSlug.isEmpty ? "agentpace-dev" : "agentpace-dev-\(profileSlug)"
+        }
+        if isHeadless { return "agentpace-headless" }
+        return "agentpace"
+    }
 }
 
 public enum SnapshotPaths {
@@ -57,7 +102,8 @@ public enum SnapshotPaths {
 
     public static var localConfigDirectoryURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(AppVariant.isDev ? ".config/agentpace-dev" : ".config/agentpace", isDirectory: true)
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent(AppVariant.configDirectoryName, isDirectory: true)
     }
 
     public static var claudeLocalCacheURL: URL {
