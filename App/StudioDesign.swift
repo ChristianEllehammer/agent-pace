@@ -349,7 +349,7 @@ extension StudioViewModel {
             isLiveData: liveSnapshot.isLiveData,
             settings: displaySettings,
             customProviders: liveSnapshot.customProviders
-        ).projected(at: clockNow)
+        ).naming(accounts).projected(at: clockNow)
         studioSnapshotCacheEntry = StudioSnapshotCacheEntry(
             live: liveSnapshot,
             settings: displaySettings,
@@ -366,8 +366,8 @@ extension StudioViewModel {
     }
 
     func label(_ quota: ProviderQuota) -> String {
-        if quota.isDefaultAccount { return "Primary" }
-        return accounts.first { $0.id == quota.id }?.displayName ?? quota.accountLabel ?? "Account"
+        return accounts.first { $0.id == quota.id }?.shortName
+            ?? quota.accountLabel ?? (quota.isDefaultAccount ? "Primary" : "Account")
     }
 
     func openAccount(_ id: String, provider: TrackedProvider) {
@@ -420,7 +420,7 @@ struct StudioSidebarView: View {
     }
     private var matches: [ProviderAccount] {
         guard !query.isEmpty else { return [] }
-        return model.accounts.filter { !$0.isDefault && $0.displayName.localizedCaseInsensitiveContains(query) }
+        return model.accounts.filter { (!$0.isDefault || $0.customName != nil) && $0.displayName.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {

@@ -111,7 +111,7 @@ struct MenuBarPopoverView: View {
                 if model.displaySettings.showProviderIcons { ProviderIconView(provider: a.provider, size: 18) }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(a.provider.displayName).font(.system(size: 12, weight: .semibold))
-                    Text(a.isDefault ? "Primary" : a.displayName)
+                    Text(a.shortName)
                         .font(.system(size: 10.5)).foregroundStyle(StudioTheme.muted)
                 }
             }.frame(width: 112, alignment: .leading)

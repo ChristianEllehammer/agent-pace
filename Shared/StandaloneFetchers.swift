@@ -758,7 +758,7 @@ public enum StandaloneQuotaFetcher {
             isLiveData: !map.isEmpty,
             settings: displaySettings,
             customProviders: discoveredCustomProviders
-        )
+        ).naming(accounts)
         return (snapshot, results)
     }
 

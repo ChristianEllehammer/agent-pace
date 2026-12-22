@@ -500,7 +500,7 @@ struct ProviderConnectionSheet: View {
                 Text(provider == .openrouter ? "Connect \(provider.displayName)" : "Set usage for \(provider.displayName)")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(StudioTheme.ink)
-                Text(account.isDefault ? account.displayName : account.accountDisplayTitle)
+                Text(account.accountDisplayTitle)
                     .font(.system(size: 12))
                     .foregroundStyle(StudioTheme.muted)
             }

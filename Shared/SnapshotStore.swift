@@ -794,7 +794,7 @@ public enum SnapshotStore {
             }
             let updatedAt = Date(timeIntervalSince1970: updatedAtEpoch)
             let accountLabel: String? = {
-                guard accountID != prov.rawValue, let raw = item.accountLabel else { return nil }
+                guard let raw = item.accountLabel else { return nil }
                 let scalars = raw.unicodeScalars.filter { scalar in
                     scalar.value >= 0x20 && scalar.value != 0x7F && !(0x80...0x9F).contains(scalar.value)
                 }
@@ -916,14 +916,31 @@ public enum SnapshotStore {
     /// Atomically writes ONLY sanitized numeric quota metrics (no tokens, emails, provider account IDs, or spend)
     /// with strict `0600` owner-only permissions and symlink protection.
     @discardableResult
-    public static func saveNormalizedSnapshot(_ snapshot: PaceSnapshot, forceWrite: Bool = false) throws -> Bool {
-        let data = try encodeNormalized(snapshot)
+    public static func saveNormalizedSnapshot(
+        _ snapshot: PaceSnapshot,
+        forceWrite: Bool = false,
+        names: (() -> [ProviderAccount])? = nil
+    ) throws -> Bool {
         #if os(macOS)
         let dst = SnapshotPaths.hostNormalizedSnapshotURL
         #else
         let dst = SnapshotPaths.widgetInternalSnapshotURL
         #endif
-        return try writeNormalizedSnapshot(data, to: dst, forceWrite: forceWrite)
+        return try writeSnapshot(snapshot, to: dst, forceWrite: forceWrite, names: names)
+    }
+
+    /// `names` is read while the publication lock is held, so a save that started before
+    /// a rename cannot bring the old name back.
+    static func writeSnapshot(
+        _ snapshot: PaceSnapshot,
+        to dst: URL,
+        forceWrite: Bool,
+        names: (() -> [ProviderAccount])?
+    ) throws -> Bool {
+        try withSnapshotLock(for: dst) {
+            let named = names.map { snapshot.naming($0()) } ?? snapshot
+            return try writeLocked(encodeNormalized(named), to: dst, forceWrite: forceWrite)
+        }
     }
 
     public static func removeSnapshot() {
@@ -988,22 +1005,47 @@ public enum SnapshotStore {
         return try body()
     }
 
-    static func writeNormalizedSnapshot(_ data: Data, to dst: URL, forceWrite: Bool) throws -> Bool {
-        try withSnapshotLock(for: dst) {
-            if !forceWrite, let existing = readBoundedRegularFile(at: dst) {
-                if existing == data {
-                    return false
-                }
-                if let existingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: existing).generatedAtEpoch,
-                   let incomingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: data).generatedAtEpoch,
-                   incomingStamp < existingStamp,
-                   decodeNormalized(data: existing, now: Date()) != nil {
-                    return false
-                }
-            }
+    /// Applies account names to the stored snapshot, keeping whatever readings are newest on disk.
+    @discardableResult
+    public static func renameStoredReadings(_ accounts: [ProviderAccount]) throws -> Bool {
+        #if os(macOS)
+        let dst = SnapshotPaths.hostNormalizedSnapshotURL
+        #else
+        let dst = SnapshotPaths.widgetInternalSnapshotURL
+        #endif
+        return try renameReadings(at: dst, accounts: accounts)
+    }
 
+    static func renameReadings(at dst: URL, accounts: [ProviderAccount]) throws -> Bool {
+        try withSnapshotLock(for: dst) {
+            guard let existing = readBoundedRegularFile(at: dst),
+                  let snapshot = decodeNormalized(data: existing, now: Date()) else { return false }
+            let data = try encodeNormalized(snapshot.naming(accounts))
+            guard data != existing else { return false }
             return try publishSnapshotLocked(data, to: dst, replaceExisting: true)
         }
+    }
+
+    static func writeNormalizedSnapshot(_ data: Data, to dst: URL, forceWrite: Bool) throws -> Bool {
+        try withSnapshotLock(for: dst) {
+            try writeLocked(data, to: dst, forceWrite: forceWrite)
+        }
+    }
+
+    private static func writeLocked(_ data: Data, to dst: URL, forceWrite: Bool) throws -> Bool {
+        if !forceWrite, let existing = readBoundedRegularFile(at: dst) {
+            if existing == data {
+                return false
+            }
+            if let existingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: existing).generatedAtEpoch,
+               let incomingStamp = try? JSONDecoder().decode(FreshnessProbe.self, from: data).generatedAtEpoch,
+               incomingStamp < existingStamp,
+               decodeNormalized(data: existing, now: Date()) != nil {
+                return false
+            }
+        }
+
+        return try publishSnapshotLocked(data, to: dst, replaceExisting: true)
     }
 
     static func migrateLegacySnapshot(from local: URL, to shared: URL, now: Date = Date()) {

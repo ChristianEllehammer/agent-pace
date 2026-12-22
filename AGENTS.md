@@ -39,7 +39,7 @@ Privacy: use demo or sample data. Never capture real credentials, tokens, emails
   # After the change:
   Scripts/dev-headless.sh snapshot studio build/screenshots/studio-after-light.png --light
   ```
-  Surfaces include `studio`, `providers`, `provider:<id>`, `widgets`, `pacing`, `settings:<general|appearance|menuBar|alerts|sync|security|about>`, `onboarding:<welcome|providers|menuBar|background|finish>`, and `popover` / `popover:list`. Options: `--light` / `--dark`, `--scenario realistic|burningHot|freshReset|empty`, `--width`, `--height`, `--scale`. Widget showcase changes can be rendered directly:
+  Surfaces include `studio`, `providers`, `provider:<id>`, `widgets`, `pacing`, `settings:<general|appearance|menuBar|alerts|sync|security|about>`, `onboarding:<welcome|providers|menuBar|background|finish>`, and `popover` / `popover:list`, `accounts:<id>`, `account-name:<new|rename>`. Options: `--demo-accounts`, `--light` / `--dark`, `--scenario realistic|burningHot|freshReset|empty`, `--width`, `--height`, `--scale`. Widget showcase changes can be rendered directly:
   ```bash
   Scripts/dev-headless.sh showcase build/screenshots/showcase-light.png --demo
   Scripts/dev-headless.sh showcase build/screenshots/showcase-dark.png --demo --dark
