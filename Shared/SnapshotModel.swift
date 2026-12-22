@@ -397,7 +397,10 @@ public struct ProviderAccount: Codable, Sendable, Equatable, Identifiable, Hasha
         let trimmed = String(String.UnicodeScalarView(scalars))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return isDefault ? provider.displayName : "" }
-        return String(trimmed.prefix(32))
+        // Characters can be many bytes each; an oversized name would make the snapshot unreadable.
+        var name = String(trimmed.prefix(32))
+        while name.utf8.count > 128 { name.removeLast() }
+        return name
     }
 
     private static func normalizedOptional(_ raw: String?) -> String? {

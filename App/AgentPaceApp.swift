@@ -39,7 +39,7 @@ enum AgentPaceEntryPoint {
                 if snapshot.isLiveData {
                     let changed: Bool
                     do {
-                        changed = try SnapshotStore.saveNormalizedSnapshot(snapshot, forceWrite: forceReload)
+                        changed = try SnapshotStore.saveNormalizedSnapshot(snapshot, forceWrite: forceReload, names: ProviderAccountStore.loadFromDefaults)
                     } catch {
                         fputs("AgentPace: fetched quotas but could not save the snapshot: \(error.localizedDescription)\n", stderr)
                         return
@@ -770,7 +770,7 @@ final class StudioViewModel: ObservableObject {
                 settings: displaySettings,
                 customProviders: liveSnapshot.customProviders
             )
-            _ = try? SnapshotStore.saveNormalizedSnapshot(liveSnapshot, forceWrite: true)
+            _ = try? SnapshotStore.saveNormalizedSnapshot(liveSnapshot, forceWrite: true, names: ProviderAccountStore.loadFromDefaults)
         }
         WidgetCenter.shared.reloadAllTimelines()
         StatusBarBridge.shared.notifyChanged()
@@ -782,7 +782,7 @@ final class StudioViewModel: ObservableObject {
         liveSnapshot = updated
         if updated.isLiveData {
             do {
-                try SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true)
+                try SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true, names: ProviderAccountStore.loadFromDefaults)
                 WidgetCenter.shared.reloadAllTimelines()
             } catch {
                 showToast("Snapshot save failed: \(error.localizedDescription)")
@@ -895,7 +895,7 @@ final class StudioViewModel: ObservableObject {
             let clock = String(formatClockSeconds(clockNow).prefix(5))
             lastSyncSummary = "\(activeCount) live · updated \(clock)"
             do {
-                let changed = try SnapshotStore.saveNormalizedSnapshot(withSettings, forceWrite: forceReload)
+                let changed = try SnapshotStore.saveNormalizedSnapshot(withSettings, forceWrite: forceReload, names: ProviderAccountStore.loadFromDefaults)
                 if changed {
                     WidgetCenter.shared.reloadAllTimelines()
                 }
@@ -1038,7 +1038,7 @@ final class StudioViewModel: ObservableObject {
 
     func copySnapshotJSONToClipboard() {
         guard liveSnapshot.isLiveData,
-              let data = try? SnapshotStore.encodeNormalized(liveSnapshot.withSettings(displaySettings)),
+              let data = try? SnapshotStore.encodeNormalized(liveSnapshot.naming(accounts).withSettings(displaySettings)),
               let text = String(data: data, encoding: .utf8) else {
             showToast("No live snapshot available to copy")
             return

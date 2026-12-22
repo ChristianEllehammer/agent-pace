@@ -107,7 +107,7 @@ struct ProviderDetailPane: View {
         }
         .onDisappear { model.managingAccounts = false; model.nameRequest = nil }
         .sheet(item: $connectionAccount) { account in
-            ProviderConnectionSheet(model: model, provider: provider, account: account)
+            ProviderConnectionSheet(model: model, provider: account.provider, account: account)
         }
         .onChange(of: provider) { _,_ in showGuide = false; model.managingAccounts = false; connectionAccount = nil }
     }

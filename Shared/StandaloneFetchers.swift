@@ -758,8 +758,7 @@ public enum StandaloneQuotaFetcher {
             isLiveData: !map.isEmpty,
             settings: displaySettings,
             customProviders: discoveredCustomProviders
-        // Read names again: one may have changed while providers were being fetched.
-        ).naming(ProviderAccountStore.loadFromDefaults())
+        ).naming(accounts)
         return (snapshot, results)
     }
 
