@@ -50,7 +50,7 @@ enum AgentPaceEntryPoint {
                         displaySettings: snapshot.settings
                     )
                     if changed || forceReload {
-                        WidgetCenter.shared.reloadAllTimelines()
+                        reloadWidgetsBeforeExit()
                     }
                     let summary = results.map { r in
                         "\(r.provider.rawValue)=\(r.source.rawValue)(\(Int(r.elapsedMs))ms)"
@@ -106,6 +106,15 @@ enum AgentPaceEntryPoint {
 
         AgentPaceApp.main()
     }
+}
+
+/// `reloadAllTimelines()` only queues a message, and a one-shot sync that exits right away loses it.
+/// A reply to a later request on the same connection shows the reload was delivered.
+private func reloadWidgetsBeforeExit() {
+    let answered = DispatchSemaphore(value: 0)
+    WidgetCenter.shared.reloadAllTimelines()
+    WidgetCenter.shared.getCurrentConfigurations { _ in answered.signal() }
+    _ = answered.wait(timeout: .now() + 3)
 }
 
 // MARK: - SwiftUI macOS App (Static Scene Graph + Native AppKit Menu Bar Controller)
