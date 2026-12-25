@@ -50,7 +50,7 @@ enum AgentPaceEntryPoint {
                         displaySettings: snapshot.settings
                     )
                     if changed || forceReload {
-                        WidgetCenter.shared.reloadAllTimelines()
+                        reloadWidgetsBeforeExit()
                     }
                     let summary = results.map { r in
                         "\(r.provider.rawValue)=\(r.source.rawValue)(\(Int(r.elapsedMs))ms)"
@@ -64,7 +64,8 @@ enum AgentPaceEntryPoint {
                 }
             }
 
-            _ = sem.wait(timeout: .now() + 12)
+            // Claude Code may need up to 30 s to report usage on a busy Mac.
+            _ = sem.wait(timeout: .now() + 45)
             exit(exitCode)
         }
 
@@ -105,6 +106,15 @@ enum AgentPaceEntryPoint {
 
         AgentPaceApp.main()
     }
+}
+
+/// `reloadAllTimelines()` only queues a message, and a one-shot sync that exits right away loses it.
+/// A reply to a later request on the same connection shows the reload was delivered.
+private func reloadWidgetsBeforeExit() {
+    let answered = DispatchSemaphore(value: 0)
+    WidgetCenter.shared.reloadAllTimelines()
+    WidgetCenter.shared.getCurrentConfigurations { _ in answered.signal() }
+    _ = answered.wait(timeout: .now() + 3)
 }
 
 // MARK: - SwiftUI macOS App (Static Scene Graph + Native AppKit Menu Bar Controller)
@@ -488,12 +498,12 @@ enum ShowcaseWidgetKind: String, CaseIterable, Identifiable {
     var tagline: String {
         switch self {
         case .lockScreen: return "Session and weekly pace on the iPhone Lock Screen."
-        case .compactAll: return "Compact rows for all 3 providers with percentages, reset times, and pace bars."
+        case .compactAll: return "Four named accounts with percentages, reset times, and pace bars."
         case .dualSplitTiles: return "Two-column monochrome layout with large percentages and reset times."
         case .paceTickBars: return "Session and weekly bars with pace ticks and reset times."
         case .nativeTwinRings: return "Circular rings with an even-pace dot on each track."
         case .countdownTimeline: return "Shows reset countdowns first, along with remaining quota and pace."
-        case .largeAll: return "Large layout with full countdowns and reset times for all 3 providers."
+        case .largeAll: return "Your accounts with both limits, reset times, and whether each one lasts until its reset."
         }
     }
 

@@ -179,7 +179,7 @@ struct IOSCompactAllWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("09 · Raycast Matrix")
-        .description("Compact rows for Codex, Claude, and Antigravity with percentages, reset times, and pace bars.")
+        .description("Four named accounts with both limits, reset times, and pace bars.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -193,7 +193,7 @@ struct IOSLargeAllWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("10 · Raycast Matrix Large")
-        .description("Large layout with session and weekly percentages, pace bars, and reset times for all 3 providers.")
+        .description("Up to five accounts with both limits, reset times, and whether each one lasts until its reset.")
         .supportedFamilies([.systemLarge])
         .contentMarginsDisabled()
     }

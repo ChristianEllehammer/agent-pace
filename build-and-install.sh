@@ -96,6 +96,10 @@ else
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DST"
   pluginkit -a "$APP_DST/Contents/PlugIns/AgentPaceWidget.appex" || true
   pluginkit -e use -i com.christian.agentpace.widget || true
+  # macOS keeps the old widget process alive after its bundle is replaced, then
+  # rejects everything it draws ("Bundle version did not match"), which freezes the
+  # widget. Stop only the installed copy; macOS relaunches it from the new bundle.
+  pkill -f "^$APP_DST/Contents/PlugIns/AgentPaceWidget\.appex/Contents/MacOS/AgentPaceWidget" 2>/dev/null || true
 fi
 
 echo "Installing user LaunchAgent (every 3 min, standalone)..."

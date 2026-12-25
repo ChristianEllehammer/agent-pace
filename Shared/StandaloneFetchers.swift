@@ -11,6 +11,7 @@ public enum ProviderDataSource: String, Codable, Sendable {
     case antigravityCLI = "agy usage"
     case claudeOAuthAPI = "Claude OAuth API"
     case claudeLocalCache = "Claude local cache"
+    case claudeCodeUsage = "Claude Code usage"
     case copilotAPI = "GitHub Copilot API"
     case openRouterAPI = "OpenRouter API"
     case manualEntry = "In-app usage"
@@ -492,6 +493,12 @@ public enum StandaloneQuotaFetcher {
     /// (often multi-second) CLI/network fetch would return effectively the same numbers.
     private static let freshReuseWindow: TimeInterval = 60
 
+    /// A fallback source (such as an old session log) must not replace a more recent reading.
+    static func newerReading(_ fetched: ProviderQuota, _ previous: ProviderQuota?) -> ProviderQuota {
+        guard let previous, let old = previous.updatedAt, let new = fetched.updatedAt, old > new else { return fetched }
+        return previous
+    }
+
     private static func fetchOrReuse(
         account: ProviderAccount,
         previous: PaceSnapshot?,
@@ -533,7 +540,8 @@ public enum StandaloneQuotaFetcher {
     private static func fetchAccount(
         _ account: ProviderAccount,
         preferences: FetchPreferences,
-        now: Date
+        now: Date,
+        forceRefresh: Bool
     ) async -> ProviderFetchResult {
         // Custom providers are fed exclusively by their drop-in JSON file.
         if account.provider.isCustom {
@@ -571,10 +579,10 @@ public enum StandaloneQuotaFetcher {
         if !supportsDedicatedConfig {
             // OpenRouter tokens and in-app usage are stored per account, so every
             // account can resolve its own native data (plus the silent legacy hook fallback).
-            return await fetchNative(account: account, preferences: preferences, now: now)
+            return await fetchNative(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh)
         }
 
-        let native = await fetchNative(account: account, preferences: preferences, now: now)
+        let native = await fetchNative(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh)
         if native.quota != nil { return native }
         if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
             return ProviderFetchResult(
@@ -601,14 +609,15 @@ public enum StandaloneQuotaFetcher {
     private static func fetchNative(
         account: ProviderAccount,
         preferences: FetchPreferences,
-        now: Date
+        now: Date,
+        forceRefresh: Bool
     ) async -> ProviderFetchResult {
         let result: ProviderFetchResult
         switch account.provider.rawValue {
         case "codex":
             result = await fetchCodex(account: account, preferences: preferences, now: now)
         case "claude":
-            result = await fetchClaude(account: account, preferences: preferences, now: now)
+            result = await fetchClaude(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh)
         case "antigravity":
             result = await fetchAntigravity(account: account, preferences: preferences, now: now)
         case "copilot":
@@ -703,7 +712,7 @@ public enum StandaloneQuotaFetcher {
                         preferences: preferences,
                         now: now
                     ) { account, prefs, date in
-                        await fetchAccount(account, preferences: prefs, now: date)
+                        await fetchAccount(account, preferences: prefs, now: date, forceRefresh: forceRefresh)
                     }
                 }
             }
@@ -733,7 +742,7 @@ public enum StandaloneQuotaFetcher {
         var map: [String: ProviderQuota] = [:]
         for r in results {
             if let q = r.quota {
-                map[r.accountID] = q
+                map[r.accountID] = newerReading(q, previous?.providers[r.accountID])
             }
         }
 
@@ -743,7 +752,10 @@ public enum StandaloneQuotaFetcher {
         if let previous {
             for (accountID, quota) in previous.providers where map[accountID] == nil && configuredIDs.contains(accountID) {
                 let lastUpdated = quota.updatedAt ?? previous.generatedAt
-                if let lastUpdated, now.timeIntervalSince(lastUpdated) <= 15 * 60 {
+                // Claude is only asked every ten minutes and may be signed out, so its last
+                // reading stays, with its age, until the week it describes is over.
+                let isCurrentClaudeWeek = quota.provider == .claude && (quota.weekly.resetsAt.map { $0 > now } ?? false)
+                if let lastUpdated, isCurrentClaudeWeek || now.timeIntervalSince(lastUpdated) <= 15 * 60 {
                     map[accountID] = quota
                 }
             }
@@ -1432,7 +1444,8 @@ public enum StandaloneQuotaFetcher {
                             logger.warning("Skipping malformed Codex quota response.")
                             continue
                         }
-                        guard let limits = decoded.result?.rateLimits else { continue }
+                        guard let limits = decoded.result?.rateLimits,
+                              limits.primary?.usedPercent != nil || limits.secondary?.usedPercent != nil else { continue }
                         guard let session = makeCodexWindow(
                             label: "Session", shortWindow: "5h", defaultMins: 300,
                             used: limits.primary?.usedPercent,
@@ -1611,7 +1624,9 @@ public enum StandaloneQuotaFetcher {
                 logger.warning("Skipping malformed Codex quota entry in local session log.")
                 continue
             }
-            guard let limits = ev.payload?.rate_limits else { continue }
+            // Codex also logs entries with no limits at all; those are not "100% left".
+            guard let limits = ev.payload?.rate_limits,
+                  limits.primary?.used_percent != nil || limits.secondary?.used_percent != nil else { continue }
             guard let session = makeCodexWindow(
                 label: "Session", shortWindow: "5h", defaultMins: 300,
                 used: limits.primary?.used_percent,
@@ -1757,7 +1772,109 @@ public enum StandaloneQuotaFetcher {
         )
     }
 
-    // MARK: 3. Claude (Local StatusLine Cache -> Opt-in Native Keychain OAuth TLS 1.3 API)
+    // MARK: 3. Claude (Fresh StatusLine Cache -> `claude -p /usage` -> Opt-in Keychain OAuth API -> Last Known)
+
+    /// How often each Claude account is asked for its usage. Starting Claude Code takes seconds,
+    /// so the three-minute background sync only does it on every third or fourth run.
+    static let claudeUsageInterval: TimeInterval = 10 * 60
+    private static let claudeUsageAttemptPrefix = "agentpace.claudeUsage.lastAttempt."
+
+    /// Records failures as well as successes, so a signed-out account is not retried on every sync.
+    private static func claimClaudeUsageAttempt(accountID: String, force: Bool, now: Date) -> Bool {
+        let key = claudeUsageAttemptPrefix + accountID
+        let elapsed = now.timeIntervalSince1970 - UserDefaults.standard.double(forKey: key)
+        guard force || elapsed < 0 || elapsed >= claudeUsageInterval else { return false }
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: key)
+        return true
+    }
+
+    /// Asks Claude Code for the account's usage. It is a local command: no model call and no quota
+    /// spent, and Claude Code uses its own sign-in, so AgentPace never sees a token.
+    private static func fetchClaudeCodeUsage(account: ProviderAccount, now: Date) async -> ProviderQuota? {
+        guard let binary = SecureSubprocess.resolveTrustedBinary("claude") else { return nil }
+        var environment = ["DISABLE_AUTOUPDATER": "1"]
+        if let dir = account.expandedConfigDirectoryURL { environment["CLAUDE_CONFIG_DIR"] = dir.path }
+        guard let data = await SecureSubprocess.runAsync(
+            binary: binary,
+            arguments: [
+                "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+                // Skip the user's MCP servers, hooks and plugins; they are not needed to read a number.
+                "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#, "--setting-sources", "",
+            ],
+            timeoutSeconds: 30,
+            environmentOverrides: environment
+        ) else { return nil }
+        guard let quota = parseClaudeCodeUsage(data, account: account, now: now) else {
+            logger.warning("Claude Code usage output was not recognised.")
+            return nil
+        }
+        return quota
+    }
+
+    private struct ClaudeCodeResult: Decodable {
+        let is_error: Bool?
+        let result: String?
+    }
+
+    /// Reads the "Current session" and "Current week (all models)" lines. Anything unexpected
+    /// returns nil, so a wording change shows an ageing number instead of a wrong one.
+    static func parseClaudeCodeUsage(_ data: Data, account: ProviderAccount, now: Date) -> ProviderQuota? {
+        guard let decoded = try? JSONDecoder().decode(ClaudeCodeResult.self, from: data),
+              decoded.is_error != true, let text = decoded.result else { return nil }
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+
+        func window(prefix: String, label: String, shortWindow: String, minutes: Int) -> QuotaWindowMetrics? {
+            guard let line = lines.first(where: { $0.hasPrefix(prefix) }),
+                  let match = line.dropFirst(prefix.count).firstMatch(of: #/^\s*(\d{1,3}(?:\.\d+)?)% used/#),
+                  let used = Double(match.1), used <= 100 else { return nil }
+            var reset: Date?
+            if line.contains("resets ") {
+                guard let date = parseClaudeResetDate(line, windowMinutes: minutes, now: now) else { return nil }
+                reset = date
+            }
+            return QuotaWindowMetrics.make(
+                label: label, shortWindow: shortWindow, windowMinutes: minutes,
+                leftPercent: 100 - used, resetsAt: reset, now: now
+            )
+        }
+
+        guard let session = window(prefix: "Current session:", label: "Session", shortWindow: "5h", minutes: 300),
+              let weekly = window(prefix: "Current week (all models):", label: "Weekly", shortWindow: "7d", minutes: 10080) else {
+            return nil
+        }
+        return ProviderQuota(
+            provider: .claude,
+            accountID: account.id,
+            accountLabel: account.isDefault ? nil : account.displayName,
+            session: session,
+            weekly: weekly,
+            updatedAt: now
+        )
+    }
+
+    /// "resets Dec 28 at 9am (Europe/Copenhagen)" or "resets 5:50pm (Europe/Copenhagen)". The year is
+    /// never printed, so take the first match from now on and reject one beyond the window's length.
+    private static func parseClaudeResetDate(_ line: String, windowMinutes: Int, now: Date) -> Date? {
+        guard let m = line.firstMatch(of: #/resets (?:([A-Z][a-z]{2}) (\d{1,2})(?: at|,) )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([A-Za-z0-9_+\-\/]+)\)/#),
+              let zone = TimeZone(identifier: String(m.6)),
+              let hour12 = Int(m.3), (1...12).contains(hour12) else { return nil }
+        var parts = DateComponents()
+        parts.hour = hour12 % 12 + (m.5 == "pm" ? 12 : 0)
+        parts.minute = m.4.flatMap { Int($0) } ?? 0
+        parts.second = 0
+        if let name = m.1, let day = m.2 {
+            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            guard let index = months.firstIndex(of: String(name)), let number = Int(day) else { return nil }
+            parts.month = index + 1
+            parts.day = number
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        // Printed to the minute, so a reset due this very minute still counts.
+        guard let date = calendar.nextDate(after: now.addingTimeInterval(-120), matching: parts, matchingPolicy: .nextTime),
+              date.timeIntervalSince(now) <= Double(windowMinutes) * 60 + 3600 else { return nil }
+        return date
+    }
 
     private struct ClaudeOAuthUsageResponse: Decodable {
         let five_hour: Bucket?
@@ -1780,12 +1897,17 @@ public enum StandaloneQuotaFetcher {
         await fetchClaude(account: ProviderAccount.defaultAccount(for: .claude), preferences: preferences, now: now)
     }
 
-    public static func fetchClaude(account: ProviderAccount, preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
+    public static func fetchClaude(
+        account: ProviderAccount,
+        preferences: FetchPreferences = .loadFromDefaults(),
+        now: Date = Date(),
+        forceRefresh: Bool = false
+    ) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         let accountID = account.id
         let accountLabel = account.isDefault ? nil : account.displayName
 
-        // 1. Zero-credential local statusline cache (`~/.config/agentpace/claude-usage.json`) if fresh (<30 min)
+        // 1. Zero-credential local statusline cache (`~/.config/agentpace/claude-usage.json`) if fresh (<10 min)
         if let cached = loadClaudeLocalCache(account: account, now: now) {
             if cached.hasValidTiming(at: now) {
                 let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
@@ -1802,7 +1924,23 @@ public enum StandaloneQuotaFetcher {
             logger.warning("Skipping invalid Claude usage cache timing.")
         }
 
-        // 2. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects)
+        // 2. Claude Code's own usage report, which works however the user runs Claude Code.
+        if preferences.credentialUseAllowed,
+           claimClaudeUsageAttempt(accountID: accountID, force: forceRefresh, now: now),
+           let quota = await fetchClaudeCodeUsage(account: account, now: now) {
+            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            return ProviderFetchResult(
+                provider: .claude,
+                accountID: accountID,
+                accountLabel: accountLabel,
+                quota: quota,
+                source: .claudeCodeUsage,
+                elapsedMs: ms,
+                note: nil
+            )
+        }
+
+        // 3. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects)
         // Reads from local ~/.claude/.credentials.json (or the account's config dir), or native macOS Keychain for the primary account.
         let keychainToken: () -> String? = {
             account.isDefault ? readClaudeOAuthTokenFromKeychain(preferences: preferences) : nil
@@ -1822,7 +1960,7 @@ public enum StandaloneQuotaFetcher {
             )
         }
 
-        // 3. Claude Code only reports usage while it is running, so an idle account
+        // 4. Nothing newer is available right now, so the account
         // keeps its last known values until the weekly window resets.
         if let lastKnown = loadClaudeLocalCache(account: account, now: now, maxAge: 7 * 86_400),
            lastKnown.hasValidTiming(at: now),
@@ -1866,7 +2004,7 @@ public enum StandaloneQuotaFetcher {
     private static func loadClaudeLocalCache(
         account: ProviderAccount,
         now: Date,
-        maxAge: TimeInterval = 30 * 60
+        maxAge: TimeInterval = claudeUsageInterval
     ) -> ProviderQuota? {
         let url: URL
         if account.isDefault {
