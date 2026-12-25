@@ -81,8 +81,8 @@ AgentPace uses one consistent layout model across all 6 WidgetKit layouts:
 | **02 · Dual Split Tiles** | Medium | Editable provider | Two-column layout with large session and weekly percentages |
 | **03 · Native Twin Rings** | Medium | Editable provider | Apple Watch / macOS Battery-style gauges with pace dot |
 | **08 · Countdown Timeline** | Medium | Editable provider | Planning work around upcoming reset windows |
-| **09 · 3-in-1 Compact Stack** | Medium | All 3 providers | Replacing 3 separate widgets with 1 compact card |
-| **10 · All-in-One Overview** | Large | All 3 providers | Full resets, pace badges & bars for all 3 in one card |
+| **09 · 3-in-1 Compact Stack** | Medium | Up to 4 accounts | Every account by name, with both limits and reset times |
+| **10 · All-in-One Overview** | Large | Up to 5 accounts | The same accounts, plus whether each one lasts until its reset |
 | **Lock Screen Pace** *(iPhone)* | Rectangular & Circular | Editable provider | Session/weekly bars and pace ring on the iPhone Lock Screen |
 
 Right-click **01, 02, 03, or 08** in Notification Center → **Edit Widget** to choose **Codex**, **Claude**, or **Antigravity** (and any other enabled provider).
@@ -97,7 +97,7 @@ AgentPace fetches providers in parallel using official CLIs, opt-in APIs, or in-
 | --- | --- | --- |
 | **Codex** | Official `codex app-server` JSON-RPC (`account/rateLimits/read`) | Latest local `~/.codex/sessions` rollout log |
 | **Antigravity** | Official `agy usage --json` CLI | Legacy drop-in file (`~/.config/agentpace/providers/antigravity.json`) |
-| **Claude** | Zero-credential local statusLine hook (`Scripts/claude-statusline-hook.sh`) or `~/.claude/.credentials.json` | Direct Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) |
+| **Claude** | Claude Code's own usage report (`claude -p /usage`, every 10 minutes, no quota used) or the zero-credential statusLine hook (`Scripts/claude-statusline-hook.sh`) | Direct Anthropic OAuth Usage API (TLS 1.3 via native `Security.framework`) |
 | **GitHub Copilot** | Direct GitHub Copilot quota API via `gh auth token` (TLS 1.3, no redirects, 5-min in-memory token cache) | Legacy drop-in file (`~/.config/agentpace/providers/copilot.json`) |
 | **OpenRouter** | One-click browser sign-in (OAuth PKCE) + live key & credits API; key stored in macOS Keychain | Legacy drop-in file (`~/.config/agentpace/providers/openrouter.json`) |
 | **Gemini, Cursor, Windsurf** | In-app usage entry with native sliders and reset pickers (no files or JSON) | Legacy drop-in file (`~/.config/agentpace/providers/<provider>.json`) |

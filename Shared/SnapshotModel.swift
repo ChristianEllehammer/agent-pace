@@ -1278,6 +1278,22 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         )
     }
 
+    /// Age of a reading too old to present as current, for example "50m old", "35h old" or "3d old".
+    public func staleAge(at now: Date, threshold: TimeInterval = 45 * 60) -> String? {
+        guard let updatedAt else { return nil }
+        let age = now.timeIntervalSince(updatedAt)
+        guard age > threshold else { return nil }
+        let hours = Int(age / 3600)
+        if hours < 1 { return "\(Int(age / 60))m old" }
+        return hours < 48 ? "\(hours)h old" : "\(hours / 24)d old"
+    }
+
+    /// A window that has reset since the reading was taken has an unknown level, not a full one.
+    public func isKnown(_ window: QuotaWindowMetrics, at now: Date) -> Bool {
+        if let resetsAt = window.resetsAt { return resetsAt > now }
+        return staleAge(at: now) == nil
+    }
+
     func hasValidTiming(at now: Date) -> Bool {
         [session, weekly].allSatisfy { window in
             QuotaWindowMetrics.hasValidTiming(

@@ -314,6 +314,8 @@ public struct PaceTickBarView: View {
     let palette: PacePalette
     var now: Date = Date()
     var height: CGFloat = 7
+    /// Draws "on pace" like "under pace", for lists where only trouble should stand out.
+    var mergesOnPace = false
 
     public init(
         metrics: QuotaWindowMetrics,
@@ -321,8 +323,10 @@ public struct PaceTickBarView: View {
         settings: WidgetDisplaySettings,
         palette: PacePalette,
         now: Date = Date(),
-        height: CGFloat = 7
+        height: CGFloat = 7,
+        mergesOnPace: Bool = false
     ) {
+        self.mergesOnPace = mergesOnPace
         self.metrics = metrics
         self.provider = provider
         self.settings = settings
@@ -339,7 +343,8 @@ public struct PaceTickBarView: View {
             let fillW = max(valFrac > 0 ? 3 : 0, w * valFrac)
             let tickX = min(max(2, w * targetFrac), w - 2)
             let isOverBurning = settings.showUsedPercent ? (valFrac > targetFrac) : (valFrac < targetFrac)
-            let status = metrics.status(at: now, schedule: settings.paceSchedule)
+            let paceStatus = metrics.status(at: now, schedule: settings.paceSchedule)
+            let status = mergesOnPace && paceStatus == .pace ? .good : paceStatus
 
             ZStack(alignment: .leading) {
                 Capsule()
@@ -1215,7 +1220,107 @@ public struct CountdownTimelineWidgetView: View {
     }
 }
 
-// MARK: - Design 09: Raycast Matrix (Medium · All 3 Providers)
+// MARK: - Designs 09 & 10: All Accounts (Medium Rows & Large Overview)
+
+/// What both all-account widgets share: which accounts fit, and how one limit is drawn.
+private struct AllAccountsStyle {
+    let settings: WidgetDisplaySettings
+    let palette: PacePalette
+    let now: Date
+    let accounts: [ProviderQuota]
+    let hiddenCount: Int
+
+    init(snapshot: PaceSnapshot, now: Date, colorScheme: ColorScheme, limit: Int) {
+        let all = snapshot.orderedProviders
+        settings = snapshot.settings
+        palette = PacePalette(colorScheme: colorScheme, theme: snapshot.settings.colorTheme, settings: snapshot.settings)
+        self.now = now
+        accounts = Array(all.prefix(limit))
+        hiddenCount = max(0, all.count - limit)
+    }
+
+    /// Icons alone cannot tell two accounts of one provider apart, so names always show then.
+    var showsNames: Bool {
+        settings.showProviderNames || Set(accounts.map(\.provider)).count < accounts.count
+    }
+
+    var ageColor: Color {
+        palette.isDark ? Color(red: 0.95, green: 0.75, blue: 0.38) : Color(red: 0.58, green: 0.36, blue: 0.0)
+    }
+
+    var summary: String? {
+        var parts: [String] = []
+        if settings.showHeaderSubtitle { parts.append(settings.showUsedPercent ? "Used" : "Left") }
+        if hiddenCount > 0 { parts.append("+\(hiddenCount) more") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    func percentText(_ window: QuotaWindowMetrics, of account: ProviderQuota) -> String {
+        account.isKnown(window, at: now) ? "\(window.displayedRoundedPercent(showUsed: settings.showUsedPercent))%" : "–"
+    }
+
+    func percentColor(_ window: QuotaWindowMetrics, of account: ProviderQuota) -> Color {
+        if account.staleAge(at: now) != nil || !account.isKnown(window, at: now) { return palette.muted }
+        if window.leftPercent < 0.5 { return palette.hotColor }
+        return palette.numeralColor(for: window.status(at: now, schedule: settings.paceSchedule), provider: account.provider)
+    }
+
+    func resetText(_ window: QuotaWindowMetrics, countdown: Bool) -> String {
+        guard let resetsAt = window.resetsAt, resetsAt > now else { return "" }
+        return countdown ? window.countdownString(from: now) : window.resetClockString(from: now, use24Hour: settings.use24HourClock)
+    }
+
+    /// The full reset time, or just the day where a small iPhone has no room for both.
+    func resetLabel(_ window: QuotaWindowMetrics, fontSize: CGFloat) -> some View {
+        let full = resetText(window, countdown: settings.resetTimeStyle == .countdownOnly)
+        let short = full.isEmpty || settings.resetTimeStyle == .countdownOnly
+            ? full : window.resetShortDayOrTime(from: now, use24Hour: settings.use24HourClock)
+        return ViewThatFits(in: .horizontal) {
+            Text(full).fixedSize()
+            Text(short).minimumScaleFactor(0.75)
+        }
+        .font(.system(size: fontSize).monospacedDigit())
+        .foregroundStyle(palette.muted)
+    }
+
+    /// Current readings use the normal pace bar. Old ones lose their status colour; unknown ones have no fill.
+    @ViewBuilder
+    func bar(_ window: QuotaWindowMetrics, of account: ProviderQuota, height: CGFloat) -> some View {
+        if account.staleAge(at: now) == nil && account.isKnown(window, at: now) {
+            PaceTickBarView(metrics: window, provider: account.provider, settings: barSettings(window), palette: palette, now: now, height: height, mergesOnPace: true)
+        } else {
+            let fraction = account.isKnown(window, at: now) ? window.displayedPercent(showUsed: settings.showUsedPercent) / 100 : 0
+            Capsule()
+                .fill(palette.trackBackground)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(palette.muted.opacity(0.8)).scaleEffect(x: fraction, anchor: .leading)
+                }
+                .clipShape(Capsule())
+                .frame(height: height)
+                .padding(.vertical, 2.5)
+        }
+    }
+
+    /// Even pace only helps on the weekly limit; on a five-hour bar the tick is noise.
+    private func barSettings(_ window: QuotaWindowMetrics) -> WidgetDisplaySettings {
+        var copy = settings
+        copy.showPaceTick = settings.showPaceTick && window.isWeeklyWindow
+        return copy
+    }
+
+    /// One line per account: its age if old, when it returns if used up, otherwise whether it lasts.
+    func outlook(_ account: ProviderQuota) -> (text: String, color: Color) {
+        if let age = account.staleAge(at: now) { return (age, ageColor) }
+        for window in [account.weekly, account.session] where window.leftPercent < 0.5 && account.isKnown(window, at: now) {
+            let reset = resetText(window, countdown: false)
+            return (reset.isEmpty ? "Used up" : "Used up until \(reset)", palette.hotColor)
+        }
+        guard account.isKnown(account.weekly, at: now), account.weekly.resetsAt != nil else { return ("", palette.muted) }
+        let forecast = account.weekly.forecastSummary(from: now, schedule: settings.paceSchedule, compact: true)
+        let text = forecast.components(separatedBy: " · ").last ?? forecast
+        return (text, text.hasPrefix("Runs out") ? palette.hotColor : palette.muted)
+    }
+}
 
 public struct CompactAllWidgetView: View {
     let snapshot: PaceSnapshot
@@ -1228,111 +1333,101 @@ public struct CompactAllWidgetView: View {
     }
 
     public var body: some View {
-        let s = snapshot.settings
-        let p = PacePalette(colorScheme: colorScheme, theme: s.colorTheme, settings: s)
-        let list = Array(snapshot.orderedProviders.prefix(3))
-        let isStale = snapshot.isStale(at: now)
-        let subtitle = isStale ? "Stale · open app" : "\(list.count) providers · \(s.showUsedPercent ? "used" : "left")"
-        let providerColWidth: CGFloat = s.showProviderNames ? 78 : (s.showProviderIcons ? 18 : 0)
+        let style = AllAccountsStyle(snapshot: snapshot, now: now, colorScheme: colorScheme, limit: 4)
+        let s = style.settings
+        let nameWidth: CGFloat = style.showsNames ? 106 : (s.showProviderIcons ? 34 : 0)
 
-        VStack(alignment: .leading, spacing: 6) {
-            if list.isEmpty {
+        VStack(spacing: 0) {
+            if style.accounts.isEmpty {
                 NoQuotaDataView()
-            } else if isStale || s.showHeaderSubtitle {
-                HStack {
-                    Spacer()
-                    Text(subtitle)
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(p.muted)
-                        .lineLimit(1)
-                }
-            }
-
-            if s.showColumnHeaders && s.windowLabelStyle != .hidden, let first = list.first {
-                HStack(spacing: 10) {
-                    if providerColWidth > 0 {
-                        Color.clear.frame(width: providerColWidth, height: 1)
+            } else {
+                header(style, nameWidth: nameWidth)
+                ForEach(style.accounts) { account in
+                    if account.id != style.accounts.first?.id {
+                        Rectangle().fill(style.palette.tileBorder).frame(height: 0.5)
                     }
-                    WindowLabelView(
-                        metrics: first.session,
-                        settings: s,
-                        palette: p,
-                        compact: true
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    WindowLabelView(
-                        metrics: first.weekly,
-                        settings: s,
-                        palette: p,
-                        compact: true
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 8)
-            }
-
-            ForEach(list) { item in
-                HStack(spacing: 10) {
-                    if providerColWidth > 0 {
-                        HStack(spacing: 5) {
-                            if s.showProviderIcons {
-                                ProviderIconView(provider: item.provider, size: s.showProviderNames ? 13.5 : 15)
-                            }
-                            if s.showProviderNames {
-                                Text(item.displayTitle)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(p.ink)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.88)
-                            }
+                    HStack(spacing: 10) {
+                        if nameWidth > 0 {
+                            identity(account, style: style).frame(width: nameWidth, alignment: .leading)
                         }
-                        .frame(width: providerColWidth, alignment: .leading)
+                        cell(account.session, of: account, style: style)
+                        cell(account.weekly, of: account, style: style)
                     }
-
-                    raycastCell(item.session, provider: item.provider, settings: s, palette: p)
-                        .frame(maxWidth: .infinity)
-                    raycastCell(item.weekly, provider: item.provider, settings: s, palette: p)
-                        .frame(maxWidth: .infinity)
+                    .frame(maxHeight: .infinity)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
-                .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.75))
             }
         }
-        .padding(WidgetLayout.outerPadding)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
-    private func raycastCell(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
-        let status = w.status(at: now, schedule: s.paceSchedule)
-        return VStack(spacing: 4) {
+    @ViewBuilder
+    private func header(_ style: AllAccountsStyle, nameWidth: CGFloat) -> some View {
+        let showsLabels = style.settings.showColumnHeaders && style.settings.windowLabelStyle != .hidden
+        if let first = style.accounts.first, showsLabels || style.summary != nil {
+            HStack(spacing: 10) {
+                if nameWidth > 0 {
+                    Text(style.summary ?? "")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(style.palette.muted)
+                        .lineLimit(1)
+                        .frame(width: nameWidth, alignment: .leading)
+                }
+                ForEach([first.session, first.weekly], id: \.label) { window in
+                    WindowLabelView(metrics: window, settings: style.settings, palette: style.palette, compact: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(height: 13)
+        }
+    }
+
+    private func identity(_ account: ProviderQuota, style: AllAccountsStyle) -> some View {
+        let name = style.showsNames
+        return HStack(spacing: 6) {
+            if style.settings.showProviderIcons {
+                ProviderIconView(provider: account.provider, size: 15)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if name {
+                    Text(account.displayTitle)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(style.palette.ink)
+                        .minimumScaleFactor(0.8)
+                }
+                if let age = account.staleAge(at: now) {
+                    Text(name ? age : String(age.dropLast(4)))
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(style.ageColor)
+                }
+            }
+            .lineLimit(1)
+        }
+    }
+
+    private func cell(_ window: QuotaWindowMetrics, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
+        let s = style.settings
+        return VStack(spacing: 1) {
             if s.showPercentageText || s.showResetTime {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     if s.showPercentageText {
-                        Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
-                            .font(.system(size: 12.2, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(p.numeralColor(for: status, provider: provider))
+                        Text(style.percentText(window, of: account))
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(style.percentColor(window, of: account))
                             .fixedSize()
                     }
                     Spacer(minLength: 2)
                     if s.showResetTime {
-                        Text(s.resetTimeStyle == .countdownOnly ? w.countdownString(from: now) : w.resetClockString(from: now, use24Hour: s.use24HourClock))
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundStyle(p.muted)
-                            .minimumScaleFactor(0.82)
+                        style.resetLabel(window, fontSize: 9.5)
                     }
                 }
                 .lineLimit(1)
             }
-
-            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, now: now, height: 3.2)
+            style.bar(window, of: account, height: 3.5)
         }
+        .frame(maxWidth: .infinity)
     }
 }
-
-// MARK: - Design 10: Raycast Matrix Large (Large · All 3 Providers)
 
 public struct LargeAllWidgetView: View {
     let snapshot: PaceSnapshot
@@ -1345,118 +1440,85 @@ public struct LargeAllWidgetView: View {
     }
 
     public var body: some View {
-        let s = snapshot.settings
-        let p = PacePalette(colorScheme: colorScheme, theme: s.colorTheme, settings: s)
-        let list = Array(snapshot.orderedProviders.prefix(3))
-        let isStale = snapshot.isStale(at: now)
-        let subtitle = isStale ? "Stale · open app" : "5h · 7d · \(s.showUsedPercent ? "used" : "left")"
-        let leadingIconOnly = s.showProviderIcons && !s.showProviderNames && !s.showPaceLabels
+        let style = AllAccountsStyle(snapshot: snapshot, now: now, colorScheme: colorScheme, limit: 5)
 
-        VStack(alignment: .leading, spacing: 8) {
-            if list.isEmpty {
+        VStack(spacing: 0) {
+            if style.accounts.isEmpty {
                 NoQuotaDataView()
-            } else if isStale || s.showHeaderSubtitle {
-                HStack {
-                    Spacer()
-                    Text(subtitle)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(p.muted)
-                        .lineLimit(1)
-                }
-            }
-
-            VStack(spacing: 8) {
-                ForEach(list) { item in
-                    Group {
-                        if leadingIconOnly {
-                            HStack(spacing: 12) {
-                                ProviderIconView(provider: item.provider, size: 18)
-                                HStack(spacing: 14) {
-                                    largeCol(item.session, provider: item.provider, settings: s, palette: p)
-                                    largeCol(item.weekly, provider: item.provider, settings: s, palette: p)
-                                }
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if s.showProviderIcons || s.showProviderNames || s.showPaceLabels {
-                                    HStack {
-                                        HStack(spacing: 6) {
-                                            if s.showProviderIcons {
-                                                ProviderIconView(provider: item.provider, size: 15)
-                                            }
-                                            if s.showProviderNames {
-                                                Text(item.displayTitle)
-                                                    .font(.system(size: 12.5, weight: .semibold))
-                                                    .foregroundStyle(p.ink)
-                                            }
-                                        }
-                                        Spacer()
-                                        if s.showPaceLabels {
-                                            PacePillView(text: "Wk \(item.weekly.paceBadgeShort(at: now, schedule: s.paceSchedule))", status: item.weekly.status(at: now, schedule: s.paceSchedule), provider: item.provider, palette: p)
-                                        }
-                                    }
-                                }
-
-                                HStack(spacing: 14) {
-                                    largeCol(item.session, provider: item.provider, settings: s, palette: p)
-                                    largeCol(item.weekly, provider: item.provider, settings: s, palette: p)
-                                }
-                            }
-                        }
+            } else {
+                ForEach(style.accounts) { account in
+                    if account.id != style.accounts.first?.id {
+                        Rectangle().fill(style.palette.tileBorder).frame(height: 0.5)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).fill(p.tileBackground))
-                    .overlay(RoundedRectangle(cornerRadius: WidgetLayout.innerRadius, style: .continuous).strokeBorder(p.tileBorder, lineWidth: 0.75))
+                    row(account, style: style).frame(maxHeight: .infinity)
+                }
+                if let summary = style.summary {
+                    Text(summary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(style.palette.muted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
-        .padding(WidgetLayout.outerPadding)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
-    private func largeCol(_ w: QuotaWindowMetrics, provider: TrackedProvider, settings s: WidgetDisplaySettings, palette p: PacePalette) -> some View {
-        let status = w.status(at: now, schedule: s.paceSchedule)
-        let showLabel = s.showColumnHeaders && s.windowLabelStyle != .hidden
-        return VStack(spacing: 4) {
-            if showLabel || s.showPercentageText {
-                HStack(alignment: .firstTextBaseline) {
-                    if s.showPercentageText {
-                        Text("\(w.displayedRoundedPercent(showUsed: s.showUsedPercent))%")
-                            .font(.system(size: 16, weight: .semibold).monospacedDigit())
-                            .tracking(-0.3)
-                            .foregroundStyle(p.numeralColor(for: status, provider: provider))
-                    }
-                    Spacer(minLength: 2)
-                    if showLabel {
-                        WindowLabelView(metrics: w, settings: s, palette: p, compact: true)
-                    } else {
-                        Text(w.shortWindow)
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(p.faint)
-                    }
+    private func row(_ account: ProviderQuota, style: AllAccountsStyle) -> some View {
+        let s = style.settings
+        let outlook = style.outlook(account)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if s.showProviderIcons {
+                    ProviderIconView(provider: account.provider, size: 15)
+                }
+                if style.showsNames {
+                    Text(account.displayTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(style.palette.ink)
+                }
+                Spacer(minLength: 4)
+                Text(outlook.text)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(outlook.color)
+                if s.showPaceLabels && account.staleAge(at: now) == nil {
+                    PacePillView(
+                        text: account.weekly.paceBadgeShort(at: now, schedule: s.paceSchedule),
+                        status: account.weekly.status(at: now, schedule: s.paceSchedule),
+                        provider: account.provider,
+                        palette: style.palette
+                    )
                 }
             }
+            .lineLimit(1)
 
-            PaceTickBarView(metrics: w, provider: provider, settings: s, palette: p, now: now, height: 3.8)
-
-            if s.showResetTime {
-                HStack {
-                    switch s.resetTimeStyle {
-                    case .both:
-                        Text(w.countdownString(from: now))
-                        Spacer(minLength: 2)
-                        Text(w.resetClockString(from: now, use24Hour: s.use24HourClock))
-                    case .countdownOnly:
-                        Text(w.countdownString(from: now))
-                    case .clockOnly:
-                        Text(w.resetClockString(from: now, use24Hour: s.use24HourClock))
-                    }
-                }
-                .font(.system(size: 9.2, weight: .medium, design: .monospaced))
-                .foregroundStyle(p.muted)
-                .lineLimit(1)
+            HStack(spacing: 14) {
+                column(account.session, name: "5 hours", of: account, style: style)
+                column(account.weekly, name: "Week", of: account, style: style)
             }
+        }
+    }
+
+    private func column(_ window: QuotaWindowMetrics, name: String, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
+        let s = style.settings
+        return VStack(spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if s.showPercentageText {
+                    Text(style.percentText(window, of: account))
+                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(style.percentColor(window, of: account))
+                        .fixedSize()
+                }
+                Text(name)
+                    .font(.system(size: 10))
+                    .foregroundStyle(style.palette.muted)
+                Spacer(minLength: 0)
+                if s.showResetTime {
+                    style.resetLabel(window, fontSize: 10)
+                }
+            }
+            .lineLimit(1)
+            style.bar(window, of: account, height: 4)
         }
         .frame(maxWidth: .infinity)
     }
