@@ -492,6 +492,12 @@ public enum StandaloneQuotaFetcher {
     /// (often multi-second) CLI/network fetch would return effectively the same numbers.
     private static let freshReuseWindow: TimeInterval = 60
 
+    /// A fallback source (such as an old session log) must not replace a more recent reading.
+    static func newerReading(_ fetched: ProviderQuota, _ previous: ProviderQuota?) -> ProviderQuota {
+        guard let previous, let old = previous.updatedAt, let new = fetched.updatedAt, old > new else { return fetched }
+        return previous
+    }
+
     private static func fetchOrReuse(
         account: ProviderAccount,
         previous: PaceSnapshot?,
@@ -733,7 +739,7 @@ public enum StandaloneQuotaFetcher {
         var map: [String: ProviderQuota] = [:]
         for r in results {
             if let q = r.quota {
-                map[r.accountID] = q
+                map[r.accountID] = newerReading(q, previous?.providers[r.accountID])
             }
         }
 
@@ -1432,7 +1438,8 @@ public enum StandaloneQuotaFetcher {
                             logger.warning("Skipping malformed Codex quota response.")
                             continue
                         }
-                        guard let limits = decoded.result?.rateLimits else { continue }
+                        guard let limits = decoded.result?.rateLimits,
+                              limits.primary?.usedPercent != nil || limits.secondary?.usedPercent != nil else { continue }
                         guard let session = makeCodexWindow(
                             label: "Session", shortWindow: "5h", defaultMins: 300,
                             used: limits.primary?.usedPercent,
@@ -1611,7 +1618,9 @@ public enum StandaloneQuotaFetcher {
                 logger.warning("Skipping malformed Codex quota entry in local session log.")
                 continue
             }
-            guard let limits = ev.payload?.rate_limits else { continue }
+            // Codex also logs entries with no limits at all; those are not "100% left".
+            guard let limits = ev.payload?.rate_limits,
+                  limits.primary?.used_percent != nil || limits.secondary?.used_percent != nil else { continue }
             guard let session = makeCodexWindow(
                 label: "Session", shortWindow: "5h", defaultMins: 300,
                 used: limits.primary?.used_percent,
