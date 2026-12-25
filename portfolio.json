@@ -1,0 +1,9 @@
+{
+  "name": "AgentPace",
+  "summary": { "en": "Shows how much of your AI coding quota is left, in the Mac menu bar and as widgets on Mac and iPhone.", "da": "Viser, hvor meget af din AI-kodekvote der er tilbage, i menulinjen på Mac og som widgets på Mac og iPhone." },
+  "stage": "live",
+  "highlight": { "en": "The widgets now show every account by name.", "da": "Widgets viser nu alle konti med navn." },
+  "updated": "2026-12-25",
+  "url": "https://christianellehammer.github.io/agent-pace/",
+  "code": "https://github.com/ChristianEllehammer/agent-pace"
+}
