@@ -152,6 +152,7 @@ struct UpdateRelease: Equatable, Sendable, Identifiable {
     let notes: String
     let htmlURL: URL
     let assets: [UpdateAsset]
+    var publishedAt: Date? = nil
 
     var id: String { tagName }
 
@@ -172,11 +173,17 @@ struct UpdateRelease: Equatable, Sendable, Identifiable {
     }
 }
 
+/// The newest release plus every release published since the installed version, newest first.
+struct AvailableUpdate: Equatable, Sendable {
+    let latest: UpdateRelease
+    var earlier: [UpdateRelease] = []
+}
+
 enum UpdateCheckState: Equatable, Sendable {
     case idle
     case checking
     case upToDate(latestVersion: String?)
-    case available(UpdateRelease)
+    case available(AvailableUpdate)
     case failed(String)
 
     var isChecking: Bool {
@@ -207,6 +214,7 @@ enum AppUpdateError: LocalizedError {
 enum AppUpdateChecker {
     static let repository = "ChristianEllehammer/agent-pace"
     static let releasesURL = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=50")!
+    static let releasesPageURL = URL(string: "https://github.com/\(repository)/releases")!
 
     static var currentVersionString: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
@@ -242,16 +250,41 @@ enum AppUpdateChecker {
 
     static func check(channel: UpdateChannel) async -> UpdateCheckState {
         do {
-            guard let release = try await latestRelease(for: channel) else {
-                return .upToDate(latestVersion: nil)
-            }
-            if release.version > currentVersion {
-                return .available(release)
-            }
-            return .upToDate(latestVersion: release.version.description)
+            return state(
+                for: try await releases(for: channel),
+                current: currentVersion,
+                builtAt: developerBuildDate(currentBuildString)
+            )
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    static func state(for releases: [UpdateRelease], current: AppVersion, builtAt: Date?) -> UpdateCheckState {
+        let sorted = releases.sorted { $0.version > $1.version }
+        guard let latest = sorted.first else { return .upToDate(latestVersion: nil) }
+        guard latest.version > current else {
+            return .upToDate(latestVersion: latest.version.description)
+        }
+        let earlier = sorted.dropFirst().filter { release in
+            guard release.version > current else { return false }
+            // Developer versions (`-alpha.<sha>`) sort before every beta, so use the build date
+            // to leave out releases that are older than the build itself.
+            guard current.isDeveloperBuild else { return true }
+            guard let builtAt, let publishedAt = release.publishedAt else { return false }
+            return publishedAt > builtAt
+        }
+        return .available(AvailableUpdate(latest: latest, earlier: Array(earlier)))
+    }
+
+    /// Local builds stamp `CFBundleVersion` with the UTC build time as `yyyyMMddHHmm`.
+    static func developerBuildDate(_ build: String) -> Date? {
+        guard build.count == 12 else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMddHHmm"
+        return formatter.date(from: build)
     }
 
     /// Release links from the GitHub API are opened in the user's browser, so
@@ -268,7 +301,7 @@ enum AppUpdateChecker {
         return path.hasPrefix("/\(repository.lowercased())/releases/")
     }
 
-    static func latestRelease(for channel: UpdateChannel) async throws -> UpdateRelease? {
+    static func releases(for channel: UpdateChannel) async throws -> [UpdateRelease] {
         let headers = [
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -298,7 +331,7 @@ enum AppUpdateChecker {
             throw AppUpdateError.invalidResponse
         }
 
-        let candidates = releases.compactMap { dto -> UpdateRelease? in
+        return releases.compactMap { dto -> UpdateRelease? in
             guard !dto.draft,
                   dto.tagName.count <= 128,
                   let version = AppVersion(raw: dto.tagName),
@@ -327,11 +360,10 @@ enum AppUpdateChecker {
                 name: String((dto.name ?? dto.tagName).prefix(128)),
                 notes: String((dto.body ?? "").prefix(16_384)),
                 htmlURL: htmlURL,
-                assets: assets
+                assets: assets,
+                publishedAt: dto.publishedAt.flatMap { ISO8601DateFormatter().date(from: $0) }
             )
         }
-
-        return candidates.max(by: { $0.version < $1.version })
     }
 }
 
@@ -342,6 +374,7 @@ private struct GitHubReleaseDTO: Decodable {
     let htmlURL: String
     let draft: Bool
     let prerelease: Bool
+    let publishedAt: String?
     let assets: [Asset]?
 
     struct Asset: Decodable {
@@ -363,6 +396,7 @@ private struct GitHubReleaseDTO: Decodable {
         case htmlURL = "html_url"
         case draft
         case prerelease
+        case publishedAt = "published_at"
         case assets
     }
 }
@@ -432,5 +466,13 @@ extension StudioViewModel {
             return
         }
         NSWorkspace.shared.open(release.htmlURL)
+    }
+
+    func openReleaseNotes(for update: AvailableUpdate) {
+        if update.earlier.isEmpty {
+            openReleasePage(update.latest)
+        } else {
+            NSWorkspace.shared.open(AppUpdateChecker.releasesPageURL)
+        }
     }
 }
