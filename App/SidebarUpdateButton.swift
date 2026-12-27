@@ -201,7 +201,6 @@ struct ReleaseNotesContent: View {
     let onOpenRelease: () -> Void
 
     var body: some View {
-        let hidden = update.earlier.count - Self.maxEarlier
         VStack(alignment: .leading, spacing: 16) {
             ReleaseNotesBody(release: update.latest)
 
@@ -216,11 +215,6 @@ struct ReleaseNotesContent: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                if hidden > 0 {
-                    Text("Plus \(hidden) earlier version\(hidden == 1 ? "" : "s").")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(SettingsTheme.muted)
-                }
                 Button(action: onOpenRelease) {
                     HStack(spacing: 4) {
                         Text(update.earlier.isEmpty ? "View release on GitHub" : "View all releases on GitHub")

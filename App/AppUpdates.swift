@@ -173,7 +173,7 @@ struct UpdateRelease: Equatable, Sendable, Identifiable {
     }
 }
 
-/// The newest release plus every release published since the installed version, newest first.
+/// The newest release plus the fetched releases newer than the installed version, newest first.
 struct AvailableUpdate: Equatable, Sendable {
     let latest: UpdateRelease
     var earlier: [UpdateRelease] = []
@@ -262,19 +262,18 @@ enum AppUpdateChecker {
 
     static func state(for releases: [UpdateRelease], current: AppVersion, builtAt: Date?) -> UpdateCheckState {
         let sorted = releases.sorted { $0.version > $1.version }
-        guard let latest = sorted.first else { return .upToDate(latestVersion: nil) }
-        guard latest.version > current else {
-            return .upToDate(latestVersion: latest.version.description)
-        }
-        let earlier = sorted.dropFirst().filter { release in
+        let candidates = sorted.filter { release in
             guard release.version > current else { return false }
-            // Developer versions (`-alpha.<sha>`) sort before every beta, so use the build date
-            // to leave out releases that are older than the build itself.
-            guard current.isDeveloperBuild else { return true }
-            guard let builtAt, let publishedAt = release.publishedAt else { return false }
+            // Developer builds sort before betas of the same version. Use the build
+            // timestamp to exclude releases that predate a dated developer build.
+            guard current.isDeveloperBuild, let builtAt else { return true }
+            guard let publishedAt = release.publishedAt else { return false }
             return publishedAt > builtAt
         }
-        return .available(AvailableUpdate(latest: latest, earlier: Array(earlier)))
+        guard let latest = candidates.first else {
+            return .upToDate(latestVersion: sorted.first?.version.description)
+        }
+        return .available(AvailableUpdate(latest: latest, earlier: Array(candidates.dropFirst())))
     }
 
     /// Local builds stamp `CFBundleVersion` with the UTC build time as `yyyyMMddHHmm`.
