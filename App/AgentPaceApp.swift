@@ -1123,16 +1123,34 @@ final class StudioViewModel: ObservableObject {
         scheduleAutoRefreshTimer()
     }
 
+    private var automaticSyncNotBefore: Date? {
+        guard generalPrefs.lowPowerModeThrottle, ProcessInfo.processInfo.isLowPowerModeEnabled else {
+            return nil
+        }
+        return liveSnapshot.generatedAt?.addingTimeInterval(30 * 60)
+    }
+
+    /// The next eligible tick while the app runs. Background sync is scheduled by launchd.
+    func nextInAppSyncDate(at now: Date) -> Date? {
+        guard !AppVariant.isDev, let timer = autoRefreshTimer, timer.isValid else { return nil }
+        let next = timer.fireDate
+        guard let eligible = automaticSyncNotBefore, next < eligible else {
+            return max(next, now)
+        }
+
+        let interval = timer.timeInterval
+        let ticks = ceil(eligible.timeIntervalSince(next) / interval)
+        return max(next.addingTimeInterval(ticks * interval), now)
+    }
+
     private func scheduleAutoRefreshTimer() {
         autoRefreshTimer?.invalidate()
         let baseSec = Double(generalPrefs.refreshInterval.rawValue)
         autoRefreshTimer = Timer.scheduledTimer(withTimeInterval: baseSec, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.generalPrefs.lowPowerModeThrottle && ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    if let gen = self.liveSnapshot.generatedAt, Date().timeIntervalSince(gen) < 30 * 60 {
-                        return
-                    }
+                if let eligible = self.automaticSyncNotBefore, Date() < eligible {
+                    return
                 }
                 await self.refreshNow(forceReload: false)
             }
