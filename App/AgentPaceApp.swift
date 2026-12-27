@@ -8,8 +8,79 @@ import WidgetKit
 
 @main
 enum AgentPaceEntryPoint {
+    private static func printQuota(arguments: [String]) {
+        guard arguments.count == 3, arguments[0] == "--json",
+              arguments[1] == "--account", !arguments[2].isEmpty else {
+            fputs("Usage: agentpace quota --json --account <snapshot-account-id>\n", stderr)
+            exit(2)
+        }
+
+        struct Window: Encodable {
+            let remainingPercent: Double
+            let resetsAt: Date
+            let windowMinutes: Int
+            let pace: String
+        }
+
+        struct Report: Encodable {
+            let status: String
+            var provider: String?
+            var observedAt: Date?
+            var session: Window?
+            var weekly: Window?
+        }
+
+        let now = Date()
+        let report: Report
+        if let snapshot = SnapshotStore.loadSnapshot(now: now), snapshot.isLiveData {
+            if let quota = snapshot.providers[arguments[2]] {
+                func activeWindow(_ metrics: QuotaWindowMetrics) -> Window? {
+                    guard let reset = metrics.resetsAt, reset > now else { return nil }
+                    return Window(
+                        remainingPercent: metrics.leftPercent,
+                        resetsAt: reset,
+                        windowMinutes: metrics.windowMinutes,
+                        pace: metrics.status(at: now, schedule: snapshot.settings.paceSchedule).rawValue
+                    )
+                }
+
+                let session = activeWindow(quota.session)
+                let weekly = activeWindow(quota.weekly)
+                let age = quota.updatedAt.map { now.timeIntervalSince($0) }
+                let fresh = age.map { (0...900).contains($0) } ?? false
+                let status = fresh ? (session == nil && weekly == nil ? "unavailable" : "ok") : "stale"
+                report = Report(
+                    status: status,
+                    provider: quota.provider.rawValue,
+                    observedAt: quota.updatedAt,
+                    session: fresh ? session : nil,
+                    weekly: fresh ? weekly : nil
+                )
+            } else {
+                report = Report(status: "unmatched")
+            }
+        } else {
+            report = Report(status: "unavailable")
+        }
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = .sortedKeys
+        do {
+            print(String(decoding: try encoder.encode(report), as: UTF8.self))
+        } catch {
+            fputs("AgentPace could not encode the quota report.\n", stderr)
+            exit(1)
+        }
+    }
+
     static func main() {
         let args = CommandLine.arguments
+
+        if args.dropFirst().first == "quota" {
+            printQuota(arguments: Array(args.dropFirst(2)))
+            return
+        }
 
         if args.contains("--sync-once") {
             let sem = DispatchSemaphore(value: 0)
