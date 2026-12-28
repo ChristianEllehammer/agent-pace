@@ -218,26 +218,26 @@ AgentPace follows the T3 Code versioning style and uses three clearly labelled b
 | Build | Version format | Source | Published? |
 | --- | --- | --- | --- |
 | **Developer (alpha)** | `X.Y.Z-alpha.<short-sha>` (adds `+dirty` for uncommitted changes) | `./build-and-install.sh` from a local checkout, installed to `/Applications/AgentPace.app` | Never |
-| **Beta (nightly / UAT)** | `X.Y.Z-beta.YYYYMMDD.RUN` | Every push to `main`, built and published automatically by `release.yml` | GitHub prerelease, never marked latest |
+| **Beta (nightly / UAT)** | `X.Y.Z-beta.YYYYMMDD.RUN` | macOS build changes on `main` or a manual run of `release.yml` | GitHub prerelease, never marked latest |
 | **Stable (official)** | `X.Y.Z` | Manual `vX.Y.Z` tag or workflow dispatch with `channel=stable` | GitHub latest release |
 
 - **Developer / alpha builds** are local-only builds signed with your local Apple Development identity. They are never uploaded and never appear in GitHub Releases. `X.Y.Z` is the current beta base (or the next patch after the latest stable tag), and `<short-sha>` identifies the exact commit.
-- **Beta** is the nightly/UAT prerelease channel: every push to `main` publishes a new beta. There are no separate nightly, UAT, or other prerelease channels, and there is no public alpha release. Beta versions sort after `alpha` and before the matching stable version (`1.1.1-alpha… < 1.1.1-beta… < 1.1.1`).
+- **Beta** is the single public prerelease channel for nightly and UAT builds. Beta versions sort after `alpha` and before the matching stable version (`1.1.1-alpha… < 1.1.1-beta… < 1.1.1`).
 - **Stable** is the latest official release. Only stable releases are marked as GitHub's latest release.
 
 The single source of truth for resolving these versions is [`Scripts/release_version.py`](Scripts/release_version.py) (`stable`, `beta`, and `dev` channels).
 
 Open **Settings** from the sidebar (or press **⌘,**) to switch between the **Stable** and **Beta** update channels under **About**. Beta builds default to the Beta channel; stable and developer builds default to Stable. To check for updates, use the small update button beside **Settings** in the sidebar or **Check for Updates** under **About**. When a newer build is available, the sidebar button highlights and opens a release-notes popover with a **Download Update** action. Switching channels re-checks immediately, and an available update opens its release download in your browser. Checks only contact the GitHub Releases API when you trigger them; no background polling occurs by default. Enable **Check for updates automatically** under **Settings → General** to check on launch and at most once a day so the sidebar update button can highlight without a manual check.
 
-Releases are published by [`.github/workflows/release.yml`](.github/workflows/release.yml):
+The [release workflow](.github/workflows/release.yml) publishes a beta when a push to `main` changes the macOS app, widget, shared macOS code, resources, Xcode project, macOS scheme or build settings. Changes limited to workflows, documentation, scripts or the website skip the beta. A push that also changes the app still publishes one.
 
-- Every push to `main` automatically publishes a beta prerelease (`X.Y.Z-beta.YYYYMMDD.RUN`). Stable releases are published manually via tags or workflow dispatch.
+You can run a beta manually or publish a stable release with a version tag or a manual workflow run.
 
 ```bash
 # Stable release from an exact tag
 git tag v1.1.1 && git push origin v1.1.1
 
-# Manual beta release (normally handled automatically by pushes to main)
+# Manual beta release
 gh workflow run release.yml -f channel=beta
 
 # Promote the latest beta base to stable (or pass -f version=X.Y.Z)
