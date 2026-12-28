@@ -262,18 +262,18 @@ enum AppUpdateChecker {
 
     static func state(for releases: [UpdateRelease], current: AppVersion, builtAt: Date?) -> UpdateCheckState {
         let sorted = releases.sorted { $0.version > $1.version }
-        let candidates = sorted.filter { release in
-            guard release.version > current else { return false }
-            // Developer builds sort before betas of the same version. Use the build
-            // timestamp to exclude releases that predate a dated developer build.
-            guard current.isDeveloperBuild, let builtAt else { return true }
-            guard let publishedAt = release.publishedAt else { return false }
-            return publishedAt > builtAt
-        }
+        let candidates = sorted.filter { $0.version > current }
         guard let latest = candidates.first else {
             return .upToDate(latestVersion: sorted.first?.version.description)
         }
-        return .available(AvailableUpdate(latest: latest, earlier: Array(candidates.dropFirst())))
+        let earlier = candidates.dropFirst().filter { release in
+            guard current.isDeveloperBuild else { return true }
+            // A local rebuild time cannot establish which changes are installed.
+            // Use it only to summarize history, omitting the ambiguous build minute.
+            guard let builtAt, let publishedAt = release.publishedAt else { return false }
+            return publishedAt >= builtAt.addingTimeInterval(60)
+        }
+        return .available(AvailableUpdate(latest: latest, earlier: Array(earlier)))
     }
 
     /// Local builds stamp `CFBundleVersion` with the UTC build time as `yyyyMMddHHmm`.
