@@ -1,9 +1,9 @@
 {
   "name": "AgentPace",
-  "summary": { "en": "Shows how much of your AI coding quota is left, in the Mac menu bar and as widgets on Mac and iPhone.", "da": "Viser, hvor meget af din AI-kodekvote der er tilbage, i menulinjen på Mac og som widgets på Mac og iPhone." },
+  "summary": { "en": "Tracks your AI coding quota in Studio, in the Mac menu bar, and in widgets on Mac and iPhone.", "da": "Viser din AI-kodekvote i Studio, i Mac-menulinjen og i widgets på Mac og iPhone." },
   "stage": "live",
   "highlight": { "en": "A local quota command lets agents check remaining usage and reset times.", "da": "En lokal kvotekommando viser agenter resterende kvote og næste nulstilling." },
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "url": "https://christianellehammer.github.io/agent-pace/",
   "code": "https://github.com/ChristianEllehammer/agent-pace"
 }

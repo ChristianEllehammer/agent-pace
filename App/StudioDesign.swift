@@ -622,17 +622,27 @@ struct StudioSidebarView: View {
         return (model.fetchResults.contains { $0.source.isStandalone } ? "Synced " : "Snapshot ") + age
     }
 
+    private var backgroundSyncText: String {
+        model.launchAgentInstalled ? "Background sync on" : "Background sync off"
+    }
+
+    private func nextInAppSyncText(at now: Date) -> String? {
+        guard let next = model.nextInAppSyncDate(at: now) else { return nil }
+        return "Next in-app sync: \(next.formatted(date: .omitted, time: .shortened))"
+    }
+
     private func syncTooltip(at now: Date) -> String {
         if model.isSyncing { return "Refreshing readings…" }
-        var lines = [model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"]
+        var lines = [backgroundSyncText]
         lines.append("Last sync: \(syncAgeText(at: now) ?? "never")")
+        if let next = nextInAppSyncText(at: now) { lines.append(next) }
         return lines.joined(separator: "\n")
     }
 
     private func accessibilitySyncLabel(at now: Date) -> String {
         if model.isSyncing { return "Refreshing readings" }
-        let auto = model.launchAgentInstalled ? "Auto-sync on" : "Auto-sync off"
-        return "Refresh readings. \(syncText(at: now)). \(auto)"
+        let next = nextInAppSyncText(at: now).map { ". \($0)" } ?? ""
+        return "Refresh readings. \(syncText(at: now)). \(backgroundSyncText)\(next)"
     }
 
     private var search: some View {
