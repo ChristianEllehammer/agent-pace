@@ -7,7 +7,7 @@ struct StudioAccountQuota: Identifiable {
     let name: String
     let title: String
     private let full: ProviderQuota?
-    let partial: CodexPartialQuota?
+    let partial: ProviderPartialQuota?
     let isCached: Bool
     let expectedWindows: Set<ResetWindow>?
 
@@ -26,26 +26,29 @@ struct StudioAccountQuota: Identifiable {
     @MainActor init?(account: ProviderAccount, model: StudioViewModel) {
         if let quota = model.studioSnapshot.quota(forAccountID: account.id) {
             self.init(quota, model: model)
-        } else if let partial = model.studioPartialQuota(for: account.id) {
+        } else if let partial = model.studioPartialQuota(for: account.id) ?? model.studioClaudePartialQuota(for: account.id) {
             let expected = model.studioResetEvidence(for: account.id)?.activeScope.flatMap(ResetAdvice.expectedWindows)
                 ?? model.studioReplacementWindows(for: account.id)
-            self.init(account: account, partial: partial, expectedWindows: expected)
+            self.init(account: account, partial: partial, expectedWindows: expected, at: model.clockNow)
         } else if let windows = model.studioReplacementWindows(for: account.id) {
             let expected = model.studioResetEvidence(for: account.id)?.activeScope.flatMap(ResetAdvice.expectedWindows) ?? windows
-            self.init(account: account, partial: nil, expectedWindows: expected)
+            self.init(account: account, partial: nil, expectedWindows: expected, at: model.clockNow)
         } else {
             return nil
         }
     }
 
-    private init(account: ProviderAccount, partial: CodexPartialQuota?, expectedWindows: Set<ResetWindow>?) {
+    private init(account: ProviderAccount, partial: ProviderPartialQuota?, expectedWindows: Set<ResetWindow>?, at now: Date) {
         id = account.id
         provider = account.provider
         name = account.shortName
         title = account.accountDisplayTitle
         full = nil
         self.partial = partial
-        isCached = partial.map { !$0.source.isStandalone } ?? false
+        isCached = partial.map { reading in
+            !reading.source.isStandalone || (reading.source == .claudeLocalCache
+                && now.timeIntervalSince(reading.observedAt) >= StandaloneQuotaFetcher.claudeUsageInterval)
+        } ?? false
         self.expectedWindows = expectedWindows
     }
 
@@ -71,10 +74,10 @@ struct StudioAccountQuota: Identifiable {
     }
 
     func isStale(at now: Date) -> Bool {
-        if let partial { return !(0...45 * 60).contains(now.timeIntervalSince(partial.observedAt)) }
         if provider == .claude, isCached, let observedAt {
             return now.timeIntervalSince(observedAt) >= StandaloneQuotaFetcher.claudeUsageInterval
         }
+        if let partial { return !(0...45 * 60).contains(now.timeIntervalSince(partial.observedAt)) }
         return full?.staleAge(at: now) != nil
     }
 

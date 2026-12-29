@@ -85,6 +85,23 @@ struct ResetHistoryStore: Sendable {
         self.directory = directory
     }
 
+    /// The latest verified observation that supersedes a two-window reading for this profile.
+    /// Failed checks can clear the active identity without changing what was previously observed.
+    func codexFullQuotaCutoff(for key: ResetProfileKey) throws -> Date? {
+        guard key.provider == .codex else { return nil }
+        let profile = try withLock { try load().profiles.first { $0.key == key } }
+        guard let profile, let lastVerified = profile.lastObservationAt else { return nil }
+        return profile.histories.compactMap { history -> Date? in
+            guard history.scope.providerAccountKey != nil,
+                  let expected = ResetAdvice.expectedWindows(for: history.scope), expected.count == 1,
+                  let window = expected.first else { return nil }
+            let observations = Dictionary(grouping: history.samples.filter {
+                $0.source == .codexAppServer && $0.observedAt <= lastVerified
+            }, by: \.observedAt)
+            return observations.filter { Set($0.value.map(\.window)) == [window] }.keys.max()
+        }.max()
+    }
+
     func evidence(for account: ProviderAccount, credentialUseAllowed: Bool, at now: Date = Date()) throws -> ResetAccountEvidence? {
         guard let key = ResetProfileKey(account: account) else { return nil }
         let profile = try withLock { try load().profiles.first { $0.key == key } }
@@ -243,12 +260,16 @@ struct ResetHistoryStore: Sendable {
         case .claudeLocalCache where result.note == nil: source = .claudeStatusLine
         default: return
         }
-        guard let quota = result.quota, let date = quota.updatedAt,
+        let partial = result.claudePartialQuota.flatMap { $0.profile == key ? $0 : nil }
+        guard let date = result.quota?.updatedAt ?? partial?.observedAt,
               (0...600).contains(now.timeIntervalSince(date)) else { return }
-        let pairs: [(ResetWindow, QuotaWindowMetrics)] = [(.session, quota.session), (.weekly, quota.weekly)]
-        let readings = pairs.compactMap { window, metric in
-            ResetWindowReading(window: window, leftPercent: metric.leftPercent, windowMinutes: metric.windowMinutes,
-                               resetsAt: metric.resetsAt, observedAt: date)
+        let pairs: [(ResetWindow, QuotaWindowMetrics?)] = [
+            (.session, result.quota?.session ?? partial?.session), (.weekly, result.quota?.weekly ?? partial?.weekly),
+        ]
+        let readings = pairs.compactMap { window, value -> ResetWindowReading? in
+            guard let metric = value, metric.resetsAt.map({ $0 > now }) ?? true else { return nil }
+            return ResetWindowReading(window: window, leftPercent: metric.leftPercent, windowMinutes: metric.windowMinutes,
+                                      resetsAt: metric.resetsAt, observedAt: date)
         }
         guard !readings.isEmpty else { return }
         try update(key, at: now) { profile in
