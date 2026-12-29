@@ -748,16 +748,30 @@ public enum SnapshotStore {
 
     #if os(macOS)
     public static func loadQuotaSnapshot(accountID: String, now: Date) -> PaceSnapshot? {
+        var selected: PaceSnapshot?
         for url in [SnapshotPaths.widgetInternalSnapshotURL, SnapshotPaths.hostNormalizedSnapshotURL] {
             var info = stat()
             if lstat(url.path, &info) != 0 {
                 guard errno == ENOENT else { return nil }
                 continue
             }
-            guard let data = readBoundedRegularFile(at: url) else { return nil }
-            return decodeNormalized(data: data, now: now, exactAccountID: accountID)
+            guard let data = readBoundedRegularFile(at: url),
+                  let candidate = decodeNormalized(data: data, now: now, exactAccountID: accountID) else { return nil }
+            guard let current = selected else {
+                selected = candidate
+                continue
+            }
+            let candidateDate = candidate.providers[accountID]?.updatedAt
+            let currentDate = current.providers[accountID]?.updatedAt
+            if let candidateDate, candidateDate <= now {
+                if currentDate.map({ $0 > now || candidateDate > $0 }) ?? true {
+                    selected = candidate
+                }
+            } else if candidateDate != nil && currentDate == nil {
+                selected = candidate
+            }
         }
-        return nil
+        return selected
     }
     #endif
 
@@ -809,7 +823,8 @@ public enum SnapshotStore {
             guard let candidates = grouped[exactAccountID] else {
                 return PaceSnapshot(generatedAt: generatedAt, providers: [:])
             }
-            guard let item = candidates.first, hasExplicitReading(item, accountID: exactAccountID) else { return nil }
+            guard let item = candidates.first, hasExplicitReading(item, accountID: exactAccountID),
+                  exactAccountID == item.provider || exactAccountID.hasPrefix(item.provider + "-") else { return nil }
             items = candidates
         } else {
             items = dto.providers

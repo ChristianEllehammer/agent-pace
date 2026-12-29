@@ -24,6 +24,8 @@ def test(source):
     slug = "quota-test-" + uuid.uuid4().hex
     support = pathlib.Path.home() / "Library/Application Support" / ("AgentPace Dev-" + slug)
     support.mkdir(mode=0o700)
+    container = pathlib.Path.home() / "Library/Containers" / f"com.christian.agentpace.{slug}.widget"
+    container.mkdir(mode=0o700)
     try:
         with tempfile.TemporaryDirectory() as temporary:
             contents = pathlib.Path(temporary) / "QuotaTest.app/Contents"
@@ -36,6 +38,7 @@ def test(source):
                     "CFBundleExecutable": "AgentPace",
                     "AgentPaceVariant": "dev",
                     "AgentPaceProfileSlug": slug,
+                    "AgentPaceBundleSuffix": "." + slug,
                 }, file)
 
             def read(account_id):
@@ -53,10 +56,10 @@ def test(source):
             snapshot.write_text(json.dumps(dict(schemaVersion=1, generatedAtEpoch=now, providers=[
                 account("codex", now - 5, session, window(10.01, now + 86400, 10080)),
                 account("codex-second", now - 5, session, weekly),
-                account("stale", now - 901, session, weekly),
-                account("future", now + 600, session, weekly),
-                account("partial", now - 5, missing, weekly),
-                account("no-active-window", now - 5, expired, missing),
+                account("codex-stale", now - 901, session, weekly),
+                account("codex-future", now + 600, session, weekly),
+                account("codex-partial", now - 5, missing, weekly),
+                account("codex-no-active-window", now - 5, expired, missing),
             ])))
             snapshot.chmod(0o600)
 
@@ -72,14 +75,14 @@ def test(source):
             assert any(secondary[key]["remainingPercent"] <= 10 for key in ("session", "weekly"))
             assert read("codex-typo") == {"status": "unmatched"}
 
-            for account_id in ("stale", "future"):
+            for account_id in ("codex-stale", "codex-future"):
                 report = read(account_id)
                 assert report["status"] == "stale"
                 assert "session" not in report and "weekly" not in report
-            report = read("partial")
+            report = read("codex-partial")
             assert report["status"] == "ok" and report["weekly"]["remainingPercent"] == 10
             assert "session" not in report
-            report = read("no-active-window")
+            report = read("codex-no-active-window")
             assert report["status"] == "unavailable"
             assert "session" not in report and "weekly" not in report
             valid = account("codex", now - 5, session, weekly)
@@ -91,6 +94,7 @@ def test(source):
                 ("codex", [conflicting, valid]),
                 ("codex", [valid, conflicting]),
                 ("codex", [conflicting]),
+                ("codex-second", [{**conflicting, "accountId": "codex-second"}]),
                 ("codex", [missing_id]),
                 ("codex", [valid, missing_id]),
                 ("codex", [{**valid, "accountId": " codex "}]),
@@ -106,10 +110,21 @@ def test(source):
                                                     providers=entries)))
                 assert read(key) == {"status": "unavailable"}, entries
 
+            widget = container / "Data/Library/Application Support" / support.name / snapshot.name
+            widget.parent.mkdir(parents=True)
+            widget.write_text(json.dumps(dict(schemaVersion=1, generatedAtEpoch=now, providers=[valid])))
+            widget.chmod(0o600)
+            aged = {**valid, "updatedAtEpoch": now - 901}
+            snapshot.write_text(json.dumps(dict(schemaVersion=1, generatedAtEpoch=now, providers=[aged])))
+            assert read("codex")["status"] == "ok"
+            snapshot.write_text(json.dumps(dict(schemaVersion=1, generatedAtEpoch=now, providers=[conflicting])))
+            assert read("codex") == {"status": "unavailable"}
+
             assert subprocess.run([binary, "quota", "--json"], capture_output=True,
                                   timeout=10).returncode == 2
     finally:
         shutil.rmtree(support)
+        shutil.rmtree(container)
     print("Quota pilot passed: exact account selection, freshness, missing and expired windows, 10% boundary, and malformed or ambiguous readings.")
 
 
