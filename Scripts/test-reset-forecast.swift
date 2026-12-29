@@ -1,6 +1,7 @@
 import Foundation
 
-// Run with swiftc App/ResetForecast.swift Scripts/test-reset-forecast.swift -o <temp>/test-reset-forecast.
+// Compile with App/Reset{CodexReader,Evidence,Forecast,ForecastHistory,HistoryStore}.swift,
+// Shared/{SnapshotModel,SnapshotStore,StandaloneFetchers}.swift and -enable-bare-slash-regex.
 @main
 enum ResetForecastTests {
     typealias Forecast = ResetForecast
@@ -9,7 +10,7 @@ enum ResetForecastTests {
     static let target = Date(timeIntervalSince1970: 20_020 * day)
     static let scope = Forecast.Scope(providerID: "demo-provider", planID: "demo-plan", accountID: "demo-account")
 
-    static func main() {
+    static func main() throws {
         let stable = history(weeklyBonus: { $0 % 6 != 0 })
         let forecast = predict(stable)
         expect(forecast.outcome == .probability(0.75), "show a rounded probability for a stable, informative pattern")
@@ -111,7 +112,135 @@ enum ResetForecastTests {
         expect(predict(falseAlarms).outcome == .suppressed(.excessiveFalseAlarms),
                "suppress an informative, calibrated signal that still raises too many false alarms")
 
+        try dailySummary()
         print("Reset forecast checks passed.")
+    }
+
+    private struct Fixture {
+        var detailed = ResetHistory(scope: ResetScope(profile: ResetProfileKey(account: .defaultAccount(for: .codex))!,
+                                                      providerAccountKey: nil, plan: .plus))
+        var summary = ResetForecastHistory()
+        var latest: ResetUsageSample?
+        var lastConfirmed: ResetHistoryEvent?
+    }
+
+    private static let evaluationTime = target.addingTimeInterval(-4 * 60)
+
+    private static func dailySummary() throws {
+        var stable = try observedHistory(starting: -176, confirm: true)
+        let result = stable.summary.predict(scope: scope, asOf: evaluationTime, latestWeekly: stable.latest)
+        expect(result.outcome == .probability(0.75), "a strong weekly pattern survives realistic observations and ledger trimming")
+        expect(result.training.eligibleDays == 71 && result.validation.eligibleDays == 71,
+               "exclude weekly renewals and the training day closed after the cutoff, while retaining session renewals")
+        expect(stable.detailed.samples.count <= 768, "the detailed ledger remains subject to its existing sample limit")
+        let records = stable.summary.observedDays(scope: scope)
+        expect(Set(records.map(\.start)).count <= 169, "retain only the rolling UTC-day horizon")
+        let boundary = records.first { $0.start == date(-2) && $0.events.isEmpty }
+        expect(boundary?.recordedAt == date(-1).addingTimeInterval(8 * 60),
+               "an observation after midnight establishes coverage using the transaction time")
+        expect(records.allSatisfy { $0.start < date(-1) }, "do not finalize the current partial UTC day")
+
+        let encoded = try JSONEncoder().encode(stable.summary)
+        let restored = try JSONDecoder().decode(ResetForecastHistory.self, from: encoded)
+        expect(restored == stable.summary && encoded.count < 40_000, "roundtrip compact history without raw samples")
+        expect(restored.predict(scope: scope, asOf: evaluationTime, latestWeekly: stable.latest) == result,
+               "persistence preserves the forecast")
+        expect(restored.predict(scope: scope, asOf: target.addingTimeInterval(3_600), latestWeekly: stable.latest)
+            .outcome == .suppressed(.unknownSchedule), "require a fresh provider timestamp at query time")
+        expect(restored.predict(scope: scope, asOf: stable.latest!.observedAt, latestWeekly: stable.latest)
+            .outcome == .suppressed(.unknownSchedule), "a provider timestamp is unavailable until it was received")
+
+        if let detected = stable.lastConfirmed {
+            let correction = evaluationTime.addingTimeInterval(60)
+            stable.summary.classify(previousEvent: detected, as: .excluded, knownAt: correction)
+            expect(stable.summary.predict(scope: scope, asOf: evaluationTime, latestWeekly: stable.latest) == result,
+                   "a correction cannot revise the label before it became known")
+            let corrected = stable.summary.predict(scope: scope, asOf: correction, latestWeekly: stable.latest)
+            expect(corrected.validation.bonusDays == result.validation.bonusDays - 1 &&
+                   corrected.validation.eligibleDays == result.validation.eligibleDays - 1,
+                   "a correction removes the day from both outcomes and coverage")
+        } else {
+            fatalError("missing weekly bonus fixture")
+        }
+
+        let sparse = try observedHistory(starting: -40, confirm: true)
+        expect(sparse.summary.predict(scope: scope, asOf: evaluationTime, latestWeekly: sparse.latest)
+            .outcome == .suppressed(.insufficientCoverage), "bounded summary suppresses sparse histories")
+        let noisy = try observedHistory(starting: -176, confirm: false)
+        let unknown = noisy.summary.predict(scope: scope, asOf: evaluationTime, latestWeekly: noisy.latest)
+        expect(unknown.outcome == .suppressed(.insufficientCoverage) && unknown.training.bonusDays == 0 &&
+               unknown.training.eligibleDays < result.training.eligibleDays,
+               "unconfirmed weekly increases and observation gaps never become negative examples")
+        let noisyRecords = noisy.summary.observedDays(scope: scope)
+        for offset in [-31, -30] {
+            expect(noisyRecords.contains { $0.start == date(offset) && $0.events.first?.kind == .unknown },
+                   "a refill straddling UTC midnight makes both possible days ambiguous")
+        }
+    }
+
+    private static func observedHistory(starting start: Int, confirm: Bool) throws -> Fixture {
+        var fixture = Fixture()
+        var weeklyReset = date(-172).addingTimeInterval(12 * 3_600)
+        var sessionReset = date(start).addingTimeInterval(5 * 3_600)
+        var weeklyLeft = 65.0
+        var sessionLeft = 75.0
+        var pending: ResetHistoryEvent?
+        var previousTimestamp: Date?
+
+        for offset in start..<0 {
+            for tick in 0..<96 {
+                if offset == -1 && tick == 95 && !confirm { break }
+                if !confirm && offset == -85 && (10...18).contains(tick) { continue }
+                let observedAt = date(offset).addingTimeInterval(Double(tick * 15 + 7) * 60)
+                let knownAt = observedAt.addingTimeInterval(60)
+                let priorWeek = fixture.detailed.samples.last { $0.window == .weekly }
+                weeklyLeft -= 0.015
+                sessionLeft -= 0.5
+                var scheduled = false
+                while weeklyReset <= observedAt {
+                    weeklyReset = weeklyReset.addingTimeInterval(7 * day)
+                    weeklyLeft = 92
+                    scheduled = true
+                }
+                while sessionReset <= observedAt {
+                    sessionReset = sessionReset.addingTimeInterval(5 * 3_600)
+                    sessionLeft = 88
+                }
+                let weeklyBonus = offset % 7 == 0 && (offset + 168) / 7 % 6 != 0 && tick == 56
+                let ambiguousMidnightRefill = !confirm && offset == -30 && tick == 0
+                if !scheduled && (weeklyBonus || ambiguousMidnightRefill) {
+                    weeklyLeft += 2
+                }
+
+                let weekly = ResetWindowReading(window: .weekly, leftPercent: weeklyLeft, windowMinutes: 10_080,
+                                                resetsAt: weeklyReset, observedAt: observedAt)!
+                let session = ResetWindowReading(window: .session, leftPercent: sessionLeft, windowMinutes: 300,
+                                                 resetsAt: sessionReset, observedAt: observedAt)!
+                let contiguous: Set<ResetWindow> = previousTimestamp == nil ? [] : [.session, .weekly]
+                _ = fixture.detailed.observe([weekly, session], at: observedAt, source: .codexAppServer,
+                                             activeSince: date(start), continuousWindows: contiguous)
+                previousTimestamp = observedAt
+                let latest = fixture.detailed.samples.last { $0.window == .weekly }!
+                fixture.summary.observe(previous: priorWeek, sample: latest, knownAt: knownAt)
+                fixture.latest = latest
+
+                if let detected = fixture.detailed.events.last(where: {
+                    $0.kind == .observedRefill && $0.coverage == .weekly && $0.through == observedAt
+                }), confirm {
+                    pending = detected
+                }
+                if let detected = pending, observedAt.timeIntervalSince(detected.through) >= 2 * 3_600 {
+                    try fixture.detailed.confirm(.providerRefill, id: UUID(), coverage: .weekly,
+                                                 from: detected.from, through: detected.through, recordedAt: knownAt,
+                                                 creditID: nil, replacing: detected.id)
+                    fixture.summary.classify(previousEvent: detected, as: .confirmedAutomaticBonus, knownAt: knownAt)
+                    fixture.lastConfirmed = fixture.detailed.events.last
+                    pending = nil
+                }
+            }
+            fixture.detailed.trim(before: date(offset).addingTimeInterval(-45 * day))
+        }
+        return fixture
     }
 
     private static func predict(
