@@ -36,6 +36,7 @@ enum OffscreenSnapshots {
       --demo-reset-evidence  add synthetic reset history and divergent named accounts
                              select with provider:<account-id> or pacing:<account-id>
       --demo-reset-evidence-stale  use that fixture with a stale primary Codex credit check
+      --demo-partial-codex  use the reset fixture with only a Weekly reading for primary Codex
       --weekly             start Pacing snapshots on the Weekly window
     """
 
@@ -64,6 +65,7 @@ enum OffscreenSnapshots {
         var demoAccounts = false
         var demoResetEvidence = false
         var staleResetCredits = false
+        var partialCodex = false
         var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
@@ -106,6 +108,9 @@ enum OffscreenSnapshots {
             case "--demo-reset-evidence-stale":
                 demoResetEvidence = true
                 staleResetCredits = true
+            case "--demo-partial-codex":
+                demoResetEvidence = true
+                partialCodex = true
             case "--weekly":
                 startPacingWeekly = true
             default:
@@ -145,7 +150,7 @@ enum OffscreenSnapshots {
         let model = makeDemoModel(snapshot: snapshot, appearance: appearance)
         if demoAccounts { addDemoAccounts(to: model, provider: .codex) }
         if demoResetEvidence {
-            do { try seedResetEvidence(into: model, staleCredits: staleResetCredits) }
+            do { try seedResetEvidence(into: model, staleCredits: staleResetCredits, partialCodex: partialCodex) }
             catch { return fail("invalid synthetic reset evidence: \(error)") }
         }
         guard let surfaceView = makeView(
@@ -330,7 +335,7 @@ enum OffscreenSnapshots {
         )
     }
 
-    static func seedResetEvidence(into model: StudioViewModel, staleCredits: Bool = false) throws {
+    static func seedResetEvidence(into model: StudioViewModel, staleCredits: Bool = false, partialCodex: Bool = false) throws {
         let now = model.clockNow
         let hour: TimeInterval = 3_600
         func at(_ hours: Double) -> Date { now.addingTimeInterval(hours * hour) }
@@ -347,6 +352,7 @@ enum OffscreenSnapshots {
         model.accounts = ProviderAccountStore.sorted(model.accounts + resetAccounts)
 
         let snapshot = model.liveSnapshot
+        let primaryQuota = snapshot.quota(forAccountID: codex.id)
         var quotas = snapshot.providers
         if quotas[codex.id] != nil {
             // The work reading is two hours old and its Session renewal has already passed.
@@ -359,19 +365,22 @@ enum OffscreenSnapshots {
                 updatedAt: at(-2)
             )
         }
+        if partialCodex { quotas.removeValue(forKey: codex.id) }
         model.liveSnapshot = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: quotas,
                                          isLiveData: snapshot.isLiveData, settings: snapshot.settings,
                                          customProviders: snapshot.customProviders).naming(model.accounts)
         model.fetchResults.removeAll { resetIDs.contains($0.accountID) }
         for account in resetAccounts {
             let quota = model.liveSnapshot.quota(forAccountID: account.id)
-            let source: ProviderDataSource = if quota == nil { .unavailable }
+            let hasPartial = partialCodex && account.id == codex.id && primaryQuota != nil
+            let source: ProviderDataSource = if hasPartial { .codexAppServer }
+                else if quota == nil { .unavailable }
                 else if account.id == work.id { .cached }
                 else if account.provider == .codex { .codexAppServer }
                 else { .claudeCodeUsage }
             model.fetchResults.append(ProviderFetchResult(provider: account.provider, accountID: account.id,
                                                          accountLabel: account.customName, quota: quota, source: source,
-                                                         elapsedMs: 24, note: nil))
+                                                         elapsedMs: 24, note: hasPartial ? "One Codex quota window is unavailable" : nil))
         }
 
         func history(for account: ProviderAccount, plan: ResetPlan) throws -> ResetHistory {
@@ -395,7 +404,7 @@ enum OffscreenSnapshots {
         try primary.confirm(.providerRefill, id: UUID(), coverage: .weekly, from: at(-5.25), through: at(-5),
                             recordedAt: at(-4), creditID: nil, replacing: nil)
         primary.observe(primaryCheck)
-        if let quota = quotas[codex.id] {
+        if let quota = primaryQuota {
             // Sample the same time of day on two matching past days and the current day.
             let calendar = Calendar.current
             let past = [-14, -7].compactMap { calendar.date(byAdding: .day, value: $0, to: now) }.map {
@@ -410,6 +419,7 @@ enum OffscreenSnapshots {
                     let elapsedHours = Double(step) / 12
                     let observed = sampleEnd.addingTimeInterval(-elapsedHours * hour)
                     let readings = windows.compactMap { window, metric, currentRate, pastRate -> ResetWindowReading? in
+                        if isCurrent, partialCodex, window == .session { return nil }
                         let due = isCurrent ? metric.resetsAt : sampleEnd.addingTimeInterval(hour)
                         guard let due, observed >= due.addingTimeInterval(-Double(metric.windowMinutes) * 60) else { return nil }
                         let left = isCurrent ? metric.leftPercent + elapsedHours * currentRate : 35 + elapsedHours * pastRate
@@ -441,6 +451,11 @@ enum OffscreenSnapshots {
             claude.id: .init(activeScope: manual.scope, histories: [manual], providerCredits: .manualOnly),
             archive.id: .init(activeScope: missing.scope, histories: [missing], providerCredits: .manualOnly),
         ]
+        if partialCodex, let quota = primaryQuota {
+            let reading = CodexPartialQuota(profile: primary.scope.profile, session: nil, weekly: quota.weekly,
+                                           observedAt: now, source: .codexAppServer)
+            model.seedDemoStudioPartialQuota(reading, accountID: codex.id)
+        }
         model.lastCheck = now
         model.labAccountID = codex.id
     }
@@ -547,6 +562,7 @@ enum OffscreenSnapshots {
         case "pacing":
             if let argument {
                 guard model.studioSnapshot.quota(forAccountID: argument) != nil
+                    || model.studioPartialQuota(for: argument) != nil
                     || model.resetEvidence[argument] != nil else { return nil }
                 model.labAccountID = argument
             }

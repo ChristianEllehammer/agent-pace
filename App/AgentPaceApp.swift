@@ -550,6 +550,7 @@ final class StudioViewModel: ObservableObject {
 
     @Published var liveSnapshot: PaceSnapshot = .unavailable {
         didSet {
+            if oldValue.providers != liveSnapshot.providers { reconcileStudioCodexSnapshot() }
             // Partial sync results share a single ledger reload at completion.
             if !isSyncing, oldValue.generatedAt != liveSnapshot.generatedAt || oldValue.providers != liveSnapshot.providers {
                 reloadResetEvidence()
@@ -558,9 +559,13 @@ final class StudioViewModel: ObservableObject {
     }
     @Published var fetchResults: [ProviderFetchResult] = []
     @Published var accounts: [ProviderAccount] = [] {
-        didSet { if oldValue != accounts { invalidateResetEvidence() } }
+        didSet {
+            if oldValue != accounts { invalidateResetEvidence() }
+            reconcileStudioCodexProfiles(previous: oldValue)
+        }
     }
     @Published var resetEvidence: [String: ResetAccountEvidence] = [:]
+    @Published private var studioCodexPartials: [ResetProfileKey: CodexPartialQuota] = [:]
     @Published var detailAccountID = ""
     @Published var managingAccounts = false
     @Published var nameRequest: AccountNameRequest?
@@ -570,7 +575,11 @@ final class StudioViewModel: ObservableObject {
     @Published var widgetKind: ShowcaseWidgetKind = .paceTickBars
     @Published var lastCheck: Date?
     @Published var dataMode: DataPreviewMode = .live {
-        didSet { if oldValue != dataMode { invalidateResetEvidence() } }
+        didSet {
+            guard oldValue != dataMode else { return }
+            invalidateResetEvidence()
+            clearStudioCodexPartials()
+        }
     }
     @Published var backdrop: StageBackdrop = .sequoia
     @Published var appearance: WidgetAppearanceMode = .light
@@ -584,11 +593,18 @@ final class StudioViewModel: ObservableObject {
         didSet { if oldValue != allowClaudeKeychainOAuth { invalidateResetEvidence() } }
     }
     @Published var disableKeychainAccess: Bool = false {
-        didSet { if oldValue != disableKeychainAccess { invalidateResetEvidence() } }
+        didSet {
+            guard oldValue != disableKeychainAccess else { return }
+            invalidateResetEvidence()
+            clearStudioCodexPartials()
+        }
     }
 
     @Published var displaySettings: WidgetDisplaySettings = .defaultInstance {
         didSet {
+            if oldValue.isProviderEnabled(.codex) != displaySettings.isProviderEnabled(.codex) {
+                clearStudioCodexPartials()
+            }
             if [.codex, .claude].contains(where: {
                 oldValue.isProviderEnabled($0) != displaySettings.isProviderEnabled($0)
             }) {
@@ -614,6 +630,10 @@ final class StudioViewModel: ObservableObject {
     @Published var clockNow: Date = Date()
 
     private let usesLiveData: Bool
+    private static let partialQuotaFreshFor: TimeInterval = 10 * 60
+    private var studioCodexGeneration = UUID()
+    private var studioCodexFullDates: [ResetProfileKey: Date] = [:]
+    private var codexAccountsWithChangedProfiles: Set<String> = []
     private var resetEvidenceLoad: Task<Void, Never>?
     private var lastResetEvidenceRequest: Date?
     private let watcher = SnapshotDirectoryWatcher()
@@ -646,6 +666,7 @@ final class StudioViewModel: ObservableObject {
             onboarding = .loadFromDefaults()
             onboardingPrefs = .loadFromDefaults()
             httpServerToken = LocalSnapshotHTTPServer.shared.currentToken()
+            reconcileStudioCodexSnapshot()
             reloadResetEvidence()
         }
         if usesLiveData && startBackgroundServices {
@@ -712,6 +733,109 @@ final class StudioViewModel: ObservableObject {
         reloadResetEvidence()
     }
 
+    /// Studio-only quota from one observation. An expired or missing sibling stays unknown.
+    func studioPartialQuota(for accountID: String) -> CodexPartialQuota? {
+        guard let profile = studioCodexProfile(for: accountID), let reading = studioCodexPartials[profile],
+              (0...Self.partialQuotaFreshFor).contains(clockNow.timeIntervalSince(reading.observedAt)) else { return nil }
+        func currentWindow(_ metric: QuotaWindowMetrics?) -> QuotaWindowMetrics? {
+            guard let metric, metric.resetsAt.map({ $0 > clockNow }) ?? true,
+                  QuotaWindowMetrics.hasValidTiming(windowMinutes: metric.windowMinutes,
+                                                    resetEpoch: metric.resetsAt?.timeIntervalSince1970, at: clockNow) else { return nil }
+            return metric.projected(at: clockNow)
+        }
+        let session = currentWindow(reading.session)
+        let weekly = currentWindow(reading.weekly)
+        guard session != nil || weekly != nil else { return nil }
+        return CodexPartialQuota(profile: profile, session: session, weekly: weekly,
+                                 observedAt: reading.observedAt, source: reading.source)
+    }
+
+    func seedDemoStudioPartialQuota(_ reading: CodexPartialQuota, accountID: String) {
+        guard !usesLiveData, let profile = studioCodexProfile(for: accountID) else { return }
+        acceptStudioCodexPartial(reading, profile: profile, at: clockNow)
+    }
+
+    private func codexProfiles(in accounts: [ProviderAccount]) -> [String: ResetProfileKey] {
+        Dictionary(accounts.compactMap { account in
+            guard let profile = codexProfile(for: account) else { return nil }
+            return (account.id, profile)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func codexProfile(for account: ProviderAccount) -> ResetProfileKey? {
+        guard account.provider == .codex, account.isDefault || account.expandedConfigDirectoryURL != nil else { return nil }
+        return ResetProfileKey(account: account)
+    }
+
+    private func studioCodexProfile(for accountID: String) -> ResetProfileKey? {
+        guard dataMode == .live, displaySettings.isProviderEnabled(.codex),
+              let account = accounts.first(where: { $0.id == accountID }) else { return nil }
+        return codexProfile(for: account)
+    }
+
+    private func reconcileStudioCodexProfiles(previous: [ProviderAccount]) {
+        let old = codexProfiles(in: previous)
+        let current = codexProfiles(in: accounts)
+        guard old != current else { return }
+        studioCodexGeneration = UUID()
+        for (id, profile) in old where current[id] != profile {
+            // A saved full snapshot has an account ID but no config directory identity.
+            codexAccountsWithChangedProfiles.insert(id)
+            studioCodexPartials.removeValue(forKey: profile)
+            studioCodexFullDates.removeValue(forKey: profile)
+        }
+    }
+
+    private func clearStudioCodexPartials() {
+        studioCodexGeneration = UUID()
+        studioCodexPartials.removeAll()
+        studioCodexFullDates.removeAll()
+        reconcileStudioCodexSnapshot()
+    }
+
+    private func reconcileStudioCodexSnapshot() {
+        let now = usesLiveData ? Date() : clockNow
+        for (id, quota) in liveSnapshot.providers where quota.provider == .codex
+            && !codexAccountsWithChangedProfiles.contains(id) {
+            guard let profile = studioCodexProfile(for: id), let observedAt = quota.updatedAt, observedAt <= now else { continue }
+            acceptStudioCodexFull(at: observedAt, profile: profile)
+        }
+    }
+
+    private func acceptStudioCodexFull(at observedAt: Date, profile: ResetProfileKey) {
+        guard studioCodexFullDates[profile].map({ $0 < observedAt }) ?? true else { return }
+        studioCodexFullDates[profile] = observedAt
+        if let partial = studioCodexPartials[profile], partial.observedAt <= observedAt {
+            studioCodexPartials.removeValue(forKey: profile)
+        }
+    }
+
+    private func acceptStudioCodexPartial(_ reading: CodexPartialQuota, profile: ResetProfileKey, at now: Date) {
+        guard reading.profile == profile,
+              reading.source == .codexSessionLog || (reading.source == .codexAppServer && fetchPreferences.credentialUseAllowed),
+              reading.session != nil || reading.weekly != nil,
+              (0...Self.partialQuotaFreshFor).contains(now.timeIntervalSince(reading.observedAt)),
+              studioCodexFullDates[profile].map({ $0 < reading.observedAt }) ?? true,
+              studioCodexPartials[profile].map({ $0.observedAt < reading.observedAt }) ?? true else { return }
+        if clockNow < reading.observedAt { clockNow = reading.observedAt }
+        studioCodexPartials[profile] = reading
+    }
+
+    private func acceptStudioCodexResult(
+        _ result: ProviderFetchResult, profile: ResetProfileKey?, generation: UUID, at now: Date
+    ) {
+        guard generation == studioCodexGeneration, result.provider == .codex, let profile,
+              studioCodexProfile(for: result.accountID) == profile else { return }
+        if result.source.isStandalone || !codexAccountsWithChangedProfiles.contains(result.accountID),
+           let quota = result.quota, quota.provider == .codex, quota.accountID == result.accountID,
+           quota.hasValidTiming(at: now), let observedAt = quota.updatedAt, observedAt <= now {
+            acceptStudioCodexFull(at: observedAt, profile: profile)
+        }
+        if let reading = result.codexPartialQuota {
+            acceptStudioCodexPartial(reading, profile: profile, at: now)
+        }
+    }
+
     var activeSnapshot: PaceSnapshot {
         let base: PaceSnapshot
         switch dataMode {
@@ -769,11 +893,19 @@ final class StudioViewModel: ObservableObject {
     }
 
     func result(for provider: TrackedProvider, accountID: String? = nil) -> ProviderFetchResult? {
+        let result: ProviderFetchResult?
         if let accountID {
-            return fetchResults.first(where: { $0.accountID == accountID })
+            result = fetchResults.first { $0.accountID == accountID }
+        } else {
+            result = fetchResults.first(where: { $0.provider == provider && $0.accountID == provider.rawValue })
+                ?? fetchResults.first(where: { $0.provider == provider })
         }
-        return fetchResults.first(where: { $0.provider == provider && $0.accountID == provider.rawValue })
-            ?? fetchResults.first(where: { $0.provider == provider })
+        guard let result, result.provider == .codex, result.source.isStandalone,
+              let fallback = liveSnapshot.quota(forAccountID: result.accountID),
+              result.quota == nil || result.quota?.updatedAt != fallback.updatedAt else { return result }
+        // The source of a new partial observation is unrelated to the saved full quota.
+        return ProviderFetchResult(provider: .codex, accountID: result.accountID, accountLabel: result.accountLabel,
+                                   quota: fallback, source: .cached, elapsedMs: result.elapsedMs, note: result.note)
     }
 
     @discardableResult
@@ -944,14 +1076,20 @@ final class StudioViewModel: ObservableObject {
 
         let start = CFAbsoluteTimeGetCurrent()
         let fetchNow = Date()
+        let refreshAccounts = ProviderAccountStore.loadFromDefaults()
+        let requestedCodexProfiles = codexProfiles(in: refreshAccounts)
+        let codexGeneration = studioCodexGeneration
         let (snap, results) = await StandaloneQuotaFetcher.fetchAll(
             preferences: fetchPreferences,
             now: fetchNow,
             forceRefresh: forceReload,
+            accounts: refreshAccounts,
             onPartial: { [weak self] result in
-                guard let quota = result.quota, quota.hasValidTiming(at: fetchNow) else { return }
                 Task { @MainActor [weak self] in
                     guard let self, self.isSyncing else { return }
+                    self.acceptStudioCodexResult(result, profile: requestedCodexProfiles[result.accountID],
+                                                 generation: codexGeneration, at: Date())
+                    guard let quota = result.quota, quota.hasValidTiming(at: fetchNow) else { return }
                     var providers = self.liveSnapshot.providers
                     providers[result.accountID] = quota
                     self.liveSnapshot = PaceSnapshot(
@@ -973,6 +1111,15 @@ final class StudioViewModel: ObservableObject {
 
         clockNow = Date()
         lastCheck = clockNow
+        for result in results {
+            let profile = requestedCodexProfiles[result.accountID]
+            acceptStudioCodexResult(result, profile: profile, generation: codexGeneration, at: clockNow)
+            if codexGeneration == studioCodexGeneration, let profile, studioCodexProfile(for: result.accountID) == profile,
+               result.provider == .codex, result.source.isStandalone, let observedAt = result.quota?.updatedAt,
+               snap.quota(forAccountID: result.accountID)?.updatedAt == observedAt {
+                codexAccountsWithChangedProfiles.remove(result.accountID)
+            }
+        }
         fetchResults = results
         lastSyncMs = totalMs
 
