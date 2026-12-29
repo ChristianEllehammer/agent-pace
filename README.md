@@ -49,6 +49,7 @@
 - [Included Widgets](#included-widgets)
 - [Standalone Provider Sources](#standalone-provider-sources)
 - [AgentPace Studio & Menu Bar App](#agentpace-studio--menu-bar-app)
+  - [Reset planning on macOS](#reset-planning-on-macos)
 - [Security & Performance](#security--performance)
 - [Install](#install)
 - [CLI Flags](#cli-flags)
@@ -142,6 +143,25 @@ Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS 
 - **Per-Provider Detail Panes:** Enable/disable individual providers, connect or disconnect in-app, inspect live sources & latency, customize brand accent colors, and set per-provider alert overrides (**Global / Custom / Off**).
 - **Transition-Based macOS Alerts:** Native notifications for quota depleted/restored, customizable Session & Weekly warning/critical thresholds, pace risk warnings, and window resets.
 - **General & Privacy:** Start at login (`SMAppService`), configurable refresh interval (`1m / 3m / 5m / 15m`), Low Power Mode throttle, dotfiles-safe **Export / Import Preferences** JSON (zero credentials), **Install `agentpace` CLI**, and **Disable Keychain access** privacy kill-switch.
+
+### Reset planning on macOS
+
+In Studio’s **Overview**, compare Session and Weekly quota by provider and named account. The lowest remaining quota stays visible alongside the individual readings. The even-pace tick marks where quota would be at a steady rate, and the reset time comes from the quota reading. Reset credits appear once per account because one credit can cover more than one window.
+
+Open the account in **Providers** to see credit details and the last check time. A known deadline, a credit with no expiry, and an unknown expiry are separate states. The panel also lets you record a grant or mark a credit you already used at the provider.
+
+- **Codex** checks the credit count through its existing read-only CLI connection. Local session logs can supply quota only. A fresh count, including zero, can be available even when credit details are incomplete or missing. A count is treated as fresh for five minutes. Non-default accounts need a dedicated Codex config folder for automatic checks.
+- **Claude** can supply Session and Weekly quota readings, while credit grants, uses, and refill confirmations are recorded manually. Confirm the current plan and record a new login when you switch users in the same Claude config folder. Individual reset records do not establish shared Team or Enterprise limits. Model-specific Fable weekly coverage can be recorded, but there is no Fable-specific usage rate for advice.
+
+When Codex reports a full reset, AgentPace recognizes Monthly coverage for Go, Session and Weekly for Plus and Business Standard, and Weekly for Pro 100/200/500 and Business Premium. Other reset types or unmapped plans have unknown coverage. Check the provider when coverage or deadlines are missing, or when the balance check is stale, disabled, or unavailable.
+
+In **Pacing**, select the account and quota window to review local history and gaps. History is scoped to the account profile and plan. Codex uses a provider account identifier when the CLI supplies one, so switching logins in the same config can go undetected when that field is missing. History begins with eligible local readings. Sleep, failed reads, and source changes can leave gaps. Scheduled renewals, grants, confirmed uses, and known deadlines are tracked separately. An unexplained quota increase shows a refill between two observations, and a missing credit or a lower count alone cannot show that you used it.
+
+Reset advice compares waiting with using a known credit based on recent and comparable usage, the next scheduled refill, credit coverage and expiry, and other limits that could stop work. Sparse or stale readings can call for another check. Verify availability and eligibility in the provider’s usage settings and redeem there.
+
+The separate weekly-refill experiment uses reliably observed days and confirmed automatic refills. It withholds a forecast when evidence is sparse or unstable, when it fails to beat historical-frequency and no-bonus baselines on later observations, or when it exceeds calibration or false-alarm limits. Synthetic fixtures exercise those checks. Real promotional bonuses remain unvalidated, and reset advice never assumes one will arrive.
+
+Reset history stays on the Mac and is separate from widgets and sync. See [Local reset history](SECURITY.md#local-reset-history) for retention and storage details.
 
 ---
 

@@ -66,6 +66,14 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
    - CI/CD workflows pin every GitHub Action to a full commit SHA, scope write permissions to the release job, and disable persisted checkout credentials; release metadata generation validates versions, commit SHAs, and GitHub output values.
    - Update checks are manual by default and carry no telemetry; when the user opts in, they run on launch and at most once a day. The release workflow only builds unsigned artifacts and attaches them to GitHub Releases.
 
+## Local reset history
+
+Studio and the macOS sync helper share `~/Library/Application Support/AgentPace/ResetHistory/ledger.json`. The ledger uses atomic `0600` writes, owner-only reads, symlink checks, backup exclusion, and a `0600` file lock in the reset-history directory, which the app sets to `0700`. Reset history stays out of widget snapshots, preference exports, the snapshot server, and iPhone sync. Demo captures use synthetic evidence.
+
+The ledger stores quota percentages, dates, source and continuity markers, plan classifications, and credit and refill records. Profile keys and available Codex account and credit identifiers are hashed. Unrecognized Codex plan strings are hashed for separation. Claude uses a locally generated identifier when you mark a new login. Raw provider responses, credentials, emails, account labels, config paths, and prompt transcripts are excluded. The identifiers link observations within this local ledger. Credit checks reuse the trusted Codex CLI and respect credential-free mode. All redemption happens at the provider.
+
+On successful writes, the current profile’s raw samples and events are pruned on a rolling 45-day basis, with caps of 768 samples, 128 events, and 64 tracked credits per account-and-plan history. Old credit records are pruned by use, disappearance, or known expiry dates when available. Up to four histories per profile and 16 recently touched profiles are kept. Compact weekly forecast evidence has a separate rolling cap of 169 UTC days while a profile is retained. The whole ledger is capped at 12 MiB, and the store reduces raw sample limits further when needed to fit. Pruning is write-driven, so an idle ledger can keep older records on disk.
+
 ## Reporting a Vulnerability
 
 Please open a private security advisory on GitHub (`Security` → `Report a vulnerability`) or contact the maintainer directly before public disclosure. Do not include tokens, cookies, or personal data in public issues.

@@ -87,6 +87,18 @@ Scripts/dev-headless.sh ios-video build/screenshots/ios-flow.mp4 --seconds 5
 
 Offscreen rendering covers SwiftUI/AppKit screens, Settings, onboarding, popovers, and widgets. It does not exercise real mouse interaction, Notification Center widget rendering, or menu-bar popover runtime; for those rare checks use CI or a separate machine rather than launching the app on the user's desktop.
 
+## Reset Planning Checks
+
+Keep reset evidence scoped by account, provider, plan, and quota window. Exercise missing and partial Codex credit lists, Claude manual records, identity changes, stale checks, and gaps using synthetic provider replies and temporary ledgers. Keep advice based on observed usage and scheduled refills. Evaluate the weekly automatic-refill experiment on later observations, using only eligible coverage and keeping grants, redemptions, and ambiguous refills out of its positive examples. Keep all writes local and all redemption in the provider.
+
+Run the evidence, advice, and forecast fixtures together from the repository root:
+
+```bash
+Scripts/test-resets.sh
+```
+
+For offscreen Studio captures, use `Scripts/dev-headless.sh snapshot studio build/screenshots/studio-resets-light.png --light --demo-reset-evidence`. Repeat in dark mode and at narrow widths with the same demo data. Use `--demo-reset-evidence-stale` for a stale Codex credit check. Check account separation with different remaining amounts, stale or missing readings, and unknown credit counts. Headless captures have no live provider connection or writable reset ledger.
+
 ## Website Checks
 
 The site in `site/` is static HTML/CSS/JS with no build step and no external requests.

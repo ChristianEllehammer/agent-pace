@@ -2,8 +2,8 @@
   "name": "AgentPace",
   "summary": { "en": "Tracks your AI coding quota in Studio, in the Mac menu bar, and in widgets on Mac and iPhone.", "da": "Viser din AI-kodekvote i Studio, i Mac-menulinjen og i widgets på Mac og iPhone." },
   "stage": "live",
-  "highlight": { "en": "Hover over the sync status in Studio to see when the app will sync again.", "da": "Hold musen over synkroniseringsstatus i Studio for at se, hvornår appen synkroniserer igen." },
-  "updated": "2026-12-27",
+  "highlight": { "en": "Compare remaining quota by account in Studio and see what’s known about Codex and Claude reset credits.", "da": "Sammenlign den resterende kvote for hver konto i Studio, og se oplysninger om nulstillinger til Codex og Claude." },
+  "updated": "2026-12-29",
   "url": "https://christianellehammer.github.io/agent-pace/",
   "code": "https://github.com/ChristianEllehammer/agent-pace"
 }
