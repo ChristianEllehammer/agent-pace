@@ -67,6 +67,7 @@ enum ResetStudioTests {
             print("Studio reset regressions passed for rejected ledger reads and authorized recovery")
             try await publishCodexHelperSnapshot(in: Fixture(root: run.makeDirectory("codex-helper-publication")))
             try await recoverHistoryBeforeCodexFetch(in: Fixture(root: run.makeDirectory("codex-preflight-recovery")))
+            try await reconcileConcurrentHelperEdits(in: run)
 
             try savedClaude(in: Fixture(root: run.makeDirectory("claude")))
             try checkClaudeExpiredWindow(in: Fixture(root: run.makeDirectory("claude-expired-saved")), saved: true)
@@ -747,6 +748,212 @@ enum ResetStudioTests {
                   && publication.alertSnapshot.quota(forAccountID: codex.id)?.weekly.leftPercent == 41
                   && currentOnDisk?.weekly.leftPercent == 41 && currentOnDisk?.updatedAt == now,
                   "A current authorized 41% reading still reaches widgets and alert selection")
+    }
+
+    private enum HelperEdit: String, CaseIterable {
+        case emptyRename, mixedRename, changedProfile
+        case settings, unrelatedWrite, mixedClear, ordinaryClear, deletedSnapshot
+    }
+
+    private static func reconcileConcurrentHelperEdits(in run: Fixture) async throws {
+        var failures: [String] = []
+        for edit in HelperEdit.allCases {
+            for force in [false, true] {
+                let label = "\(edit.rawValue) force=\(force)"
+                let fixture = Fixture(root: try run.makeDirectory("helper-\(edit.rawValue)-\(force)"))
+                do {
+                    switch edit {
+                    case .emptyRename, .mixedRename, .changedProfile:
+                        try await checkHelperRename(in: fixture, edit: edit, force: force)
+                    case .settings, .unrelatedWrite, .mixedClear, .ordinaryClear, .deletedSnapshot:
+                        try await checkHelperWriteRace(in: fixture, edit: edit, force: force)
+                    }
+                    print("Helper edit \(label) passed")
+                } catch {
+                    let description = "\(label): \(error)"
+                    failures.append(description)
+                    print("Helper edit failed: \(description)")
+                }
+            }
+        }
+        try check(failures.isEmpty, "\(failures.count) concurrent publication cases failed")
+    }
+
+    private static func collectHelperEdit(
+        _ input: CodexHelperInput, accounts: [ProviderAccount], previous: PaceSnapshot,
+        incoming: [ProviderFetchResult]
+    ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
+        let responses = Dictionary(uniqueKeysWithValues: incoming.map { ($0.accountID, $0) })
+        let collected = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: accounts, previous: previous,
+            historyStore: input.ledger, preferences: FetchPreferences(), now: now, recentlyAttempted: false,
+            fetchWithHistory: { account, prefs, date, failedHistory in
+                if account.provider == .codex {
+                    return await StandaloneQuotaFetcher.fetchCodex(account: account, preferences: prefs, now: date,
+                        defaultCodexRoot: input.codexRoot, resetHistoryStore: input.ledger,
+                        codexHistoryReadFailed: failedHistory) { _, _ in nil }
+                }
+                if let response = responses[account.id] { return response }
+                return await result(account, nil, source: .unavailable)
+            })
+        return (snapshot(Array(collected.quotas.values)).withSettings(previous.settings), collected.results)
+    }
+
+    private static func checkHelperRename(in fixture: Fixture, edit: HelperEdit, force: Bool) async throws {
+        let input = try CodexHelperInput(in: fixture)
+        try input.brokenLedger.write(to: input.ledgerFile)
+        let account = ProviderAccount(id: "rename-fixture", provider: .codex, label: "Before",
+                                       configDirectory: input.codexRoot.path)
+        let prior = quota(account, weekly: 82, observedAt: t(-71))
+        let mixed = edit != .emptyRename
+        let accounts = mixed ? [account, gemini] : [account]
+        try fixture.seed(snapshot([prior], at: t(-5)).naming(accounts))
+        let previous = try fixture.read()
+        let geminiReading = result(gemini, quota(gemini, weekly: 65), source: .manualEntry)
+        let collected = await collectHelperEdit(input, accounts: accounts, previous: previous,
+                                                incoming: mixed ? [geminiReading] : [])
+        try check(collected.results.first(where: { $0.accountID == account.id })?.codexHistoryReadFailed == true
+                  && Set(collected.snapshot.providers.keys) == (mixed ? [gemini.id] : []),
+                  "The collector rejects Codex and returns Gemini only when it was actually read")
+
+        var renamed = account
+        renamed.label = "After"
+        if edit == .changedProfile {
+            renamed.configDirectory = fixture.root.appendingPathComponent("replacement-config").path
+        }
+        let current = mixed ? [renamed, gemini] : [renamed]
+        let profileChanged = ResetProfileKey(account: account) != ResetProfileKey(account: renamed)
+        try check(profileChanged == (edit == .changedProfile), "The fixture distinguishes a rename from a new configuration")
+        try check(try SnapshotStore.renameReadings(at: fixture.snapshotURL, accounts: current),
+                  "The production rename writer changed the label")
+        let afterRename = try fixture.read()
+        try check(afterRename.generatedAt == previous.generatedAt
+                  && afterRename.quota(forAccountID: account.id)?.updatedAt == prior.updatedAt
+                  && afterRename.quota(forAccountID: account.id)?.weekly.leftPercent == 82
+                  && afterRename.quota(forAccountID: account.id)?.accountLabel == "After",
+                  "Renaming changes only the display label, leaving the normalized observation intact")
+        let published = try StandaloneQuotaFetcher.publishHelperSnapshot(collected.snapshot, results: collected.results,
+            previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: force,
+            currentAccounts: { current })
+        let after = SnapshotStore.loadNormalizedSnapshot(at: fixture.snapshotURL, now: now)
+        try check(published.alertSnapshot.quota(forAccountID: account.id) == nil,
+                  "Rejected history must never enter helper alerts even when the file changed during collection")
+        if edit == .changedProfile {
+            try check(after?.quota(forAccountID: account.id) == afterRename.quota(forAccountID: account.id),
+                      "A genuine change of configuration must not prune a row as a mere rename")
+            try check(published.shouldReloadWidgets == published.changed,
+                      "A forced no-op profile conflict must not request a reload")
+        } else if mixed {
+            try check(published.changed && published.shouldReloadWidgets
+                      && Set(published.alertSnapshot.providers.keys) == [gemini.id]
+                      && after?.quota(forAccountID: account.id) == nil
+                      && after?.quota(forAccountID: gemini.id)?.weekly.leftPercent == 65
+                      && after?.quota(forAccountID: gemini.id)?.updatedAt == now,
+                      "A label-only rename must still drop rejected Codex and publish current Gemini")
+        } else {
+            try check(published.changed && published.shouldReloadWidgets && published.alertSnapshot.providers.isEmpty
+                      && after == nil && !FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+                      "A label-only rename must still remove the sole rejected snapshot")
+        }
+    }
+
+    private static func checkHelperWriteRace(in fixture: Fixture, edit: HelperEdit, force: Bool) async throws {
+        let input = try CodexHelperInput(in: fixture)
+        try input.brokenLedger.write(to: input.ledgerFile)
+        let cursor = ProviderAccount.defaultAccount(for: .cursor)
+        let mixed = edit != .ordinaryClear && edit != .deletedSnapshot
+        let hasCursor = edit == .settings || edit == .unrelatedWrite || edit == .ordinaryClear
+        let accounts = (mixed ? [codex, gemini] : [gemini]) + (hasCursor ? [cursor] : [])
+        let oldCodex = quota(codex, weekly: 82, observedAt: t(-71))
+        let oldGemini = quota(gemini, weekly: 66, observedAt: t(-16))
+        let expiredCursor = quota(cursor, weekly: 58, observedAt: t(-1200))
+        let priorRows = (mixed ? [oldCodex, oldGemini] : [oldGemini]) + (hasCursor ? [expiredCursor] : [])
+        try fixture.seed(snapshot(priorRows, at: t(-5)))
+        let previous = try fixture.read()
+        let newCursor = quota(cursor, weekly: 62, observedAt: t(-1))
+        let incoming: [ProviderFetchResult]
+        switch edit {
+        case .settings, .unrelatedWrite:
+            incoming = [result(gemini, quota(gemini, weekly: 65), source: .manualEntry)]
+        case .ordinaryClear:
+            incoming = [result(cursor, newCursor, source: .manualEntry)]
+        default:
+            incoming = []
+        }
+        let collected = await collectHelperEdit(input, accounts: accounts, previous: previous, incoming: incoming)
+        let studio = fixture.model(accounts: accounts)
+        switch edit {
+        case .settings:
+            studio.displaySettings.showUsedPercent = true
+            try check(try studio.persistStudioDisplaySettings(at: now, to: fixture.snapshotURL),
+                      "The real settings writer changed the snapshot metadata")
+        case .unrelatedWrite:
+            try check(try SnapshotStore.updateStudioSnapshot(at: fixture.snapshotURL, now: now) { stored in
+                guard let stored else { return nil }
+                var providers = stored.providers
+                providers[cursor.id] = newCursor
+                return PaceSnapshot(generatedAt: stored.generatedAt, providers: providers, settings: stored.settings,
+                                    customProviders: stored.customProviders)
+            }, "The independent writer published fresh Cursor under the document lock")
+        case .mixedClear, .ordinaryClear, .deletedSnapshot:
+            try check(collected.snapshot.quota(forAccountID: gemini.id)?.weekly.leftPercent == 66,
+                      "Collection has already retained the Gemini reading before Clear")
+            try check(try studio.clearStudioQuota(accountID: gemini.id, at: now, to: fixture.snapshotURL),
+                      "The real Clear path removed Gemini from the normalized file")
+        default:
+            throw Failure(description: "Unexpected publication edit")
+        }
+        let edited = SnapshotStore.loadNormalizedSnapshot(at: fixture.snapshotURL, now: now)
+        if edit == .deletedSnapshot {
+            try check(edited == nil, "The Clear of the sole row deletes the prior file")
+        } else {
+            try check(edited?.generatedAt == previous.generatedAt,
+                      "The edit preserves the generation used by the in-flight collector")
+        }
+        if edit == .mixedClear || edit == .ordinaryClear {
+            try check(edited?.quota(forAccountID: gemini.id) == nil,
+                      "The Clear operation removed Gemini before the helper acquired the publication lock")
+        }
+
+        let published = try StandaloneQuotaFetcher.publishHelperSnapshot(collected.snapshot, results: collected.results,
+            previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: force,
+            currentAccounts: { accounts })
+        let stored = SnapshotStore.loadNormalizedSnapshot(at: fixture.snapshotURL, now: now)
+        try check(published.alertSnapshot.quota(forAccountID: codex.id) == nil
+                  && stored?.quota(forAccountID: codex.id) == nil, "The matching rejected Codex row is pruned without an alert")
+        switch edit {
+        case .settings, .unrelatedWrite:
+            try check(published.changed && published.shouldReloadWidgets
+                      && Set(published.alertSnapshot.providers.keys) == [gemini.id]
+                      && stored?.quota(forAccountID: gemini.id)?.weekly.leftPercent == 65
+                      && stored?.quota(forAccountID: gemini.id)?.updatedAt == now
+                      && stored?.settings == edited?.settings,
+                      "Fresh Gemini publishes and alerts without resetting settings or the edited file")
+            if edit == .unrelatedWrite {
+                try check(stored?.quota(forAccountID: cursor.id) == edited?.quota(forAccountID: cursor.id)
+                          && stored?.quota(forAccountID: cursor.id)?.weekly.leftPercent == 62
+                          && stored?.quota(forAccountID: cursor.id)?.updatedAt == newCursor.updatedAt,
+                          "A fresh unrelated Cursor publication retains its measured value and time")
+            } else {
+                try check(stored?.settings.showUsedPercent == true && stored?.quota(forAccountID: cursor.id) == nil,
+                          "The helper preserves the setting and cannot restore expired Cursor")
+            }
+        case .mixedClear:
+            try check(published.changed && published.shouldReloadWidgets
+                      && published.alertSnapshot.providers.isEmpty && stored == nil,
+                      "Clear keeps Gemini absent, even when pruning the only other rejected row")
+        case .ordinaryClear:
+            try check(published.changed && published.shouldReloadWidgets
+                      && Set(published.alertSnapshot.providers.keys) == [cursor.id]
+                      && stored?.quota(forAccountID: gemini.id) == nil
+                      && stored?.quota(forAccountID: cursor.id)?.weekly.leftPercent == 62,
+                      "Ordinary helper publication also keeps Clear and admits an unrelated current result")
+        case .deletedSnapshot:
+            try check(!published.changed && !published.shouldReloadWidgets && published.alertSnapshot.providers.isEmpty
+                      && stored == nil && !FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+                      "Even a forced sync cannot recreate the just-cleared file from its retained row")
+        default:
+            throw Failure(description: "Unexpected publication result")
+        }
     }
 
     private final class CodexRecoveryTrace: @unchecked Sendable {
