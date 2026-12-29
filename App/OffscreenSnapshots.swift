@@ -33,6 +33,8 @@ enum OffscreenSnapshots {
       --width <pt> --height <pt>
       --scale <factor>     output scale (default: 2)
       --demo-accounts      name the primary Codex account and add a second one
+      --demo-reset-evidence  add synthetic reset history and divergent named accounts
+                             select with provider:<account-id> or pacing:<account-id>
     """
 
     static func run(arguments: [String]) -> Int32 {
@@ -58,6 +60,7 @@ enum OffscreenSnapshots {
         var height: CGFloat?
         var scale: CGFloat = 2.0
         var demoAccounts = false
+        var demoResetEvidence = false
 
         let options = Array(rest.dropFirst(2))
         var index = 0
@@ -94,6 +97,8 @@ enum OffscreenSnapshots {
                 break
             case "--demo-accounts":
                 demoAccounts = true
+            case "--demo-reset-evidence":
+                demoResetEvidence = true
             default:
                 return fail("unknown option: \(option)")
             }
@@ -130,6 +135,10 @@ enum OffscreenSnapshots {
 
         let model = makeDemoModel(snapshot: snapshot, appearance: appearance)
         if demoAccounts { addDemoAccounts(to: model, provider: .codex) }
+        if demoResetEvidence {
+            do { try seedResetEvidence(into: model) }
+            catch { return fail("invalid synthetic reset evidence: \(error)") }
+        }
         guard let surfaceView = makeView(
             for: surface,
             model: model,
@@ -311,6 +320,111 @@ enum OffscreenSnapshots {
         )
     }
 
+    static func seedResetEvidence(into model: StudioViewModel) throws {
+        let now = model.clockNow
+        let hour: TimeInterval = 3_600
+        func at(_ hours: Double) -> Date { now.addingTimeInterval(hours * hour) }
+
+        let codex = ProviderAccount(id: "codex", provider: .codex, label: "Personal development & research")
+        let work = ProviderAccount(id: "codex-work", provider: .codex, label: "Work release engineering review",
+                                   configDirectory: "/demo/codex-work")
+        let claude = ProviderAccount.defaultAccount(for: .claude)
+        let archive = ProviderAccount(id: "claude-archive", provider: .claude, label: "Archive without a quota snapshot",
+                                      configDirectory: "/demo/claude-archive")
+        let resetAccounts = [codex, work, claude, archive]
+        let resetIDs = Set(resetAccounts.map(\.id))
+        model.accounts.removeAll { resetIDs.contains($0.id) }
+        model.accounts = ProviderAccountStore.sorted(model.accounts + resetAccounts)
+
+        let snapshot = model.liveSnapshot
+        var quotas = snapshot.providers
+        if quotas[codex.id] != nil {
+            // The work reading is two hours old and its Session renewal has already passed.
+            quotas[work.id] = ProviderQuota(
+                provider: .codex, accountID: work.id, accountLabel: work.displayName,
+                session: .make(label: "Session", shortWindow: "5h", windowMinutes: 300,
+                               leftPercent: 28, resetsAt: at(-1), now: at(-2)),
+                weekly: .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                              leftPercent: 82, resetsAt: at(24), now: at(-2)),
+                updatedAt: at(-2)
+            )
+        }
+        model.liveSnapshot = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: quotas,
+                                         isLiveData: snapshot.isLiveData, settings: snapshot.settings,
+                                         customProviders: snapshot.customProviders).naming(model.accounts)
+        model.fetchResults.removeAll { resetIDs.contains($0.accountID) }
+        for account in resetAccounts {
+            let quota = model.liveSnapshot.quota(forAccountID: account.id)
+            let source: ProviderDataSource = if quota == nil { .unavailable }
+                else if account.id == work.id { .cached }
+                else if account.provider == .codex { .codexAppServer }
+                else { .claudeCodeUsage }
+            model.fetchResults.append(ProviderFetchResult(provider: account.provider, accountID: account.id,
+                                                         accountLabel: account.customName, quota: quota, source: source,
+                                                         elapsedMs: 24, note: nil))
+        }
+
+        func history(for account: ProviderAccount, plan: ResetPlan) throws -> ResetHistory {
+            guard let profile = ResetProfileKey(account: account) else { throw ResetHistoryError.invalidEvidence }
+            return ResetHistory(scope: ResetScope(profile: profile, providerAccountKey: nil, plan: plan))
+        }
+        let expired = ResetCredit(id: "demo-expired", coverage: .weekly, grantedAt: at(-72),
+                                  expiry: .deadline(at(-2)), source: .codexAppServer)
+        let available = [
+            ResetCredit(id: "demo-weekly", coverage: .sessionAndWeekly, grantedAt: at(-3),
+                        expiry: .deadline(at(18)), source: .codexAppServer),
+            ResetCredit(id: "demo-unknown", coverage: .unknown, grantedAt: nil,
+                        expiry: .unknown, source: .codexAppServer),
+        ]
+        let primaryCheck = ResetCreditCheck(checkedAt: now, availableCount: available.count,
+                                            detailCompleteness: .complete, details: available)
+        var primary = try history(for: codex, plan: .plus)
+        primary.observe(ResetCreditCheck(checkedAt: at(-6), availableCount: 1,
+                                         detailCompleteness: .complete, details: [expired]))
+        try primary.confirm(.providerRefill, id: UUID(), coverage: .weekly, from: at(-5.25), through: at(-5),
+                            recordedAt: at(-4), creditID: nil, replacing: nil)
+        primary.observe(primaryCheck)
+        if let quota = quotas[codex.id] {
+            // Recent continuous usage keeps the realistic fixture active, with Weekly limiting.
+            let start = at(-0.25)
+            let windows: [(ResetWindow, QuotaWindowMetrics, Double)] = [
+                (.session, quota.session, 0.1), (.weekly, quota.weekly, 1.15),
+            ]
+            for step in (0...5).reversed() {
+                let observed = now.addingTimeInterval(-Double(step) * 180)
+                let readings = windows.compactMap { window, metric, stepRate -> ResetWindowReading? in
+                    guard let end = metric.resetsAt,
+                          observed >= end.addingTimeInterval(-Double(metric.windowMinutes) * 60) else { return nil }
+                    return ResetWindowReading(window: window, leftPercent: min(100, metric.leftPercent + Double(step) * stepRate),
+                                              windowMinutes: metric.windowMinutes, resetsAt: end, observedAt: observed)
+                }
+                primary.observe(readings, at: observed, source: .codexAppServer,
+                                activeSince: start, continuousWindows: [.session, .weekly])
+            }
+        }
+
+        let secondary = try history(for: work, plan: .pro)
+        let workCheck = ResetCreditCheck(checkedAt: now, availableCount: 0, detailCompleteness: .complete, details: [])
+        var manual = try history(for: claude, plan: .max5x)
+        let used = try manual.recordGrant(id: UUID(), coverage: .weekly, expiry: .none,
+                                          grantedAt: at(-30), recordedAt: at(-30))
+        try manual.confirm(.confirmedUse, id: UUID(), coverage: .weekly, from: at(-24), through: at(-24),
+                           recordedAt: at(-23), creditID: used.id, replacing: nil)
+        try manual.recordGrant(id: UUID(), coverage: .weekly, expiry: .unknown, grantedAt: at(-12), recordedAt: at(-12))
+        var missing = try history(for: archive, plan: .pro)
+        try missing.recordGrant(id: UUID(), coverage: .session, expiry: .deadline(at(6)),
+                                grantedAt: at(-8), recordedAt: at(-8))
+
+        model.resetEvidence = [
+            codex.id: .init(activeScope: primary.scope, histories: [primary], providerCredits: .current(primaryCheck)),
+            work.id: .init(activeScope: secondary.scope, histories: [secondary], providerCredits: .current(workCheck)),
+            claude.id: .init(activeScope: manual.scope, histories: [manual], providerCredits: .manualOnly),
+            archive.id: .init(activeScope: missing.scope, histories: [missing], providerCredits: .manualOnly),
+        ]
+        model.lastCheck = now
+        model.labAccountID = codex.id
+    }
+
     private static func source(for provider: TrackedProvider) -> ProviderDataSource {
         switch provider {
         case .codex: return .codexSessionLog
@@ -378,10 +492,11 @@ enum OffscreenSnapshots {
             model.selection = .providers
             content = AnyView(StudioRootView(model: model))
         case "provider":
-            guard let raw = argument, let provider = TrackedProvider(rawValue: raw) else {
+            guard let raw = argument,
+                  let provider = model.accounts.first(where: { $0.id == raw })?.provider ?? TrackedProvider(rawValue: raw) else {
                 return nil
             }
-            model.detailAccountID = provider.rawValue
+            model.detailAccountID = raw
             model.selection = .provider(provider)
             content = AnyView(StudioRootView(model: model))
         case "accounts":
@@ -409,6 +524,10 @@ enum OffscreenSnapshots {
             model.selection = .widgets
             content = AnyView(StudioRootView(model: model))
         case "pacing":
+            if let argument {
+                guard model.studioSnapshot.quota(forAccountID: argument) != nil else { return nil }
+                model.labAccountID = argument
+            }
             model.selection = .pacing
             content = AnyView(StudioRootView(model: model))
         case "settings":

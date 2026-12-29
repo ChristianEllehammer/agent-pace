@@ -172,6 +172,10 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         syncStatusBar()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        StudioViewModel.shared.refreshResetEvidenceOnActivation()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         appearanceObserver?.invalidate()
         appearanceObserver = nil
@@ -544,9 +548,19 @@ final class StudioViewModel: ObservableObject {
     @Published var settingsPage: SettingsPage = .general
     @Published var sidebarSearch: String = ""
 
-    @Published var liveSnapshot: PaceSnapshot = .unavailable
+    @Published var liveSnapshot: PaceSnapshot = .unavailable {
+        didSet {
+            // Partial sync results share a single ledger reload at completion.
+            if !isSyncing, oldValue.generatedAt != liveSnapshot.generatedAt || oldValue.providers != liveSnapshot.providers {
+                reloadResetEvidence()
+            }
+        }
+    }
     @Published var fetchResults: [ProviderFetchResult] = []
-    @Published var accounts: [ProviderAccount] = []
+    @Published var accounts: [ProviderAccount] = [] {
+        didSet { if oldValue != accounts { invalidateResetEvidence() } }
+    }
+    @Published var resetEvidence: [String: ResetAccountEvidence] = [:]
     @Published var detailAccountID = ""
     @Published var managingAccounts = false
     @Published var nameRequest: AccountNameRequest?
@@ -555,7 +569,9 @@ final class StudioViewModel: ObservableObject {
     @Published var pacingReturn: SidebarDestination = .overview
     @Published var widgetKind: ShowcaseWidgetKind = .paceTickBars
     @Published var lastCheck: Date?
-    @Published var dataMode: DataPreviewMode = .live
+    @Published var dataMode: DataPreviewMode = .live {
+        didSet { if oldValue != dataMode { invalidateResetEvidence() } }
+    }
     @Published var backdrop: StageBackdrop = .sequoia
     @Published var appearance: WidgetAppearanceMode = .light
     @Published var isSyncing: Bool = false
@@ -564,10 +580,22 @@ final class StudioViewModel: ObservableObject {
     @Published var launchAgentInstalled: Bool = false
     @Published var launchAtLogin: Bool = false
 
-    @Published var allowClaudeKeychainOAuth: Bool = false
-    @Published var disableKeychainAccess: Bool = false
+    @Published var allowClaudeKeychainOAuth: Bool = false {
+        didSet { if oldValue != allowClaudeKeychainOAuth { invalidateResetEvidence() } }
+    }
+    @Published var disableKeychainAccess: Bool = false {
+        didSet { if oldValue != disableKeychainAccess { invalidateResetEvidence() } }
+    }
 
-    @Published var displaySettings: WidgetDisplaySettings = .defaultInstance
+    @Published var displaySettings: WidgetDisplaySettings = .defaultInstance {
+        didSet {
+            if [.codex, .claude].contains(where: {
+                oldValue.isProviderEnabled($0) != displaySettings.isProviderEnabled($0)
+            }) {
+                invalidateResetEvidence()
+            }
+        }
+    }
     @Published var menuBarPrefs: MenuBarPreferences = .defaultInstance
     @Published var notificationPrefs: NotificationPreferences = .defaultInstance
     @Published var generalPrefs: GeneralPreferences = .defaultInstance
@@ -585,6 +613,9 @@ final class StudioViewModel: ObservableObject {
     @Published var toastMessage: String?
     @Published var clockNow: Date = Date()
 
+    private let usesLiveData: Bool
+    private var resetEvidenceLoad: Task<Void, Never>?
+    private var lastResetEvidenceRequest: Date?
     private let watcher = SnapshotDirectoryWatcher()
     private var clockTimer: Timer?
     private var autoRefreshTimer: Timer?
@@ -599,7 +630,8 @@ final class StudioViewModel: ObservableObject {
     /// deterministic offscreen rendering that must not read the user's prefs,
     /// snapshots, timers, or local HTTP server.
     init(loadStoredState: Bool = true, startBackgroundServices: Bool = true) {
-        if loadStoredState {
+        usesLiveData = loadStoredState && !AppVariant.isDev && !SnapshotRendering.isActive
+        if usesLiveData {
             liveSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
             accounts = ProviderAccountStore.loadFromDefaults()
             launchAtLogin = SystemIntegrationHelper.isLaunchAtLoginEnabled
@@ -614,8 +646,9 @@ final class StudioViewModel: ObservableObject {
             onboarding = .loadFromDefaults()
             onboardingPrefs = .loadFromDefaults()
             httpServerToken = LocalSnapshotHTTPServer.shared.currentToken()
+            reloadResetEvidence()
         }
-        if startBackgroundServices {
+        if usesLiveData && startBackgroundServices {
             checkLaunchAgent()
             startWatchers()
             if generalPrefs.httpServerEnabled {
@@ -625,13 +658,58 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshOnLaunchIfNeeded() async {
-        guard !hasRunInitialLaunchSync else { return }
+        guard usesLiveData, !hasRunInitialLaunchSync else { return }
         hasRunInitialLaunchSync = true
         QuotaNotificationManager.shared.requestAuthorizationIfNeeded()
         // Respect the recent-snapshot reuse window at launch: the LaunchAgent
         // usually synced seconds ago, and a forced refetch would stall startup
         // on slow CLI/network round trips for identical data.
         await refreshNow(forceReload: false)
+    }
+
+    /// Manual reset actions must obtain the ledger here at the time of the action.
+    var resetHistoryStore: ResetHistoryStore? {
+        guard usesLiveData, dataMode == .live else { return nil }
+        return .shared
+    }
+
+    /// Re-read the local ledger after a quota sync or a manual change.
+    func reloadResetEvidence() {
+        resetEvidenceLoad?.cancel()
+        guard let store = resetHistoryStore else { return }
+        let resetAccounts = enabledAccounts.filter { $0.provider == .codex || $0.provider == .claude }
+        let preferences = fetchPreferences
+        let now = Date()
+        lastResetEvidenceRequest = now
+        resetEvidenceLoad = Task.detached(priority: .utility) { [weak self] in
+            var evidence: [String: ResetAccountEvidence] = [:]
+            for account in resetAccounts {
+                guard !Task.isCancelled else { return }
+                evidence[account.id] = try? store.evidence(
+                    for: account, credentialUseAllowed: preferences.credentialUseAllowed, at: now
+                )
+            }
+            let loaded = evidence
+            await MainActor.run { [weak self] in
+                // Input changes cancel this exact task, even if a disk read is already in progress.
+                guard !Task.isCancelled, let self else { return }
+                if self.clockNow < now { self.clockNow = now }
+                self.resetEvidence = loaded
+            }
+        }
+    }
+
+    private func invalidateResetEvidence() {
+        guard usesLiveData else { return }
+        resetEvidence = [:]
+        reloadResetEvidence()
+    }
+
+    func refreshResetEvidenceOnActivation() {
+        let now = Date()
+        guard resetHistoryStore != nil,
+              lastResetEvidenceRequest.map({ !(0..<15).contains(now.timeIntervalSince($0)) }) ?? true else { return }
+        reloadResetEvidence()
     }
 
     var activeSnapshot: PaceSnapshot {
@@ -843,7 +921,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshNow(forceReload: Bool = false) async {
-        if AppVariant.isDev { return }
+        guard usesLiveData else { return }
         if isSyncing {
             // Coalesce overlapping requests (watcher + timer) instead of dropping them,
             // and preserve whether the queued request actually needs a forced fetch.
@@ -924,6 +1002,7 @@ final class StudioViewModel: ObservableObject {
             liveSnapshot = .unavailable
             lastSyncSummary = "No live provider detected"
         }
+        reloadResetEvidence()
         checkLaunchAgent()
         StatusBarBridge.shared.notifyChanged()
     }
@@ -1377,11 +1456,11 @@ struct StudioRootView: View {
         case .pacing:
             PacingLabPane(model: model, onBack: { model.selection = model.pacingReturn })
         case .overview:
-            OverviewPane(model: model)
+            OverviewPane(model: model, resetEvidence: model.resetEvidence)
         case .widgets:
             WidgetsGalleryPane(model: model)
         case .customize:
-            OverviewPane(model: model)
+            OverviewPane(model: model, resetEvidence: model.resetEvidence)
         case .provider(let prov):
             ProviderDetailPane(model: model, provider: prov)
         }
