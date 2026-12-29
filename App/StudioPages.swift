@@ -156,21 +156,27 @@ struct ProviderDetailPane: View {
         let known = quota.isKnown(metric, at: now)
         let evenPace = Int(metric.effectiveTimeLeftPercent(at: now, schedule: model.displaySettings.paceSchedule).rounded())
         let pace = "\(metric.roundedLeft)% remaining · \(evenPace)% at even pace"
+        let title = model.resetEvidence[account.id]?.activeScope?.plan == .go && !weekly ? "Monthly" : metric.label
+        let oldReading = quota.staleAge(at: now) != nil
         return VStack(alignment: .leading, spacing: 6) {
-            if known {
+            if known && !oldReading {
                 QuotaCard(model: model, quota: quota, weekly: weekly, detail: true)
                 if metric.resetsAt != nil {
                     Text(pace).studioResetNote()
                         .padding(.leading, 14)
                 }
             } else {
-                SettingsCard(model.resetEvidence[account.id]?.activeScope?.plan == .go && !weekly ? "Monthly" : metric.label) {
-                    Text("No current quota reading").studioHeading(16)
-                    Text("Refresh this account to check its remaining quota and next refill.").studioResetNote()
+                SettingsCard(title) {
+                    if known, let checked = quota.updatedAt {
+                        Text("\(metric.roundedLeft)% left at last check").studioHeading(16)
+                        Text("Saved reading · \(StudioResetText.date(checked))").studioResetNote()
+                    } else {
+                        Text("No current quota reading").studioHeading(16)
+                    }
                 }
             }
         }
-        .help(known && metric.resetsAt != nil ? pace : "Current pace unavailable")
+        .help(known && !oldReading && metric.resetsAt != nil ? pace : "Current pace unavailable")
     }
 
     private var identity: some View {

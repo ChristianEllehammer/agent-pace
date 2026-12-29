@@ -126,11 +126,19 @@ struct PacingLabPane: View {
                             ResetAdvicePanel(model: model, evidence: evidence, window: window, accountTitle: choice.title)
                                 .id(choice.id)
                         }
-                        if let quota = choice.quota, let metric, quota.isKnown(metric, at: model.clockNow) {
+                        if let quota = choice.quota, let metric, quota.isKnown(metric, at: model.clockNow),
+                           quota.staleAge(at: model.clockNow) == nil {
                             simulation(metric)
                         } else {
                             SettingsCard("Quota remaining") {
-                                Text("No current \(window.studioTitle.lowercased()) reading").studioHeading(18)
+                                if let quota = choice.quota, let metric, quota.isKnown(metric, at: model.clockNow),
+                                   let checked = quota.updatedAt {
+                                    Text("\(metric.roundedLeft)% left at last check").studioHeading(18)
+                                    Text("Saved \(window.studioTitle.lowercased()) reading · \(StudioResetText.date(checked))")
+                                        .studioResetNote()
+                                } else {
+                                    Text("No current \(window.studioTitle.lowercased()) reading").studioHeading(18)
+                                }
                                 Text("Refresh this account to update its quota projection.").studioResetNote()
                             }
                         }
@@ -378,17 +386,27 @@ private struct ResetAdvicePanel: View {
                     workControl
                 }
             }
-            if !limiting.isEmpty {
-                Text("First limit at risk · \(limiting.joined(separator: " and "))")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            if let reason { Text(reason.message).studioResetNote() }
-            if let estimate = windowEstimate {
-                Text("\(window.studioTitle) time to empty without a refill · \(emptyRange(estimate))").studioResetNote()
-            }
-            if !advice.reasons.contains(.workEnded) {
-                let check = advice.nextCheckAt <= now ? "Check now" : "Check again \(StudioResetText.date(advice.nextCheckAt))"
-                Text("\(confidence(advice.confidence)) confidence · \(check)").studioResetNote()
+            VStack(alignment: .leading, spacing: 6) {
+                if !limiting.isEmpty {
+                    Text("First limit at risk · \(limiting.joined(separator: " and "))")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                if let candidate = advice.selectedCredit {
+                    let expiry = StudioResetText.expiry(candidate.credit.expiry, now: now)
+                    Text("Credit to check · \(candidate.credit.coverage.studioTitle) · \(expiry)").studioResetNote()
+                }
+                if let reason { Text(reason.message).studioResetNote() }
+                if let estimate = windowEstimate {
+                    Text("\(window.studioTitle) time to empty without a refill · \(emptyRange(estimate))").studioResetNote()
+                    if let recent = estimate.recent.pointsPerHour, let typical = estimate.comparable.pointsPerHour {
+                        Text("Use per hour · \(rateLabel(recent)) recent · \(rateLabel(typical)) typical (percentage points)")
+                            .studioResetNote()
+                    }
+                }
+                if !advice.reasons.contains(.workEnded) {
+                    let check = advice.nextCheckAt <= now ? "Check now" : "Check again \(StudioResetText.date(advice.nextCheckAt))"
+                    Text("\(confidence(advice.confidence)) confidence · \(check)").studioResetNote()
+                }
             }
             if !advice.windows.isEmpty || !advice.candidates.isEmpty {
                 DisclosureGroup("Usage evidence and eligibility") {
@@ -396,10 +414,6 @@ private struct ResetAdvicePanel: View {
                         if let estimate = windowEstimate { estimateDetail(estimate) }
                         if let through = advice.compareThrough {
                             Text("Compared through \(StudioResetText.date(through))").studioResetNote()
-                        }
-                        if let selected = advice.selectedCredit {
-                            Text("Suggested credit · \(selected.credit.coverage.studioTitle)")
-                                .font(.system(size: 12, weight: .semibold))
                         }
                         ForEach(advice.candidates, id: \.credit.id) { candidate in
                             candidateRow(candidate)
@@ -485,9 +499,13 @@ private struct ResetAdvicePanel: View {
     }
 
     private func velocity(_ value: ResetAdvice.Velocity) -> String {
-        let rate = value.pointsPerHour.map { "\($0.formatted(.number.precision(.fractionLength(0...1)))) percentage points/hour" } ?? "Rate unknown"
+        let rate = value.pointsPerHour.map { "\(rateLabel($0)) percentage points/hour" } ?? "Rate unknown"
         guard value.intervalCount > 0 else { return rate }
         return "\(rate) · \(StudioResetText.duration(value.observedDuration)) observed across \(value.dayCount) \(value.dayCount == 1 ? "day" : "days")"
+    }
+
+    private func rateLabel(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...1)))
     }
 
     private func candidateRow(_ candidate: ResetAdvice.Candidate) -> some View {

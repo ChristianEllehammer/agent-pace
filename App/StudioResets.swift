@@ -25,7 +25,10 @@ enum StudioResetText {
     }
 
     static func range(from: Date, through: Date) -> String {
-        from == through ? date(through) : "\(date(from)) – \(date(through))"
+        if from == through { return date(through) }
+        let end = Calendar.current.isDate(from, inSameDayAs: through)
+            ? through.formatted(date: .omitted, time: .shortened) : date(through)
+        return "\(date(from)) – \(end)"
     }
 }
 
@@ -116,7 +119,7 @@ struct ResetCreditPanel: View {
                 Text("Reset credit data is unavailable for \(account.provider.displayName).")
                     .studioResetNote()
             } else {
-                summary
+                VStack(alignment: .leading, spacing: 6) { summary }
                 if let scope = evidence?.activeScope {
                     if account.provider == .claude {
                         HStack(spacing: 8) {
