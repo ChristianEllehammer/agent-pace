@@ -63,7 +63,7 @@ enum ResetStudioTests {
             print("Studio reset regressions passed for plan changes, partial expiry, and recovery")
 
             try savedClaude(in: Fixture(root: run.makeDirectory("claude")))
-            print("Studio reset regressions passed for credential-free scoped Claude startup")
+            print("Studio reset regressions passed for scoped Claude startup and alert eligibility")
 
             for scenario in PersistenceScenario.allCases {
                 try retainUntouchedReadings(in: Fixture(root: run.makeDirectory(scenario.rawValue)), scenario: scenario)
@@ -270,13 +270,16 @@ enum ResetStudioTests {
                                                                          now: now, lastKnown: true) else {
             throw Failure(description: "An open week can supply the last-known scoped status-line result")
         }
-        let model = fixture.model(accounts: [account, second])
+        let model = fixture.model(accounts: [account, second, gemini])
         model.disableKeychainAccess = true
         model.installUnboundStartupQuota(.unavailable)
         let request = model.beginStudioQuotaRefresh(accounts: model.accounts)
         model.applyStudioQuotaProgress(saved, request: request, at: now)
-        guard let quota = saved.quota,
-              let verified = model.finishStudioQuotaRefresh(snapshot([quota]), results: [saved], request: request, at: now) else {
+        let geminiQuota = quota(gemini, weekly: 67)
+        let geminiResult = result(gemini, geminiQuota, source: .manualEntry)
+        guard let savedQuota = saved.quota,
+              let verified = model.finishStudioQuotaRefresh(snapshot([savedQuota, geminiQuota]),
+                                                             results: [saved, geminiResult], request: request, at: now) else {
             throw Failure(description: "The credential-free scoped startup result did not finish")
         }
         model.liveSnapshot = verified
@@ -285,6 +288,27 @@ enum ResetStudioTests {
                   && reading?.isCached == true && reading?.currentMetric(for: .weekly, at: now) == nil,
                   "Scoped Claude must keep the original saved balance and time without live projections")
         try check(accountQuota(second, in: model) == nil, "The saved status-line must stay scoped to the overridden primary")
+        let savedCandidates = model.studioLiveReadingsForAlerts(verified, at: now)
+        try check(savedCandidates.quota(forAccountID: account.id) == nil
+                  && savedCandidates.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "The saved Claude balance cannot trigger a reset alert and the unrelated provider stays eligible")
+
+        try write(sources, left: 24, observedAt: t(-60), reset: t(86_400))
+        guard let fresh = StandaloneQuotaFetcher.claudeStatusLineResult(account: account, sources: sources,
+                                                                         now: now, lastKnown: false),
+              let freshQuota = fresh.quota else {
+            throw Failure(description: "The fresh scoped Claude fixture was unavailable")
+        }
+        let refresh = model.beginStudioQuotaRefresh(accounts: model.accounts)
+        guard let updated = model.finishStudioQuotaRefresh(snapshot([freshQuota, geminiQuota]), results: [fresh, geminiResult],
+                                                            request: refresh, at: now) else {
+            throw Failure(description: "The fresh scoped Claude refresh did not finish")
+        }
+        model.liveSnapshot = updated
+        let eligible = model.studioLiveReadingsForAlerts(updated, at: now)
+        try check(eligible.quota(forAccountID: account.id)?.weekly.leftPercent == 24
+                  && eligible.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "Fresh scoped Claude and unrelated provider readings must remain eligible for alerts")
 
         try write(sources, left: 33, observedAt: observedAt, reset: t(-1))
         try check(StandaloneQuotaFetcher.claudeStatusLineResult(account: account, sources: sources,
