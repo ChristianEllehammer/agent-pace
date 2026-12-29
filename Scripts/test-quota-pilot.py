@@ -1,0 +1,95 @@
+"""Exercise the built AgentPace CLI with isolated, synthetic snapshots."""
+
+import json
+import pathlib
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+
+def window(remaining, reset, minutes):
+    return dict(leftPercent=remaining, resetsAtEpoch=reset, windowMinutes=minutes)
+
+
+def account(account_id, observed, session, weekly):
+    return dict(provider="codex", accountId=account_id, updatedAtEpoch=observed,
+                session=session, weekly=weekly)
+
+
+def test(source):
+    slug = "quota-test-" + uuid.uuid4().hex
+    support = pathlib.Path.home() / "Library/Application Support" / ("AgentPace Dev-" + slug)
+    support.mkdir(mode=0o700)
+    try:
+        with tempfile.TemporaryDirectory() as temporary:
+            contents = pathlib.Path(temporary) / "QuotaTest.app/Contents"
+            binary = contents / "MacOS/AgentPace"
+            binary.parent.mkdir(parents=True)
+            shutil.copy2(source, binary)
+            with (contents / "Info.plist").open("wb") as file:
+                plistlib.dump({
+                    "CFBundleIdentifier": "test.agentpace." + slug,
+                    "CFBundleExecutable": "AgentPace",
+                    "AgentPaceVariant": "dev",
+                    "AgentPaceProfileSlug": slug,
+                }, file)
+
+            def read(account_id):
+                return json.loads(subprocess.check_output(
+                    [binary, "quota", "--json", "--account", account_id], timeout=10,
+                ))
+
+            assert read("codex") == {"status": "unavailable"}
+            now = time.time()
+            session = window(60, now + 1800, 300)
+            weekly = window(10, now + 86400, 10080)
+            missing = window(0, None, 300)
+            expired = window(0, now - 60, 300)
+            snapshot = support / "agentpace-snapshot.json"
+            snapshot.write_text(json.dumps(dict(schemaVersion=1, generatedAtEpoch=now, providers=[
+                account("codex", now - 5, session, window(10.01, now + 86400, 10080)),
+                account("codex-second", now - 5, session, weekly),
+                account("stale", now - 901, session, weekly),
+                account("future", now + 600, session, weekly),
+                account("partial", now - 5, missing, weekly),
+                account("no-active-window", now - 5, expired, missing),
+            ])))
+            snapshot.chmod(0o600)
+
+            primary = read("codex")
+            secondary = read("codex-second")
+            for report in (primary, secondary):
+                assert set(report) == {"status", "provider", "observedAt", "session", "weekly"}
+                assert report["status"] == "ok" and report["provider"] == "codex"
+                assert report["session"]["remainingPercent"] == 60
+            assert primary["weekly"]["remainingPercent"] == 10.01
+            assert secondary["weekly"]["remainingPercent"] == 10
+            assert not any(primary[key]["remainingPercent"] <= 10 for key in ("session", "weekly"))
+            assert any(secondary[key]["remainingPercent"] <= 10 for key in ("session", "weekly"))
+            assert read("codex-typo") == {"status": "unmatched"}
+
+            for account_id in ("stale", "future"):
+                report = read(account_id)
+                assert report["status"] == "stale"
+                assert "session" not in report and "weekly" not in report
+            report = read("partial")
+            assert report["status"] == "ok" and report["weekly"]["remainingPercent"] == 10
+            assert "session" not in report
+            report = read("no-active-window")
+            assert report["status"] == "unavailable"
+            assert "session" not in report and "weekly" not in report
+            assert subprocess.run([binary, "quota", "--json"], capture_output=True,
+                                  timeout=10).returncode == 2
+    finally:
+        shutil.rmtree(support)
+    print("Quota pilot passed: exact account selection, freshness, missing and expired windows, and 10% boundary.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python3 Scripts/test-quota-pilot.py <built AgentPace binary>")
+    test(pathlib.Path(sys.argv[1]))
