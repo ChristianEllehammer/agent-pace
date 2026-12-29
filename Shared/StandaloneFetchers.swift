@@ -1053,20 +1053,44 @@ public enum StandaloneQuotaFetcher {
     }
 
     /// Short-lived in-memory cache so repeated refreshes don't respawn `gh auth token` every time.
+    struct CopilotCacheKey: Equatable, Sendable {
+        fileprivate static let lifetime: TimeInterval = 300
+        fileprivate let accountID: String
+        fileprivate let configurationDirectory: String?
+
+        func matches(_ cachedKey: Self, fetchedAt: Date, at now: Date) -> Bool {
+            self == cachedKey && now < fetchedAt.addingTimeInterval(Self.lifetime)
+        }
+    }
+
+    static func copilotCacheKey(for account: ProviderAccount) -> CopilotCacheKey {
+        CopilotCacheKey(accountID: account.id, configurationDirectory: account.expandedConfigDirectoryURL?.path)
+    }
+
     private final class CopilotTokenCache: @unchecked Sendable {
+        private struct Entry {
+            let key: CopilotCacheKey
+            let token: String
+            let fetchedAt: Date
+        }
+
         static let shared = CopilotTokenCache()
         private let lock = NSLock()
-        private var entries: [String: (token: String, expiresAt: Date)] = [:]
+        // Keep one entry per account. A remap cannot accumulate tokens for old directories.
+        private var entries: [String: Entry] = [:]
 
-        func cached(key: String, now: Date) -> String? {
+        func cached(key: CopilotCacheKey, now: Date) -> String? {
             lock.lock(); defer { lock.unlock() }
-            guard let entry = entries[key], now < entry.expiresAt else { return nil }
+            guard let entry = entries[key.accountID], key.matches(entry.key, fetchedAt: entry.fetchedAt, at: now) else { return nil }
             return entry.token
         }
 
-        func store(_ token: String, key: String, now: Date) {
+        func store(_ token: String, key: CopilotCacheKey, now: Date) {
             lock.lock(); defer { lock.unlock() }
-            entries[key] = (token, now.addingTimeInterval(300))
+            if let entry = entries[key.accountID],
+               entry.fetchedAt > now || (entry.fetchedAt == now && entry.key != key) { return }
+            entries = entries.filter { now < $0.value.fetchedAt.addingTimeInterval(CopilotCacheKey.lifetime) }
+            entries[key.accountID] = Entry(key: key, token: token, fetchedAt: now)
         }
     }
 
@@ -1091,11 +1115,8 @@ public enum StandaloneQuotaFetcher {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: "Credential-free mode is enabled")
         }
 
-        let envOverrides: [String: String] = {
-            guard let dir = account.expandedConfigDirectoryURL else { return [:] }
-            return ["GH_CONFIG_DIR": dir.path]
-        }()
-        let cacheKey = accountID
+        let cacheKey = copilotCacheKey(for: account)
+        let envOverrides = cacheKey.configurationDirectory.map { ["GH_CONFIG_DIR": $0] } ?? [:]
         let token: String
         if let cached = CopilotTokenCache.shared.cached(key: cacheKey, now: now) {
             token = cached
