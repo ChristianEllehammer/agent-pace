@@ -18,6 +18,15 @@ enum ResetPlan: String, Codable, CaseIterable, Sendable {
 
 enum ResetWindow: String, Codable, CaseIterable, Sendable {
     case session, weekly, monthly
+
+    init?(codexDurationMinutes: Int) {
+        switch codexDurationMinutes {
+        case 300: self = .session
+        case 10080: self = .weekly
+        case (28 * 1440)...(31 * 1440): self = .monthly
+        default: return nil
+        }
+    }
 }
 
 enum ResetCoverage: String, Codable, CaseIterable, Sendable {
@@ -111,6 +120,10 @@ struct ResetCreditCheck: Codable, Equatable, Sendable {
 
     static func unavailable(at checkedAt: Date) -> Self {
         Self(checkedAt: checkedAt, availableCount: nil, detailCompleteness: .unavailable, details: [])
+    }
+
+    var countOnly: Self {
+        Self(checkedAt: checkedAt, availableCount: availableCount, detailCompleteness: .unavailable, details: [])
     }
 
     static let freshFor: TimeInterval = 5 * 60
@@ -277,6 +290,7 @@ struct ResetHistory: Codable, Equatable, Sendable {
 
     mutating func beginForecastObservations(at date: Date) {
         forecastActiveSince = date
+        lastCreditCheckAt = nil
     }
 
     func manualAvailableCredits(at now: Date) -> [ResetCredit] {

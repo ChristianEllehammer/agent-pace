@@ -29,6 +29,10 @@ struct ResetEvidenceTests {
         try observeRefillsAndSafeRates(store(root, "refills"))
         try observeScheduleAndGaps(store(root, "gaps"))
         try isolateScopes(store(root, "scope"))
+        try isolateAnonymousCodex(store(root, "anonymous"))
+        try await checkCodexWindows(root)
+        try await checkCacheExclusions()
+        try checkClaudeSourceBinding(root)
         try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
@@ -58,17 +62,18 @@ struct ResetEvidenceTests {
     }
 
     private static func reply(
-        at now: Date, plan: String = "plus", accountID: String = "synthetic-provider-a", sessionLeft: Double = 60,
+        at now: Date, plan: String = "plus", accountID: String? = "synthetic-provider-a", sessionLeft: Double = 60,
         weeklyLeft: Double? = 40, sessionDue: Date = sessionReset, weeklyDue: Date = weeklyReset,
         summary: String = "null", profile: ResetProfileKey = key
     ) -> ResetCodexReader.Reading {
         let weekly = weeklyLeft.map {
             #"{"usedPercent":\#(100 - $0),"windowDurationMins":10080,"resetsAt":\#(epoch(weeklyDue))}"#
         } ?? "null"
+        let accountField = accountID.map { #","accountId":"\#($0)""# } ?? ""
         let lines = [
             #"{"id":1,"result":{"ignored":"init"}}"#,
             #"{"method":"notification","params":{"rateLimitResetCredits":{"availableCount":99}}}"#,
-            #"{"id": 2, "result":{"rateLimits":{"planType":"\#(plan)","primary":{"usedPercent":\#(100 - sessionLeft),"windowDurationMins":300,"resetsAt":\#(epoch(sessionDue))},"secondary":\#(weekly)},"accountId":"\#(accountID)","rateLimitResetCredits":\#(summary)}}"#
+            #"{"id": 2, "result":{"rateLimits":{"planType":"\#(plan)","primary":{"usedPercent":\#(100 - sessionLeft),"windowDurationMins":300,"resetsAt":\#(epoch(sessionDue))},"secondary":\#(weekly)}\#(accountField),"rateLimitResetCredits":\#(summary)}}"#
         ]
         return ResetCodexReader.decode(Data(lines.joined(separator: "\n").utf8), profile: profile, at: now)!
     }
@@ -354,7 +359,8 @@ struct ResetEvidenceTests {
         try store.recordCodex(reply(at: t(180), plan: "pro", accountID: "synthetic-provider-b"), for: key, at: t(180))
         try store.recordCodex(reply(at: t(240), sessionLeft: 100), for: key, at: t(240))
         let histories = try evidence(store, at: t(240))
-        try check(histories.histories.count == 3 && histories.activeScope?.plan == .plus, "Account login and plan changes select separate histories")
+        try check(Set(histories.histories.map(\.scope.plan)) == [.plus, .pro] && histories.activeScope?.plan == .plus,
+                  "Only the verified login's plan histories are visible after it returns")
         try check(histories.activeHistory!.validUsageIntervals(for: .session).isEmpty && histories.activeHistory!.events.isEmpty,
                   "Switching back cannot turn an observation across accounts into a rate or refill")
 
@@ -384,6 +390,152 @@ struct ResetEvidenceTests {
         let differentClaude = try store.configureClaudeAccount(claude, plan: .max, newLogin: true, at: t(20))
         try check(differentClaude != claudePlan && (try evidence(store, at: t(20), account: claude)).activeHistory == nil,
                   "Manually identifying a new Claude login separates same-plan observations")
+    }
+
+    private static func isolateAnonymousCodex(_ store: ResetHistoryStore) throws {
+        let first = reply(at: time, sessionLeft: 20, weeklyLeft: 20, summary: summary(1, credit("identified")))
+        try store.recordCodex(first, for: key, at: time)
+        _ = try store.recordManualGrant(in: first.scope, id: UUID(), coverage: .weekly, expiry: .none,
+                                       grantedAt: time, now: time)
+        for (date, id, count, left) in [(t(180), nil, 0, 20.0), (t(360), "   ", 2, 100.0), (t(540), "x y", 3, 70.0)] {
+            let unidentified = reply(at: date, accountID: id, sessionLeft: left, weeklyLeft: left,
+                                     summary: summary(count, credit("anonymous")))
+            try check(unidentified.scope.providerAccountKey == nil, "Missing, blank and ambiguous IDs cannot establish identity")
+            try store.recordCodex(unidentified, for: key, at: date)
+            let current = try evidence(store, at: date)
+            try check(current.activeScope == nil && current.histories.isEmpty && current.manualCredits(at: date).isEmpty,
+                      "Anonymous replies cannot expose another login's history or manual grants")
+            if case .current(let check) = current.providerCredits {
+                try self.check(check.availableCount == count && check.details.isEmpty,
+                               "Anonymous lookup preserves only the latest independently reported count")
+            } else {
+                throw Failure(description: "Anonymous count disappeared")
+            }
+        }
+        try store.recordCodex(reply(at: t(480)), for: key, at: t(480))
+        try check(try evidence(store, at: t(540)).activeScope == nil, "An older verified reply cannot override the latest anonymous read")
+
+        do {
+            try store.confirm(in: first.scope, kind: .confirmedUse, id: UUID(), coverage: .weekly,
+                              from: t(550), through: t(550), now: t(550))
+            throw Failure(description: "A stale editor confirmed use without a verified Codex login")
+        } catch ResetHistoryError.scopeChanged {}
+        do {
+            let anonymousScope = ResetScope(profile: key, providerAccountKey: nil, plan: .unknown)
+            _ = try store.recordManualGrant(in: anonymousScope, id: UUID(), coverage: .weekly,
+                                            expiry: .none, grantedAt: t(550), now: t(550))
+            throw Failure(description: "An anonymous editor created a Codex grant")
+        } catch ResetHistoryError.scopeChanged {}
+
+        let returned = reply(at: t(720), sessionLeft: 100, weeklyLeft: 100,
+                             summary: summary(1, credit("newly-visible", granted: t(600))))
+        try store.recordCodex(returned, for: key, at: t(720))
+        let verified = try evidence(store, at: t(720))
+        let history = verified.activeHistory!
+        try check(verified.activeScope == first.scope && verified.manualCredits(at: t(720)).count == 1
+                  && history.samples.count == 4 && history.events.map(\.kind) == [.grant],
+                  "A verified return restores its own history without an inferred grant or refill across the gap")
+        try check(history.validUsageIntervals(for: .weekly).isEmpty && history.samples.last?.continuity == .gap,
+                  "No burn interval crosses an anonymous gap")
+    }
+
+    private static func checkCodexWindows(_ root: URL) async throws {
+        let empty = root.appendingPathComponent("no-codex-rollouts")
+        func window(_ used: Int, _ minutes: Int) -> String {
+            #"{"usedPercent":\#(used),"windowDurationMins":\#(minutes),"resetsAt":\#(epoch(t(3600)))}"#
+        }
+        func read(plan: String, primary: String, secondary: String) -> ResetCodexReader.Reading {
+            let row = #"{"id":2,"result":{"accountId":"synthetic-login","rateLimits":{"planType":"\#(plan)","primary":\#(primary),"secondary":\#(secondary)},"rateLimitResetCredits":{"availableCount":1,"credits":[\#(credit("window-credit"))]}}}"#
+            return ResetCodexReader.decode(Data(row.utf8), profile: key, at: time)!
+        }
+        func fetched(_ reading: ResetCodexReader.Reading) async -> ProviderFetchResult {
+            await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(),
+                                                    now: time, defaultCodexRoot: empty) { _, _ in reading }
+        }
+        let pro = read(plan: "pro200", primary: window(100, 10080), secondary: "null")
+        let weekly = await fetched(pro)
+        try check(weekly.quota == nil && weekly.codexPartialQuota?.session == nil
+                  && weekly.codexPartialQuota?.weekly?.leftPercent == 0 && pro.quotaReadings.map(\.window) == [.weekly],
+                  "An identified Pro 200 weekly primary belongs in Weekly in Studio and history")
+        let go = read(plan: "go", primary: window(100, 43200), secondary: "null")
+        let monthly = await fetched(go)
+        try check(monthly.quota == nil && monthly.codexPartialQuota?.session?.label == "Monthly"
+                  && monthly.codexPartialQuota?.session?.windowMinutes == 43200
+                  && monthly.codexPartialQuota?.weekly == nil && go.quotaReadings.map(\.window) == [.monthly],
+                  "An identified Go primary is Monthly, with no manufactured weekly counterpart")
+
+        let reversed = await fetched(read(plan: "plus", primary: window(53, 10080), secondary: window(12, 300)))
+        try check(reversed.quota?.session.leftPercent == 88 && reversed.quota?.weekly.leftPercent == 47
+                  && reversed.codexPartialQuota == nil, "A reordered Plus pair retains both actual windows")
+        let partial = await fetched(read(plan: "plus", primary: window(-5, 300), secondary: window(0, 10080)))
+        try check(partial.quota == nil && partial.codexPartialQuota?.session == nil
+                  && partial.codexPartialQuota?.weekly?.leftPercent == 100, "Malformed usage leaves a true Plus partial")
+        let duplicate = await fetched(read(plan: "plus", primary: window(10, 10080), secondary: window(0, 10080)))
+        try check(duplicate.quota == nil && duplicate.codexPartialQuota == nil,
+                  "Two inputs for one window cannot produce an invented second window")
+        let genericPro = read(plan: "pro", primary: window(100, 10080), secondary: "null")
+        try check(genericPro.scope.plan == .pro && genericPro.credits.details.first?.coverage == .unknown,
+                  "Window duration does not infer a Pro tier or its credit coverage")
+    }
+
+    private static func checkCacheExclusions() async throws {
+        let old = ProviderAccount(id: "test-codex-work", provider: .codex, configDirectory: "/synthetic/original")
+        let replacement = ProviderAccount(id: old.id, provider: .codex, configDirectory: "/synthetic/replacement")
+        try check(ResetProfileKey(account: old) != ResetProfileKey(account: replacement), "A config edit changes the scoped profile")
+        func quota(id: String, left: Double, date: Date) -> ProviderQuota {
+            ProviderQuota(provider: .codex, accountID: id,
+                          session: .make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: left,
+                                         resetsAt: sessionReset, now: time),
+                          weekly: .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10080, leftPercent: left,
+                                        resetsAt: weeklyReset, now: time),
+                          updatedAt: date)
+        }
+        let oldQuota = quota(id: old.id, left: 82, date: time)
+        let saved = PaceSnapshot(generatedAt: time, providers: [old.id: oldQuota, codex.id: quota(id: codex.id, left: 60, date: time)])
+        let fetched = quota(id: old.id, left: 12, date: t(-30))
+        for recentlyAttempted in [true, false] {
+            let result = await StandaloneQuotaFetcher.fetchOrReuse(account: replacement, previous: saved,
+                recentlyAttempted: recentlyAttempted, preferences: FetchPreferences(), now: t(30), excludesCachedQuota: true) { _, _, _ in
+                    ProviderFetchResult(provider: .codex, accountID: old.id, quota: fetched, source: .codexSessionLog,
+                                        elapsedMs: 0, note: nil)
+                }
+            try check(result.source == .codexSessionLog, "Both ordinary and forced refresh paths read the replacement profile")
+            let map = StandaloneQuotaFetcher.mergedQuotaReadings([result], previous: saved,
+                configuredIDs: [old.id, codex.id], excludingCachedAccountIDs: [old.id], now: t(30))
+            try check(map[old.id]?.weekly.leftPercent == 12 && map[codex.id]?.weekly.leftPercent == 60,
+                      "The old ID's newer date cannot hide a valid replacement or disturb unchanged accounts")
+        }
+        let unavailable = StandaloneQuotaFetcher.mergedQuotaReadings([], previous: saved,
+            configuredIDs: [old.id, codex.id], excludingCachedAccountIDs: [old.id], now: t(30))
+        try check(unavailable[old.id] == nil && unavailable[codex.id]?.weekly.leftPercent == 60,
+                  "Outage fallback skips only the old configuration")
+    }
+
+    private static func checkClaudeSourceBinding(_ home: URL) throws {
+        let override = home.appendingPathComponent("claude-profile")
+        let custom = ProviderAccount(id: claude.id, provider: .claude, configDirectory: override.path)
+        let unconfigured = ProviderAccount(id: "secondary-claude", provider: .claude)
+        let primary = StandaloneQuotaFetcher.ClaudeSources(account: claude, homeDirectory: home)
+        let scoped = StandaloneQuotaFetcher.ClaudeSources(account: custom, homeDirectory: home)
+        let unavailable = StandaloneQuotaFetcher.ClaudeSources(account: unconfigured, homeDirectory: home)
+        try check(primary.localCache == home.appendingPathComponent(".config/agentpace/claude-usage.json")
+                  && primary.credentialFile == home.appendingPathComponent(".claude/.credentials.json")
+                  && primary.permitsPrimaryKeychain, "The ordinary primary keeps its existing Claude sources")
+        try check(scoped.localCache == override.appendingPathComponent("agentpace/claude-usage.json")
+                  && scoped.credentialFile == override.appendingPathComponent(".credentials.json")
+                  && !scoped.permitsPrimaryKeychain, "A custom primary resolves only its existing scoped Claude files")
+        try check(unavailable.localCache == nil && unavailable.credentialFile == nil && !unavailable.permitsPrimaryKeychain,
+                  "An unconfigured secondary Claude profile cannot fall back to primary sources")
+        var throttle = StandaloneQuotaFetcher.ClaudeUsageThrottle()
+        let old = ResetProfileKey(account: claude)!
+        let new = ResetProfileKey(account: custom)!
+        try check(!throttle.claim(profile: old, persistedAttempt: t(-10), bypassIDThrottle: false, force: false, now: time),
+                  "The ordinary Claude refresh still respects the persisted ID's throttle")
+        try check(throttle.claim(profile: new, persistedAttempt: t(-10), bypassIDThrottle: true, force: false, now: time),
+                  "A remapped Claude profile can read without inheriting the old ID's throttle")
+        try check(!throttle.claim(profile: new, persistedAttempt: time, bypassIDThrottle: true, force: true, now: t(60))
+                  && throttle.claim(profile: new, persistedAttempt: time, bypassIDThrottle: true, force: false, now: t(600)),
+                  "A remapped profile suppresses repeat attempts until its scoped interval expires")
     }
 
     private static func rejectStaleEditors(_ store: ResetHistoryStore) throws {

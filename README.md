@@ -155,7 +155,9 @@ Open the account in **Providers** to see credit details and the last check time.
 
 When Codex reports a full reset, AgentPace recognizes Monthly coverage for Go, Session and Weekly for Plus and Business Standard, and Weekly for Pro 100/200/500 and Business Premium. Other reset types or unmapped plans have unknown coverage. Check the provider when coverage or deadlines are missing, or when the balance check is stale, disabled, or unavailable.
 
-In **Pacing**, select the account and quota window to review local history and gaps. History is scoped to the account profile and plan. Codex uses a provider account identifier when the CLI supplies one, so switching logins in the same config can go undetected when that field is missing. History begins with eligible local readings. Sleep, failed reads, and source changes can leave gaps. Scheduled renewals, grants, confirmed uses, and known deadlines are tracked separately. An unexplained quota increase shows a refill between two observations, and a missing credit or a lower count alone cannot show that you used it.
+In **Pacing**, select the account and quota window to review local history and gaps. History is scoped to the account profile and plan. Codex history and local edits require an account identifier from the CLI. If the identifier is missing or invalid, Studio can still show the latest credit count. A verified login can resume its history with a gap in observations.
+
+History begins with eligible local readings. Sleep, failed reads, and source changes can leave gaps. Scheduled renewals, grants, confirmed uses, and known deadlines are tracked separately. An unexplained quota increase shows a refill between two observations, and a missing credit or a lower count alone cannot show that you used it.
 
 Reset advice compares waiting with using a known credit based on recent and comparable usage, the next scheduled refill, credit coverage and expiry, and other limits that could stop work. Sparse or stale readings can call for another check. Verify availability and eligibility in the provider’s usage settings and redeem there.
 

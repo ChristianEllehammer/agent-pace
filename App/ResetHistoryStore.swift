@@ -48,12 +48,12 @@ struct ResetHistoryStore: Sendable {
         var continuousWindows: Set<ResetWindow> = []
         var touchedAt: Date
 
-        mutating func activate(_ scope: ResetScope, at now: Date) {
+        mutating func activate(_ scope: ResetScope?, at now: Date) {
             guard active != scope else { return }
             active = scope
             activeSince = now
             continuousWindows.removeAll()
-            if let index = histories.firstIndex(where: { $0.scope == scope }) {
+            if let scope, let index = histories.firstIndex(where: { $0.scope == scope }) {
                 histories[index].beginForecastObservations(at: now)
             }
         }
@@ -88,12 +88,19 @@ struct ResetHistoryStore: Sendable {
     func evidence(for account: ProviderAccount, credentialUseAllowed: Bool, at now: Date = Date()) throws -> ResetAccountEvidence? {
         guard let key = ResetProfileKey(account: account) else { return nil }
         let profile = try withLock { try load().profiles.first { $0.key == key } }
+        let scope: ResetScope?
+        if key.provider == .codex {
+            scope = profile?.active.flatMap { $0.providerAccountKey == nil ? nil : $0 }
+        } else {
+            scope = profile?.active ?? ResetScope(profile: key, providerAccountKey: nil, plan: .unknown)
+        }
         let availability: ResetCreditAvailability
         if key.provider == .claude || (!account.isDefault && account.expandedConfigDirectoryURL == nil) {
             availability = .manualOnly
         } else if !credentialUseAllowed {
             availability = .credentialAccessDisabled
-        } else if let check = profile?.codexCheck {
+        } else if let storedCheck = profile?.codexCheck {
+            let check = scope == nil ? storedCheck.countOnly : storedCheck
             if check.availableCount == nil {
                 availability = .unavailable(checkedAt: check.checkedAt)
             } else {
@@ -102,8 +109,12 @@ struct ResetHistoryStore: Sendable {
         } else {
             availability = .unchecked
         }
-        let scope = profile?.active ?? ResetScope(profile: key, providerAccountKey: nil, plan: .unknown)
-        return ResetAccountEvidence(activeScope: scope, histories: profile?.histories ?? [], providerCredits: availability)
+        let histories = (profile?.histories ?? []).filter { history in
+            guard key.provider == .codex else { return true }
+            guard let login = scope?.providerAccountKey else { return false }
+            return history.scope.providerAccountKey == login
+        }
+        return ResetAccountEvidence(activeScope: scope, histories: histories, providerCredits: availability)
     }
 
     /// Set the plan reported by the user. A new login in the same Claude config can be tracked separately.
@@ -154,7 +165,7 @@ struct ResetHistoryStore: Sendable {
 
     private static func validateActive(scope: ResetScope, in profile: Profile) throws {
         let active = profile.active ?? ResetScope(profile: profile.key, providerAccountKey: nil, plan: .unknown)
-        guard scope == active else { throw ResetHistoryError.scopeChanged }
+        guard scope == active, profile.key.provider != .codex || active.providerAccountKey != nil else { throw ResetHistoryError.scopeChanged }
     }
 
     typealias CodexRead = @Sendable (ProviderAccount, Date) async -> ResetCodexReader.Reading?
@@ -201,11 +212,12 @@ struct ResetHistoryStore: Sendable {
         try update(key, at: now) { profile in
             guard profile.codexCheck.map({ $0.checkedAt < now }) ?? true else { return }
             profile.lastAttemptAt = max(profile.lastAttemptAt ?? now, now)
-            profile.codexCheck = reading?.credits ?? .unavailable(at: now)
-            guard let reading else {
-                profile.continuousWindows.removeAll()
+            guard let reading, reading.scope.providerAccountKey != nil else {
+                profile.codexCheck = reading?.credits.countOnly ?? .unavailable(at: now)
+                profile.activate(nil, at: now)
                 return
             }
+            profile.codexCheck = reading.credits
             profile.activate(reading.scope, at: now)
             let continuousWindows = profile.continuousWindows
             let activeSince = profile.activeSince ?? now

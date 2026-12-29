@@ -43,6 +43,20 @@ enum ResetCodexReader {
             secondary = try? values.decode(Window.self, forKey: .secondary)
             planType = try? values.decode(String.self, forKey: .planType)
         }
+
+        var windows: [(kind: ResetWindow, window: Window)] {
+            let recognized: [(kind: ResetWindow, window: Window)] = [primary, secondary].compactMap { window in
+                guard let window, let duration = window.windowDurationMins,
+                      let kind = ResetWindow(codexDurationMinutes: duration),
+                      let used = window.usedPercent, (0...100).contains(used) else { return nil }
+                return (kind, window)
+            }
+            // Session and Monthly share the primary display slot. Conflicting readings
+            // for either slot are ambiguous, regardless of their order in the reply.
+            return recognized.filter { entry in
+                recognized.filter { ($0.kind == .weekly) == (entry.kind == .weekly) }.count == 1
+            }
+        }
     }
 
     struct Reading: Sendable {
@@ -51,15 +65,8 @@ enum ResetCodexReader {
         let credits: ResetCreditCheck
 
         var quotaReadings: [ResetWindowReading] {
-            [limits?.primary, limits?.secondary].compactMap { window in
-                guard let window, let used = window.usedPercent, let duration = window.windowDurationMins else { return nil }
-                let kind: ResetWindow
-                switch duration {
-                case 300: kind = .session
-                case 10080: kind = .weekly
-                case (28 * 1440)...(31 * 1440): kind = .monthly
-                default: return nil
-                }
+            (limits?.windows ?? []).compactMap { kind, window in
+                guard let used = window.usedPercent, let duration = window.windowDurationMins else { return nil }
                 return ResetWindowReading(window: kind, leftPercent: 100 - used, windowMinutes: duration,
                                           resetsAt: window.resetsAt.map { Date(timeIntervalSince1970: $0) },
                                           observedAt: credits.checkedAt)
@@ -156,17 +163,25 @@ enum ResetCodexReader {
             guard let reply = try? decoder.decode(Response.self, from: Data(line)), reply.id == 2,
                   let payload = reply.result else { continue }
             let plan = ResetPlan(providerValue: payload.rateLimits?.planType)
-            let scope = ResetScope(profile: profile, providerAccountKey: payload.accountID.flatMap {
-                $0.isEmpty ? nil : resetEvidenceKey("codex-account", profile.key, $0)
+            let scope = ResetScope(profile: profile, providerAccountKey: payload.accountID.flatMap { accountID in
+                guard !accountID.isEmpty, accountID.utf8.count <= 256, accountID.unicodeScalars.allSatisfy({
+                    !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
+                }) else { return nil }
+                return resetEvidenceKey("codex-account", profile.key, accountID)
             }, plan: plan, unrecognizedPlanKey: payload.rateLimits?.planType.flatMap {
                 plan == .unknown ? resetEvidenceKey("codex-plan", $0) : nil
             })
             var check = ResetCreditCheck.unavailable(at: now)
             if let summary = payload.summary, summary.count >= 0 {
+                guard let accountKey = scope.providerAccountKey else {
+                    let count = ResetCreditCheck(checkedAt: now, availableCount: summary.count,
+                                                detailCompleteness: .unavailable, details: [])
+                    return Reading(limits: payload.rateLimits, scope: scope, credits: count)
+                }
                 var seen: Set<String> = []
                 let details = (summary.details ?? []).compactMap { detail -> ResetCredit? in
                     guard detail.status == "available", !detail.id.isEmpty else { return nil }
-                    let id = resetEvidenceKey("codex-credit", profile.key, scope.providerAccountKey ?? "", detail.id)
+                    let id = resetEvidenceKey("codex-credit", profile.key, accountKey, detail.id)
                     guard seen.insert(id).inserted else { return nil }
                     let grant = detail.grantedAt.flatMap { epoch -> Date? in
                         guard epoch > 0, epoch.isFinite, epoch <= now.timeIntervalSince1970 else { return nil }
