@@ -35,6 +35,7 @@ enum OffscreenSnapshots {
       --demo-accounts      name the primary Codex account and add a second one
       --demo-reset-evidence  add synthetic reset history and divergent named accounts
                              select with provider:<account-id> or pacing:<account-id>
+      --demo-reset-evidence-stale  use that fixture with a stale primary Codex credit check
     """
 
     static func run(arguments: [String]) -> Int32 {
@@ -61,6 +62,7 @@ enum OffscreenSnapshots {
         var scale: CGFloat = 2.0
         var demoAccounts = false
         var demoResetEvidence = false
+        var staleResetCredits = false
 
         let options = Array(rest.dropFirst(2))
         var index = 0
@@ -99,6 +101,9 @@ enum OffscreenSnapshots {
                 demoAccounts = true
             case "--demo-reset-evidence":
                 demoResetEvidence = true
+            case "--demo-reset-evidence-stale":
+                demoResetEvidence = true
+                staleResetCredits = true
             default:
                 return fail("unknown option: \(option)")
             }
@@ -136,7 +141,7 @@ enum OffscreenSnapshots {
         let model = makeDemoModel(snapshot: snapshot, appearance: appearance)
         if demoAccounts { addDemoAccounts(to: model, provider: .codex) }
         if demoResetEvidence {
-            do { try seedResetEvidence(into: model) }
+            do { try seedResetEvidence(into: model, staleCredits: staleResetCredits) }
             catch { return fail("invalid synthetic reset evidence: \(error)") }
         }
         guard let surfaceView = makeView(
@@ -320,7 +325,7 @@ enum OffscreenSnapshots {
         )
     }
 
-    static func seedResetEvidence(into model: StudioViewModel) throws {
+    static func seedResetEvidence(into model: StudioViewModel, staleCredits: Bool = false) throws {
         let now = model.clockNow
         let hour: TimeInterval = 3_600
         func at(_ hours: Double) -> Date { now.addingTimeInterval(hours * hour) }
@@ -376,7 +381,8 @@ enum OffscreenSnapshots {
             ResetCredit(id: "demo-unknown", coverage: .unknown, grantedAt: nil,
                         expiry: .unknown, source: .codexAppServer),
         ]
-        let primaryCheck = ResetCreditCheck(checkedAt: now, availableCount: available.count,
+        let checkedAt = staleCredits ? now.addingTimeInterval(-15 * 60) : now
+        let primaryCheck = ResetCreditCheck(checkedAt: checkedAt, availableCount: available.count,
                                             detailCompleteness: .complete, details: available)
         var primary = try history(for: codex, plan: .plus)
         primary.observe(ResetCreditCheck(checkedAt: at(-6), availableCount: 1,
@@ -385,21 +391,29 @@ enum OffscreenSnapshots {
                             recordedAt: at(-4), creditID: nil, replacing: nil)
         primary.observe(primaryCheck)
         if let quota = quotas[codex.id] {
-            // Recent continuous usage keeps the realistic fixture active, with Weekly limiting.
-            let start = at(-0.25)
-            let windows: [(ResetWindow, QuotaWindowMetrics, Double)] = [
-                (.session, quota.session, 0.1), (.weekly, quota.weekly, 1.15),
+            // Sample the same time of day on two matching past days and the current day.
+            let calendar = Calendar.current
+            let past = [-14, -7].compactMap { calendar.date(byAdding: .day, value: $0, to: now) }.map {
+                max($0, calendar.startOfDay(for: $0).addingTimeInterval(30 * 60))
+            }
+            let windows: [(ResetWindow, QuotaWindowMetrics, Double, Double)] = [
+                (.session, quota.session, 2, 1), (.weekly, quota.weekly, 23, 12),
             ]
-            for step in (0...5).reversed() {
-                let observed = now.addingTimeInterval(-Double(step) * 180)
-                let readings = windows.compactMap { window, metric, stepRate -> ResetWindowReading? in
-                    guard let end = metric.resetsAt,
-                          observed >= end.addingTimeInterval(-Double(metric.windowMinutes) * 60) else { return nil }
-                    return ResetWindowReading(window: window, leftPercent: min(100, metric.leftPercent + Double(step) * stepRate),
-                                              windowMinutes: metric.windowMinutes, resetsAt: end, observedAt: observed)
+            for sampleEnd in past + [now] {
+                let isCurrent = sampleEnd == now
+                for step in (0...6).reversed() {
+                    let elapsedHours = Double(step) / 12
+                    let observed = sampleEnd.addingTimeInterval(-elapsedHours * hour)
+                    let readings = windows.compactMap { window, metric, currentRate, pastRate -> ResetWindowReading? in
+                        let due = isCurrent ? metric.resetsAt : sampleEnd.addingTimeInterval(hour)
+                        guard let due, observed >= due.addingTimeInterval(-Double(metric.windowMinutes) * 60) else { return nil }
+                        let left = isCurrent ? metric.leftPercent + elapsedHours * currentRate : 35 + elapsedHours * pastRate
+                        return ResetWindowReading(window: window, leftPercent: min(100, left),
+                                                  windowMinutes: metric.windowMinutes, resetsAt: due, observedAt: observed)
+                    }
+                    primary.observe(readings, at: observed, source: .codexAppServer,
+                                    activeSince: at(-21 * 24), continuousWindows: [.session, .weekly])
                 }
-                primary.observe(readings, at: observed, source: .codexAppServer,
-                                activeSince: start, continuousWindows: [.session, .weekly])
             }
         }
 
@@ -416,7 +430,8 @@ enum OffscreenSnapshots {
                                 grantedAt: at(-8), recordedAt: at(-8))
 
         model.resetEvidence = [
-            codex.id: .init(activeScope: primary.scope, histories: [primary], providerCredits: .current(primaryCheck)),
+            codex.id: .init(activeScope: primary.scope, histories: [primary],
+                            providerCredits: staleCredits ? .stale(primaryCheck) : .current(primaryCheck)),
             work.id: .init(activeScope: secondary.scope, histories: [secondary], providerCredits: .current(workCheck)),
             claude.id: .init(activeScope: manual.scope, histories: [manual], providerCredits: .manualOnly),
             archive.id: .init(activeScope: missing.scope, histories: [missing], providerCredits: .manualOnly),
