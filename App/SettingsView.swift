@@ -1958,7 +1958,7 @@ struct AboutSettingsPage: View {
                     )
                 }
 
-                if case .available(let release) = model.updateState {
+                if case .available(let update) = model.updateState {
                     SettingsDivider()
                     SettingsCustomRow(targetID: "about-update-available") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -1967,24 +1967,24 @@ struct AboutSettingsPage: View {
                                     Text("Update ready to download")
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundStyle(SettingsTheme.foreground)
-                                    Text("v\(release.version.description) · \(model.updateChannel.label) channel")
+                                    Text(update.latest.versionLine(at: model.clockNow))
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(SettingsTheme.muted)
                                 }
                                 Spacer(minLength: 0)
                                 T3Button(
-                                    title: release.preferredAsset != nil ? "Download Update" : "Open Release",
+                                    title: update.latest.preferredAsset != nil ? "Download Update" : "Open Release",
                                     systemImage: "arrow.down",
                                     kind: .primary,
                                     size: .sm
                                 ) {
-                                    model.openUpdateDownload(release)
+                                    model.openUpdateDownload(update.latest)
                                 }
                             }
                             ReleaseNotesContent(
-                                release: release,
-                                showLink: true,
-                                onOpenRelease: { model.openReleasePage(release) }
+                                update: update,
+                                now: model.clockNow,
+                                onOpenRelease: { model.openReleaseNotes(for: update) }
                             )
                         }
                     }
