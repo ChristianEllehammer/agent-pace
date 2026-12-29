@@ -16,12 +16,33 @@ enum ResetCodexReader {
         let usedPercent: Double?
         let windowDurationMins: Int?
         let resetsAt: Double?
+
+        private enum CodingKeys: String, CodingKey {
+            case usedPercent, windowDurationMins, windowMinutes, resetsAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            usedPercent = try values.decodeIfPresent(Double.self, forKey: .usedPercent)
+            windowDurationMins = try values.decodeIfPresent(Int.self, forKey: .windowDurationMins)
+                ?? values.decodeIfPresent(Int.self, forKey: .windowMinutes)
+            resetsAt = try values.decodeIfPresent(Double.self, forKey: .resetsAt)
+        }
     }
 
     struct Limits: Decodable, Sendable {
         let primary: Window?
         let secondary: Window?
         let planType: String?
+
+        private enum CodingKeys: String, CodingKey { case primary, secondary, planType }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            primary = try? values.decode(Window.self, forKey: .primary)
+            secondary = try? values.decode(Window.self, forKey: .secondary)
+            planType = try? values.decode(String.self, forKey: .planType)
+        }
     }
 
     struct Reading: Sendable {

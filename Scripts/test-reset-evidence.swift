@@ -25,6 +25,7 @@ struct ResetEvidenceTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         try parseProviderEvidence()
+        try await fetchPartialCodex(root)
         try observeRefillsAndSafeRates(store(root, "refills"))
         try observeScheduleAndGaps(store(root, "gaps"))
         try isolateScopes(store(root, "scope"))
@@ -116,6 +117,111 @@ struct ResetEvidenceTests {
         let quotaFailure = #"{"id":2,"result":{"rateLimits":false,"rateLimitResetCredits":{"availableCount":2,"credits":3}}}"#
         let independent = ResetCodexReader.decode(Data(quotaFailure.utf8), profile: key, at: time)
         try check(independent?.limits == nil && independent?.credits.availableCount == 2, "Malformed quota and details cannot erase the credit count")
+    }
+
+    private static func fetchPartialCodex(_ root: URL) async throws {
+        let calendar = Calendar.current
+        let dateParts = calendar.dateComponents([.year, .month, .day], from: time)
+        let relative = String(format: "sessions/%04d/%02d/%02d", dateParts.year!, dateParts.month!, dateParts.day!)
+        let defaultRoot = root.appendingPathComponent("codex-default")
+        let secondaryRoot = root.appendingPathComponent("codex-secondary")
+        let emptyRoot = root.appendingPathComponent("codex-empty")
+        let extra = ProviderAccount(id: "synthetic-codex-extra", provider: .codex)
+        let configured = ProviderAccount(id: extra.id, provider: .codex, configDirectory: secondaryRoot.path)
+        let allowed = FetchPreferences()
+        let noCredentials = FetchPreferences(disableKeychainAccess: true)
+        let reads = Reads()
+
+        func rollout(root: URL, primary: String, secondary: String, modified: Date = time) throws {
+            let folder = root.appendingPathComponent(relative)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("synthetic-rollout.jsonl")
+            let row = #"{"payload":{"rate_limits":{"primary":\#(primary),"secondary":\#(secondary)}}}"#
+            try Data(row.utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        }
+
+        let session = #"{"used_percent":70,"window_minutes":300,"resets_at":\#(epoch(sessionReset))}"#
+        let weekly = #"{"used_percent":0,"window_minutes":10080,"resets_at":\#(epoch(weeklyReset))}"#
+        try rollout(root: defaultRoot, primary: session, secondary: weekly)
+        try rollout(root: secondaryRoot, primary: "null", secondary: weekly)
+
+        let completeRead: @Sendable (ProviderAccount, Date) async -> ResetCodexReader.Reading? = { account, date in
+            await reads.increment()
+            return reply(at: date, sessionLeft: 81, weeklyLeft: 100, profile: ResetProfileKey(account: account)!)
+        }
+        let unavailable = await StandaloneQuotaFetcher.fetchCodex(account: extra, preferences: allowed, now: time,
+                                                                  defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterUnconfigured = await reads.count
+        try check(unavailable.quota == nil && unavailable.codexPartialQuota == nil && unavailable.source == .unavailable
+                  && readsAfterUnconfigured == 0, "An unconfigured secondary account reads neither the default log nor the app-server")
+
+        let previouslyLeaked = ProviderQuota(provider: .codex, accountID: extra.id, session:
+            .make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: 50, resetsAt: sessionReset, now: time),
+            weekly: .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10080, leftPercent: 80, resetsAt: weeklyReset, now: time),
+            updatedAt: time)
+        let previous = PaceSnapshot(generatedAt: time, providers: [extra.id: previouslyLeaked])
+        let cached = await StandaloneQuotaFetcher.fetchOrReuse(account: extra, previous: previous, recentlyAttempted: true,
+                                                             preferences: allowed, now: time) { _, _, _ in
+            fatalError("Unconfigured secondary account reached native fetch")
+        }
+        try check(cached.quota == nil && cached.source == .unavailable, "Prior cached data does not bypass the config guard")
+
+        let primary = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: allowed, now: time,
+                                                              defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterDefault = await reads.count
+        try check(primary.source == .codexSessionLog && primary.quota?.session.leftPercent == 30
+                  && primary.quota?.weekly.leftPercent == 100 && readsAfterDefault == 0,
+                  "A complete default rollout preserves genuine full quota and the fast path")
+
+        let full = await StandaloneQuotaFetcher.fetchCodex(account: configured, preferences: allowed, now: time,
+                                                           defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterConfigured = await reads.count
+        try check(full.source == .codexAppServer && full.quota?.session.leftPercent == 81 && full.codexPartialQuota == nil
+                  && readsAfterConfigured == 1, "A fresh partial rollout allows a complete app-server read")
+
+        let partialLog = await StandaloneQuotaFetcher.fetchCodex(account: configured, preferences: noCredentials, now: time,
+                                                                 defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterLog = await reads.count
+        try check(partialLog.quota == nil && partialLog.codexPartialQuota?.session == nil
+                  && partialLog.codexPartialQuota?.weekly?.leftPercent == 100
+                  && partialLog.codexPartialQuota?.profile == ResetProfileKey(account: configured)
+                  && partialLog.codexPartialQuota?.source == .codexSessionLog && readsAfterLog == 1,
+                  "A partial rollout preserves the valid window and its profile privately in Studio")
+
+        let invalidAppServer: @Sendable (ProviderAccount, Date) async -> ResetCodexReader.Reading? = { account, date in
+            let row = #"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":"invalid","windowDurationMins":300,"resetsAt":\#(epoch(sessionReset))},"secondary":{"usedPercent":0,"windowDurationMins":10080}}}}"#
+            return ResetCodexReader.decode(Data(row.utf8), profile: ResetProfileKey(account: account)!, at: date)
+        }
+        let partialServer = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: allowed, now: time,
+                                                                    defaultCodexRoot: emptyRoot, readAppServer: invalidAppServer)
+        try check(partialServer.quota == nil && partialServer.codexPartialQuota?.session == nil
+                  && partialServer.codexPartialQuota?.weekly?.leftPercent == 100
+                  && partialServer.codexPartialQuota?.weekly?.resetsAt == nil && partialServer.source == .codexAppServer,
+                  "Malformed app-server usage does not discard the sibling, invent a date, or enter the full snapshot")
+
+        let invalidRollout = #"{"used_percent":-1,"window_minutes":300,"resets_at":\#(epoch(sessionReset))}"#
+        try rollout(root: secondaryRoot, primary: invalidRollout, secondary: weekly)
+        let outOfRange = await StandaloneQuotaFetcher.fetchCodex(account: configured, preferences: noCredentials, now: time,
+                                                                 defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        try check(outOfRange.quota == nil && outOfRange.codexPartialQuota?.session == nil
+                  && outOfRange.codexPartialQuota?.weekly?.leftPercent == 100,
+                  "Out-of-range rollout usage is unavailable, rather than a manufactured full window")
+
+        let missingDuration = #"{"used_percent":0,"resets_at":\#(epoch(sessionReset))}"#
+        try rollout(root: secondaryRoot, primary: missingDuration, secondary: weekly)
+        let incomplete = await StandaloneQuotaFetcher.fetchCodex(account: configured, preferences: noCredentials, now: time,
+                                                                 defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        try check(incomplete.quota == nil && incomplete.codexPartialQuota?.session == nil
+                  && incomplete.codexPartialQuota?.weekly?.windowMinutes == 10080,
+                  "A missing duration cannot fabricate a session or change the valid sibling")
+
+        try rollout(root: defaultRoot, primary: session, secondary: weekly, modified: t(-300))
+        let olderFull = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: allowed, now: time,
+                                                               defaultCodexRoot: defaultRoot, readAppServer: invalidAppServer)
+        try check(olderFull.source == .codexSessionLog && olderFull.quota?.updatedAt == t(-300)
+                  && olderFull.codexPartialQuota?.observedAt == time && olderFull.codexPartialQuota?.source == .codexAppServer,
+                  "A complete older rollout remains available while Studio receives the newer partial")
     }
 
     private static func observeRefillsAndSafeRates(_ store: ResetHistoryStore) throws {
