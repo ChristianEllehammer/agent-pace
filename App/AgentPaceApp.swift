@@ -549,6 +549,7 @@ struct StudioQuotaRefresh: Sendable {
     fileprivate let profiles: [String: ResetProfileKey]
     fileprivate let revisions: [String: UUID]
     let excludingCachedAccountIDs: Set<String>
+    let dropInCutoffs: [String: Date]
     fileprivate let codexGeneration: UUID
 }
 
@@ -666,6 +667,7 @@ final class StudioViewModel: ObservableObject {
     private var studioCodexReplacements: [ResetProfileKey: StudioCodexReplacement] = [:]
     private var quotaProfileRevisions: [String: UUID] = [:]
     private var invalidatedSavedQuotaIDs: Set<String> = []
+    private var remappedQuotaIDs: Set<String> = []
     private var reverifiedSavedQuotas: [String: ProviderQuota] = [:]
     private var clearedQuotaBefore: [String: Date] = [:]
     private var activeStudioQuotaRefresh: UUID?
@@ -838,7 +840,9 @@ final class StudioViewModel: ObservableObject {
         let changed = Set(old.keys).union(usesLiveData ? Set(current.keys) : []).filter { old[$0] != current[$0] }
             .union(removed).union(changedUnscoped)
         guard !changed.isEmpty else { return }
-        invalidatedSavedQuotaIDs.formUnion(changed.filter { old[$0] != nil || removed.contains($0) || changedUnscoped.contains($0) })
+        let invalidated = changed.filter { old[$0] != nil || removed.contains($0) || changedUnscoped.contains($0) }
+        invalidatedSavedQuotaIDs.formUnion(invalidated)
+        remappedQuotaIDs.formUnion(invalidated)
         for id in changed {
             // A new revision also rejects an in-flight reply after switching away and back.
             quotaProfileRevisions[id] = UUID()
@@ -1029,8 +1033,12 @@ final class StudioViewModel: ObservableObject {
 
     func beginStudioQuotaRefresh(accounts: [ProviderAccount]) -> StudioQuotaRefresh {
         let profiles = quotaProfiles(in: accounts)
+        let dropInCutoffs = clearedQuotaBefore.filter { id, _ in
+            profiles[id] == nil && !remappedQuotaIDs.contains(id)
+        }
         let request = StudioQuotaRefresh(profiles: profiles, revisions: quotaProfileRevisions,
                                          excludingCachedAccountIDs: quotaAccountsAwaitingProfileReading,
+                                         dropInCutoffs: dropInCutoffs,
                                          codexGeneration: studioCodexGeneration)
         activeStudioQuotaRefresh = request.id
         return request
@@ -1114,9 +1122,18 @@ final class StudioViewModel: ObservableObject {
             guard let quota = result.quota else { return result }
             guard quota.id == id, quota.provider == result.provider, !quotaWasCleared(quota) else { return nil }
             if invalidatedSavedQuotaIDs.contains(id) {
-                guard accounts.contains(where: { $0.id == id && $0.provider == quota.provider }),
-                      result.source.isStandalone, result.source != .localDropIn,
+                guard displayAccounts.contains(where: { $0.id == id && $0.provider == quota.provider }),
                       let observedAt = quota.updatedAt, observedAt <= now, quota.hasValidTiming(at: now) else { return nil }
+                if result.source == .cached {
+                    guard !quotaAccountsAwaitingProfileReading.contains(id),
+                          let verified = matchingReverifiedQuota(quota, at: now) else { return nil }
+                    quotas[id] = verified
+                    return ProviderFetchResult(provider: result.provider, accountID: id, accountLabel: result.accountLabel,
+                                               quota: verified, source: .cached, elapsedMs: result.elapsedMs, note: result.note)
+                }
+                guard result.source.isStandalone,
+                      result.source != .localDropIn || request.dropInCutoffs[id].map({ observedAt > $0 }) == true,
+                      reverifiedSavedQuotas[id]?.updatedAt.map({ $0 <= observedAt }) ?? true else { return nil }
                 rememberReverifiedSavedQuota(quota)
                 quotas[id] = StandaloneQuotaFetcher.newerReading(quota, quotas[id])
             }
@@ -1204,10 +1221,26 @@ final class StudioViewModel: ObservableObject {
     }
 
     func studioLiveReadingsForAlerts(_ snapshot: PaceSnapshot, at now: Date) -> PaceSnapshot {
-        let readings = snapshot.providers.filter { _, quota in
-            !studioQuotaWasSuperseded(quota) && StandaloneQuotaFetcher.canEvaluateAlerts(quota, results: fetchResults, at: now)
+        let readings = snapshot.providers.filter { id, quota in
+            guard !studioQuotaWasSuperseded(quota),
+                  StandaloneQuotaFetcher.canEvaluateAlerts(quota, results: fetchResults, at: now) else { return false }
+            guard invalidatedSavedQuotaIDs.contains(id), quota.provider != .codex, quota.provider != .claude else { return true }
+            return fetchResults.contains { result in
+                result.accountID == id && result.source.isStandalone
+                    && result.quota.map { sameStoredQuota(quota, $0) } == true
+            }
         }
         return snapshotWithQuotas(readings, from: snapshot)
+    }
+
+    func showsSavedQuotaOnly(_ quota: ProviderQuota) -> Bool {
+        guard quota.provider != .codex, quota.provider != .claude, invalidatedSavedQuotaIDs.contains(quota.id) else {
+            return false
+        }
+        return fetchResults.contains { result in
+            result.accountID == quota.id && result.source == .cached
+                && result.quota.map { sameStoredQuota(quota, $0) } == true
+        }
     }
 
     private func rememberReverifiedSavedQuota(_ quota: ProviderQuota) {
@@ -1220,11 +1253,16 @@ final class StudioViewModel: ObservableObject {
         return snapshot.providers.filter { id, quota in
             guard !quotaWasCleared(quota), !studioQuotaWasSuperseded(quota) else { return false }
             guard invalidatedSavedQuotaIDs.contains(id) else { return true }
-            // After a remap, only a reading already verified in this process can survive a settings write.
-            guard accounts.contains(where: { $0.id == id && $0.provider == quota.provider }),
-                  let verified = reverifiedSavedQuotas[id], sameStoredQuota(quota, verified) else { return false }
-            return StandaloneQuotaFetcher.canRetainReading(quota, snapshotDate: snapshot.generatedAt, at: now)
+            return matchingReverifiedQuota(quota, at: now) != nil
         }
+    }
+
+    private func matchingReverifiedQuota(_ quota: ProviderQuota, at now: Date) -> ProviderQuota? {
+        guard displayAccounts.contains(where: { $0.id == quota.id && $0.provider == quota.provider }),
+              let verified = reverifiedSavedQuotas[quota.id], let observedAt = verified.updatedAt, observedAt <= now,
+              sameStoredQuota(quota, verified),
+              StandaloneQuotaFetcher.canRetainReading(verified, snapshotDate: nil, at: now) else { return nil }
+        return verified
     }
 
     private func sameStoredQuota(_ lhs: ProviderQuota, _ rhs: ProviderQuota) -> Bool {
@@ -1483,6 +1521,7 @@ final class StudioViewModel: ObservableObject {
             accounts: refreshAccounts,
             excludingCachedAccountIDs: request.excludingCachedAccountIDs,
             excludingUnboundInputsAccountIDs: invalidatedSavedQuotaIDs,
+            dropInCutoffs: request.dropInCutoffs,
             onPartial: { [weak self] result in
                 Task { @MainActor [weak self] in
                     self?.applyStudioQuotaProgress(result, request: request, at: Date())

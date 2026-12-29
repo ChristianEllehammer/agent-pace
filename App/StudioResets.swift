@@ -10,6 +10,7 @@ struct StudioAccountQuota: Identifiable {
     let partial: ProviderPartialQuota?
     let isCached: Bool
     let expectedWindows: Set<ResetWindow>?
+    private let savedOnly: Bool
 
     @MainActor init(_ quota: ProviderQuota, model: StudioViewModel) {
         id = quota.id
@@ -20,6 +21,7 @@ struct StudioAccountQuota: Identifiable {
         let partial = model.studioPartialQuota(for: quota.id)
         self.partial = partial
         isCached = partial.map { !$0.source.isStandalone } ?? model.isCached(quota)
+        savedOnly = model.showsSavedQuotaOnly(quota)
         expectedWindows = model.studioResetEvidence(for: quota.id)?.activeScope.flatMap(ResetAdvice.expectedWindows)
     }
 
@@ -45,6 +47,7 @@ struct StudioAccountQuota: Identifiable {
         title = account.accountDisplayTitle
         full = nil
         self.partial = partial
+        savedOnly = false
         isCached = partial.map { reading in
             !reading.source.isStandalone || (reading.source == .claudeLocalCache
                 && now.timeIntervalSince(reading.observedAt) >= StandaloneQuotaFetcher.claudeUsageInterval)
@@ -74,6 +77,7 @@ struct StudioAccountQuota: Identifiable {
     }
 
     func isStale(at now: Date) -> Bool {
+        if savedOnly { return true }
         if provider == .claude, isCached, let observedAt {
             return now.timeIntervalSince(observedAt) >= StandaloneQuotaFetcher.claudeUsageInterval
         }

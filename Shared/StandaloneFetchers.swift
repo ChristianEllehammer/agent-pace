@@ -590,18 +590,34 @@ public enum StandaloneQuotaFetcher {
         return await fetch(account, preferences, now)
     }
 
+    enum DropInPolicy {
+        case allowed
+        case after(Date)
+        case excluded
+
+        func read(account: ProviderAccount, at now: Date) -> ProviderQuota? {
+            if case .excluded = self { return nil }
+            guard let quota = StandaloneQuotaFetcher.loadDropInQuota(for: account.provider, account: account, now: now)
+            else { return nil }
+            if case .after(let clearedAt) = self {
+                guard let observedAt = quota.updatedAt, observedAt > clearedAt, observedAt <= now else { return nil }
+            }
+            return quota
+        }
+    }
+
     private static func fetchAccount(
         _ account: ProviderAccount,
         preferences: FetchPreferences,
         now: Date,
         forceRefresh: Bool,
         excludesCachedQuota: Bool,
-        excludesLegacyDropIn: Bool
+        dropInPolicy: DropInPolicy
     ) async -> ProviderFetchResult {
         // Custom providers are fed exclusively by their drop-in JSON file.
         if account.provider.isCustom {
             let start = CFAbsoluteTimeGetCurrent()
-            if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+            if let drop = dropInPolicy.read(account: account, at: now) {
                 return ProviderFetchResult(
                     provider: account.provider,
                     accountID: account.id,
@@ -635,13 +651,13 @@ public enum StandaloneQuotaFetcher {
             // OpenRouter tokens and in-app usage are stored per account, so every
             // account can resolve its own native data (plus the silent legacy hook fallback).
             return await fetchNative(account: account, preferences: preferences, now: now,
-                                     forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota)
+                                     forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota, dropInPolicy: dropInPolicy)
         }
 
         let native = await fetchNative(account: account, preferences: preferences, now: now,
-                                     forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota)
+                                     forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota, dropInPolicy: dropInPolicy)
         if native.quota != nil || native.claudePartialQuota != nil { return native }
-        if !excludesLegacyDropIn, let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+        if let drop = dropInPolicy.read(account: account, at: now) {
             if let cutoff = native.codexFullQuotaCutoff, (drop.updatedAt ?? .distantPast) <= cutoff { return native }
             var result = ProviderFetchResult(
                 provider: account.provider,
@@ -664,7 +680,8 @@ public enum StandaloneQuotaFetcher {
         preferences: FetchPreferences,
         now: Date,
         forceRefresh: Bool,
-        excludesCachedQuota: Bool
+        excludesCachedQuota: Bool,
+        dropInPolicy: DropInPolicy
     ) async -> ProviderFetchResult {
         let result: ProviderFetchResult
         switch account.provider.rawValue {
@@ -676,36 +693,11 @@ public enum StandaloneQuotaFetcher {
         case "antigravity":
             result = await fetchAntigravity(account: account, preferences: preferences, now: now)
         case "copilot":
-            result = await fetchCopilot(account: account, preferences: preferences, now: now)
+            result = await fetchCopilot(account: account, preferences: preferences, now: now, dropInPolicy: dropInPolicy)
         case "openrouter":
-            result = await fetchOpenRouter(account: account, preferences: preferences, now: now)
+            result = await fetchOpenRouter(account: account, preferences: preferences, now: now, dropInPolicy: dropInPolicy)
         case "gemini", "cursor", "windsurf":
-            let start = CFAbsoluteTimeGetCurrent()
-            if let manual = fetchInAppUsage(account: account, now: now) {
-                result = manual
-            } else if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
-                // Silent backwards-compatibility for existing drop-in files. New users
-                // never need to create or edit JSON.
-                result = ProviderFetchResult(
-                    provider: account.provider,
-                    accountID: account.id,
-                    accountLabel: account.isDefault ? nil : account.displayName,
-                    quota: drop,
-                    source: .localDropIn,
-                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
-                    note: nil
-                )
-            } else {
-                result = ProviderFetchResult(
-                    provider: account.provider,
-                    accountID: account.id,
-                    accountLabel: account.isDefault ? nil : account.displayName,
-                    quota: nil,
-                    source: .unavailable,
-                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
-                    note: nil
-                )
-            }
+            result = fetchInAppOrDropIn(account: account, now: now, dropInPolicy: dropInPolicy, readInAppUsage: fetchInAppUsage)
         default:
             result = ProviderFetchResult(
                 provider: account.provider,
@@ -729,6 +721,20 @@ public enum StandaloneQuotaFetcher {
         )
     }
 
+    static func fetchInAppOrDropIn(
+        account: ProviderAccount, now: Date, dropInPolicy: DropInPolicy,
+        readInAppUsage: (ProviderAccount, Date) -> ProviderFetchResult?
+    ) -> ProviderFetchResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        if let manual = readInAppUsage(account, now) { return manual }
+        let drop = dropInPolicy.read(account: account, at: now)
+        return ProviderFetchResult(
+            provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
+            quota: drop, source: drop == nil ? .unavailable : .localDropIn,
+            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil
+        )
+    }
+
     public static func fetchAll(
         preferences: FetchPreferences = .loadFromDefaults(),
         now: Date = Date(),
@@ -747,6 +753,7 @@ public enum StandaloneQuotaFetcher {
         accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults(),
         excludingCachedAccountIDs: Set<String>,
         excludingUnboundInputsAccountIDs: Set<String>? = nil,
+        dropInCutoffs: [String: Date] = [:],
         onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
         if AppVariant.isDev { return (.unavailable, []) }
@@ -775,7 +782,13 @@ public enum StandaloneQuotaFetcher {
         let rawResults: [ProviderFetchResult] = await withTaskGroup(of: ProviderFetchResult.self) { group in
             for account in accountList {
                 group.addTask {
-                    await fetchOrReuse(
+                    let dropInPolicy: DropInPolicy
+                    if let cutoff = dropInCutoffs[account.id] {
+                        dropInPolicy = .after(cutoff)
+                    } else {
+                        dropInPolicy = excludesLegacyDropIn.contains(account.id) ? .excluded : .allowed
+                    }
+                    return await fetchOrReuse(
                         account: account,
                         previous: previous,
                         recentlyAttempted: recentlyAttempted,
@@ -786,7 +799,7 @@ public enum StandaloneQuotaFetcher {
                     ) { account, prefs, date in
                         await fetchAccount(account, preferences: prefs, now: date, forceRefresh: forceRefresh,
                                            excludesCachedQuota: excludingCachedAccountIDs.contains(account.id),
-                                           excludesLegacyDropIn: excludesLegacyDropIn.contains(account.id))
+                                           dropInPolicy: dropInPolicy)
                     }
                 }
             }
@@ -929,11 +942,16 @@ public enum StandaloneQuotaFetcher {
     }
 
     public static func fetchCopilot(account: ProviderAccount, preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
+        await fetchCopilot(account: account, preferences: preferences, now: now, dropInPolicy: .allowed)
+    }
+
+    private static func fetchCopilot(account: ProviderAccount, preferences: FetchPreferences, now: Date,
+                                     dropInPolicy: DropInPolicy) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         let accountID = account.id
         let accountLabel = account.isDefault ? nil : account.displayName
         // Check drop-in first for the primary account (existing behavior).
-        if account.isDefault, let drop = loadDropInQuota(for: .copilot, account: account, now: now) {
+        if account.isDefault, let drop = dropInPolicy.read(account: account, at: now) {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: drop, source: .localDropIn, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
         guard preferences.credentialUseAllowed else {
@@ -1118,7 +1136,8 @@ public enum StandaloneQuotaFetcher {
     private static func fetchOpenRouter(
         account: ProviderAccount,
         preferences: FetchPreferences,
-        now: Date
+        now: Date,
+        dropInPolicy: DropInPolicy
     ) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         let accountLabel = account.isDefault ? nil : account.displayName
@@ -1139,7 +1158,7 @@ public enum StandaloneQuotaFetcher {
         }
         guard let token = ProviderCredentialStore.token(for: account) else {
             // Existing drop-in hooks keep working silently; new users connect in-app.
-            if let drop = loadDropInQuota(for: .openrouter, account: account, now: now) {
+            if let drop = dropInPolicy.read(account: account, at: now) {
                 return ProviderFetchResult(
                     provider: .openrouter,
                     accountID: account.id,
