@@ -1396,6 +1396,13 @@ public enum StandaloneQuotaFetcher {
             let accountID = account.id
             let accountLabel = account.isDefault ? nil : account.displayName
             let codexHome = account.expandedConfigDirectoryURL
+            guard account.isDefault || codexHome != nil else {
+                return ProviderFetchResult(
+                    provider: .codex, accountID: accountID, accountLabel: accountLabel,
+                    quota: nil, source: .unavailable, elapsedMs: 0,
+                    note: "No Codex config directory for this account"
+                )
+            }
             let envOverrides: [String: String] = codexHome.map { ["CODEX_HOME": $0.path] } ?? [:]
 
             // Fast path: an actively written local rollout log (today/yesterday
@@ -1518,8 +1525,9 @@ public enum StandaloneQuotaFetcher {
         now: Date
     ) -> QuotaWindowMetrics? {
         let left = max(0, min(100, 100.0 - (used ?? 0)))
-        let windowMins = mins ?? defaultMins
-        guard QuotaWindowMetrics.hasValidTiming(windowMinutes: windowMins, resetEpoch: resetsEpoch, at: now) else {
+        let windowMins = used == nil ? defaultMins : (mins ?? defaultMins)
+        let reset = used == nil ? nil : resetsEpoch
+        guard QuotaWindowMetrics.hasValidTiming(windowMinutes: windowMins, resetEpoch: reset, at: now) else {
             logger.warning("Skipping invalid Codex quota timing.")
             return nil
         }
@@ -1528,13 +1536,28 @@ public enum StandaloneQuotaFetcher {
             shortWindow: shortWindow,
             windowMinutes: windowMins,
             leftPercent: left,
-            resetsAt: resetsEpoch.map { Date(timeIntervalSince1970: $0) },
+            resetsAt: reset.map { Date(timeIntervalSince1970: $0) },
             now: now
         )
     }
 
     private struct RolloutEvent: Decodable {
+        let timestamp: String?
         let payload: Payload?
+        func observationTime(now: Date, maxAge: TimeInterval) -> Date? {
+            guard let timestamp,
+                  let match = timestamp.wholeMatch(of: #/([0-9]{4})-([0-9]{2})-([0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])/#),
+                  DateComponents(year: Int(match.1), month: Int(match.2), day: Int(match.3))
+                    .isValidDate(in: Calendar(identifier: .gregorian)) else { return nil }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fractional = formatter.date(from: timestamp)
+            formatter.formatOptions = [.withInternetDateTime]
+            guard let date = fractional ?? formatter.date(from: timestamp),
+                  (0...maxAge).contains(now.timeIntervalSince(date)) else { return nil }
+            return date
+        }
+
         struct Payload: Decodable {
             let rate_limits: Limits?
         }
@@ -1549,13 +1572,15 @@ public enum StandaloneQuotaFetcher {
         }
     }
 
-    private static func parseLatestCodexSessionLog(
+    static func parseLatestCodexSessionLog(
         now: Date,
         account: ProviderAccount,
         maxAgeSeconds: TimeInterval? = nil,
         recentDaysOnly: Bool = false
     ) -> ProviderQuota? {
-        let codexRoot = account.expandedConfigDirectoryURL
+        let configuredRoot = account.expandedConfigDirectoryURL
+        guard account.isDefault || configuredRoot != nil else { return nil }
+        let codexRoot = configuredRoot
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
         let sessionsRoot = codexRoot.appendingPathComponent("sessions", isDirectory: true)
 
@@ -1612,11 +1637,6 @@ public enum StandaloneQuotaFetcher {
               let text = String(data: file.data, encoding: .utf8) else {
             return nil
         }
-        if let maxAgeSeconds {
-            let age = now.timeIntervalSince(newestDate)
-            guard age >= 0, age <= maxAgeSeconds else { return nil }
-        }
-
         for line in text.split(separator: "\n").reversed() {
             guard line.contains("\"rate_limits\""),
                   let lineData = line.data(using: .utf8) else { continue }
@@ -1627,6 +1647,9 @@ public enum StandaloneQuotaFetcher {
             // Codex also logs entries with no limits at all; those are not "100% left".
             guard let limits = ev.payload?.rate_limits,
                   limits.primary?.used_percent != nil || limits.secondary?.used_percent != nil else { continue }
+            guard let observedAt = ev.observationTime(now: now, maxAge: maxAgeSeconds ?? 900),
+                  [limits.primary?.used_percent, limits.secondary?.used_percent]
+                    .compactMap({ $0 }).allSatisfy({ (0...100).contains($0) }) else { continue }
             guard let session = makeCodexWindow(
                 label: "Session", shortWindow: "5h", defaultMins: 300,
                 used: limits.primary?.used_percent,
@@ -1647,7 +1670,7 @@ public enum StandaloneQuotaFetcher {
                 accountLabel: account.isDefault ? nil : account.displayName,
                 session: session,
                 weekly: weekly,
-                updatedAt: newestDate
+                updatedAt: observedAt
             )
         }
         return nil

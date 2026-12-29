@@ -246,6 +246,33 @@ gh workflow run release.yml -f channel=stable
 
 ---
 
+## Personal T3 quota pilot
+
+Use the built macOS binary, or `agentpace` once the CLI symlink points to a build with this command. Pass the exact AgentPace snapshot account ID. The primary account uses the provider ID, such as `codex`. Use that ID only after confirming T3 is using the same account.
+
+```bash
+agentpace quota --json --account codex
+```
+
+The command reads the existing local snapshot. It reports `ok`, `stale`, `unmatched`, or `unavailable`. Readings older than 15 minutes are stale. A successful report includes the observation time and each available window with remaining percentage, reset time, and pace (`hot`, `pace`, or `good`). Windows with unknown or elapsed reset times are omitted.
+
+Paste this into one Personal T3 thread before giving it a long task:
+
+> Before starting a long run or delegating, check the explicitly matched Personal account with `agentpace quota --json --account <account-id>`. If either quota window has 10% or less remaining, finish a bounded step and checkpoint before starting more work. If the check fails, the account match is uncertain, or the relevant windows are missing, report that quota is unknown. Follow the existing approval rules for any provider or account switch.
+
+The 10% threshold is a pilot planning rule. Quota readings are shared account estimates and can change as other sessions run.
+
+To verify the pilot with synthetic data on macOS, run these from the repository root after building the unsigned macOS app:
+
+```bash
+python3 Scripts/test-quota-pilot.py build/Build/Products/Release/AgentPace.app/Contents/MacOS/AgentPace
+swiftc -enable-bare-slash-regex -o build/test-quota-rollout \
+  Shared/SnapshotModel.swift Shared/SnapshotStore.swift Shared/StandaloneFetchers.swift \
+  Scripts/test-quota-rollout.swift
+build/test-quota-rollout
+```
+
+
 ## CLI Flags
 
 ```bash
