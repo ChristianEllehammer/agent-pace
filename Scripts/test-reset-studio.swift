@@ -61,8 +61,13 @@ enum ResetStudioTests {
                                            window: .weekly, duration: 10080)
             try await incompletePlus(in: Fixture(root: run.makeDirectory("incomplete-plus")))
             print("Studio reset regressions passed for plan changes, partial expiry, and recovery")
+            try await codexRestart(in: Fixture(root: run.makeDirectory("restart-go")), plan: .go)
+            try await codexRestart(in: Fixture(root: run.makeDirectory("restart-pro")), plan: .pro200)
+            print("Studio reset regressions passed for cold restart, cached fallback, and fresh rollout recovery")
 
             try savedClaude(in: Fixture(root: run.makeDirectory("claude")))
+            try checkClaudeExpiredWindow(in: Fixture(root: run.makeDirectory("claude-expired-saved")), saved: true)
+            try checkClaudeExpiredWindow(in: Fixture(root: run.makeDirectory("claude-expired-fresh")), saved: false)
             print("Studio reset regressions passed for scoped Claude startup and alert eligibility")
 
             for scenario in PersistenceScenario.allCases {
@@ -71,6 +76,9 @@ enum ResetStudioTests {
             try persistSettingsAndForget(in: Fixture(root: run.makeDirectory("settings-forget")))
             try excludeChangedProfile(in: Fixture(root: run.makeDirectory("remap")))
             try rejectObsoleteSaves(in: Fixture(root: run.makeDirectory("out-of-order")))
+            try retainVerifiedRemap(in: Fixture(root: run.makeDirectory("remap-settings")), clearsAnotherAccount: false)
+            try retainVerifiedRemap(in: Fixture(root: run.makeDirectory("remap-forget")), clearsAnotherAccount: true)
+            try retainReconnectedCopilot(in: Fixture(root: run.makeDirectory("copilot-reconnect")))
             print("Studio reset regressions passed for refresh, settings, and forget snapshot writes")
         } catch {
             FileHandle.standardError.write(Data("Studio regression failed — \(error)\n".utf8))
@@ -214,6 +222,154 @@ enum ResetStudioTests {
                   "\(plan): a newer complete Plus reading must restore the correct windows and balance")
     }
 
+    private static func codexRestart(in fixture: Fixture, plan: ResetPlan) async throws {
+        let home = try fixture.makeDirectory("codex-root")
+        let ledgerURL = fixture.root.appendingPathComponent("ledger", isDirectory: true)
+        let ledger = ResetHistoryStore(directory: ledgerURL)
+        let profile = ResetProfileKey(account: codex)!
+        let work = ProviderAccount(id: "codex-work", provider: .codex,
+                                   configDirectory: try fixture.makeDirectory("work-root").path)
+        let workQuota = quota(work, weekly: 61, observedAt: t(-30))
+        let workResult = result(work, workQuota, source: .codexSessionLog)
+        let recent = plan == .pro200
+        let checkedAt = t(recent ? 60 : 660)
+        let older = t(-30)
+        let calendar = Calendar.current
+
+        func writeRollout(weekly: Int, at date: Date) throws {
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            let name = String(format: "sessions/%04d/%02d/%02d", parts.year!, parts.month!, parts.day!)
+            let directory = home.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("personal.jsonl")
+            let log = #"{"timestamp":"\#(date.ISO8601Format())","payload":{"rate_limits":{"primary":{"used_percent":15,"window_minutes":300,"resets_at":\#(Int(t(3600).timeIntervalSince1970))},"secondary":{"used_percent":\#(100 - weekly),"window_minutes":10080,"resets_at":\#(Int(t(86_400).timeIntervalSince1970))}}}}"#
+            try Data(log.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: date], ofItemAtPath: file.path)
+        }
+
+        try writeRollout(weekly: 82, at: older)
+        let unguarded = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(),
+                                                               now: checkedAt, defaultCodexRoot: home) { _, _ in nil }
+        guard let old = unguarded.quota else { throw Failure(description: "The old Plus rollout fixture is invalid") }
+        try check(unguarded.source == .codexSessionLog && old.updatedAt == older && old.weekly.leftPercent == 82,
+                  "Without newer evidence, the synthetic rollout is eligible and measures 82%")
+        let plus = codexReply(for: codex, plan: .plus, primary: codexWindow(minutes: 300, used: 15, reset: t(3600)),
+                              secondary: codexWindow(minutes: 10_080, used: 18, reset: t(86_400)), at: older)
+        try ledger.recordCodex(plus, for: profile, at: older)
+        let creditsOnly = codexReply(for: codex, plan: .plus, primary: "null", at: t(-10))
+        try ledger.recordCodex(creditsOnly, for: profile, at: t(-10))
+        let samePlan = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(), now: t(-5),
+                           defaultCodexRoot: home, resetHistoryStore: ledger) { _, _ in nil }
+        try check(samePlan.quota?.weekly.leftPercent == 82 && samePlan.quota?.updatedAt == older,
+                  "A later credit-only check cannot disqualify an eligible full rollout from the same plan")
+        let replacement = codexReply(for: codex, plan: plan, primary: codexWindow(minutes: recent ? 10_080 : 43_200,
+                                    used: 86, reset: t(recent ? 45 : 300)), at: now)
+        let first = fixture.model(accounts: [codex, work])
+        try verifyPlan(replacement, in: ledger, model: first, at: now)
+        let initial = await partialResult(replacement, account: codex, fixture: fixture, at: now)
+        let initialRequest = first.beginStudioQuotaRefresh(accounts: first.accounts)
+        first.applyStudioQuotaProgress(initial, request: initialRequest, at: now)
+        let window: ResetWindow = recent ? .weekly : .monthly
+        try check(accountQuota(codex, in: first)?.currentMetric(for: window, at: now)?.leftPercent == 14,
+                  "The first model sees verified \(plan) before the replacement window expires")
+
+        let previous = snapshot([old, workQuota], at: older)
+        try fixture.seed(previous)
+        let reopenedLedger = ResetHistoryStore(directory: ledgerURL)
+        let cutoff = try reopenedLedger.codexFullQuotaCutoff(for: profile)
+        try check(cutoff == now && (try reopenedLedger.evidence(for: codex, credentialUseAllowed: true,
+                                                               at: checkedAt))?.activeScope?.plan == plan,
+                  "Verified single-window evidence and its cutoff survive reopening the ledger")
+        try check(try reopenedLedger.codexFullQuotaCutoff(for: ResetProfileKey(account: work)!) == nil,
+                  "The replacement cutoff is not shared with a competing profile")
+
+        let reopened = fixture.model(accounts: [codex, work], at: checkedAt)
+        reopened.labAccountID = codex.id
+        reopened.installUnboundStartupQuota(try fixture.read(at: checkedAt))
+        try check(reopened.resetEvidence.isEmpty, "A cold restart begins while display evidence is still loading")
+        let request = await reopened.beginStudioQuotaRefresh(accounts: reopened.accounts, historyStore: reopenedLedger)
+        reopened.applyStudioQuotaProgress(unguarded, request: request, at: checkedAt)
+        try check(reopened.studioSnapshot.quota(forAccountID: codex.id) == nil
+                  && accountQuota(codex, in: reopened)?.currentMetric(for: .weekly, at: checkedAt) == nil,
+                  "Cold progress cannot briefly display the superseded Plus balance before the provider failure")
+
+        let failed = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(), now: checkedAt,
+                         defaultCodexRoot: home, resetHistoryStore: reopenedLedger) { _, _ in nil }
+        try check(failed.quota == nil && failed.source == .unavailable,
+                  "\(plan): both the recent-rollout shortcut and failed-server fallback must reach the same cutoff")
+        try reopenedLedger.recordCodex(nil, for: profile, at: checkedAt)
+        let unavailable = try reopenedLedger.evidence(for: codex, credentialUseAllowed: true, at: checkedAt)
+        try check(unavailable?.activeScope == nil && unavailable?.histories.isEmpty == true
+                  && (try reopenedLedger.codexFullQuotaCutoff(for: profile)) == cutoff,
+                  "A failed provider check clears visible history without advancing the verified cutoff")
+        reopened.resetEvidence[codex.id] = unavailable
+        let cached = result(codex, old, source: .cached)
+        let reused = await StandaloneQuotaFetcher.fetchOrReuse(account: codex, previous: previous,
+            recentlyAttempted: true, preferences: FetchPreferences(), now: checkedAt, excludesCachedQuota: false,
+            codexFullQuotaCutoff: cutoff) { _, _, _ in failed }
+        try check(reused.quota == nil && reused.source == .unavailable,
+                  "A reused snapshot cannot supply a full result predating the verified replacement")
+        let helper = StandaloneQuotaFetcher.mergedQuotaReadings([cached], previous: previous,
+            configuredIDs: [codex.id, work.id], excludingCachedAccountIDs: [], now: checkedAt,
+            codexFullQuotaCutoffs: [codex.id: now])
+        try check(helper[codex.id] == nil && helper[work.id]?.weekly.leftPercent == 61,
+                  "The independent merge rejects both cached and prior Plus values while preserving Work")
+
+        reopened.applyStudioQuotaProgress(failed, request: request, at: checkedAt)
+        let results = [failed, workResult]
+        guard let verified = reopened.finishStudioQuotaRefresh(previous, results: results, request: request, at: checkedAt) else {
+            throw Failure(description: "The reopened refresh did not finish")
+        }
+        reopened.liveSnapshot = verified
+        try check(reopened.studioLiveReadingsForAlerts(verified, at: checkedAt).quota(forAccountID: codex.id) == nil
+                  && reopened.studioSnapshot.quota(forAccountID: codex.id) == nil
+                  && accountQuota(work, in: reopened)?.currentMetric(for: .weekly, at: checkedAt)?.leftPercent == 61
+                  && reopened.labAccountID == codex.id,
+                  "Cold completion keeps the selected account and Work without showing or alerting on old Plus")
+        _ = try reopened.persistStudioQuotaRefresh(verified, results: results, request: request, at: checkedAt, to: fixture.snapshotURL)
+        let persisted = try fixture.read(at: checkedAt)
+        try check(persisted.quota(forAccountID: codex.id) == nil && persisted.quota(forAccountID: work.id)?.weekly.leftPercent == 61,
+                  "The saved snapshot cannot regain Plus after a failed provider check")
+
+        let secondTime = t(690)
+        let again = fixture.model(accounts: [codex, work], at: secondTime)
+        again.installUnboundStartupQuota(previous)
+        let secondLedger = ResetHistoryStore(directory: ledgerURL)
+        let secondRequest = await again.beginStudioQuotaRefresh(accounts: again.accounts, historyStore: secondLedger)
+        again.applyStudioQuotaProgress(unguarded, request: secondRequest, at: secondTime)
+        try check(again.studioSnapshot.quota(forAccountID: codex.id) == nil,
+                  "Another cold restart still rejects the old rollout after the ledger has no active scope")
+        let secondResults = [cached, workResult]
+        guard let afterCache = again.finishStudioQuotaRefresh(previous, results: secondResults,
+                                                              request: secondRequest, at: secondTime) else {
+            throw Failure(description: "The second restart did not finish")
+        }
+        again.liveSnapshot = afterCache
+        _ = try again.persistStudioQuotaRefresh(afterCache, results: secondResults, request: secondRequest,
+                                                 at: secondTime, to: fixture.snapshotURL)
+        try check(again.studioSnapshot.quota(forAccountID: codex.id) == nil
+                  && (try fixture.read(at: secondTime)).quota(forAccountID: codex.id) == nil,
+                  "A stale cached result cannot reappear in Studio or on disk after a second restart")
+
+        let recoveredAt = t(720)
+        let recovery = await again.beginStudioQuotaRefresh(accounts: again.accounts, historyStore: secondLedger)
+        try writeRollout(weekly: 46, at: recoveredAt)
+        let recovered = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(), now: recoveredAt,
+                            defaultCodexRoot: home, resetHistoryStore: secondLedger) { _, _ in nil }
+        guard let full = recovered.quota else { throw Failure(description: "A newer full Codex rollout was suppressed") }
+        guard let updated = again.finishStudioQuotaRefresh(snapshot([full, workQuota], at: recoveredAt),
+                                                            results: [recovered, workResult], request: recovery, at: recoveredAt) else {
+            throw Failure(description: "The newer full Codex refresh did not finish")
+        }
+        again.clockNow = recoveredAt
+        again.liveSnapshot = updated
+        _ = try again.persistStudioQuotaRefresh(updated, results: [recovered, workResult], request: recovery,
+                                                 at: recoveredAt, to: fixture.snapshotURL)
+        try check(accountQuota(codex, in: again)?.currentMetric(for: .weekly, at: recoveredAt)?.leftPercent == 46
+                  && (try fixture.read(at: recoveredAt)).quota(forAccountID: codex.id)?.updatedAt == recoveredAt,
+                  "A genuinely newer full reading recovers both Studio and the saved snapshot")
+    }
+
     private static func incompletePlus(in fixture: Fixture) async throws {
         let model = fixture.model(accounts: [codex])
         let ledger = ResetHistoryStore(directory: fixture.root.appendingPathComponent("ledger"))
@@ -316,6 +472,83 @@ enum ResetStudioTests {
                   "A saved Claude week that has already reset is unavailable")
     }
 
+    private static func checkClaudeExpiredWindow(in fixture: Fixture, saved: Bool) throws {
+        let config = try fixture.makeDirectory("claude-config")
+        let account = ProviderAccount(id: claude.id, provider: .claude, configDirectory: config.path)
+        let sources = StandaloneQuotaFetcher.ClaudeSources(account: account, homeDirectory: fixture.root)
+        guard let file = sources.localCache, file.path.hasPrefix(config.path + "/") else {
+            throw Failure(description: "The Claude status-line test requires a disposable config")
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let model = fixture.model(accounts: [account])
+        model.disableKeychainAccess = true
+        let observedAt = saved ? t(-660) : t(-360)
+        let expiredReset = t(-300)
+        let weeklyReset = t(86_400)
+
+        func refresh(_ session: String, lastKnown: Bool, observed: Date) throws -> PaceSnapshot {
+            let payload = #"{"five_hour":\#(session),"seven_day":{"utilization":67,"resets_at":"\#(weeklyReset.ISO8601Format())"}}"#
+            try Data(payload.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: observed],
+                                                  ofItemAtPath: file.path)
+            guard let read = StandaloneQuotaFetcher.claudeStatusLineResult(account: account, sources: sources,
+                                                                           now: now, lastKnown: lastKnown) else {
+                throw Failure(description: "The valid Weekly status-line window was lost")
+            }
+            let request = model.beginStudioQuotaRefresh(accounts: model.accounts)
+            model.applyStudioQuotaProgress(read, request: request, at: now)
+            guard let verified = model.finishStudioQuotaRefresh(snapshot([read.quota].compactMap { $0 }),
+                                                                results: [read], request: request, at: now) else {
+                throw Failure(description: "The scoped Claude refresh did not finish")
+            }
+            model.liveSnapshot = verified
+            _ = try model.persistStudioQuotaRefresh(verified, results: [read], request: request, at: now,
+                                                     to: fixture.snapshotURL)
+            return verified
+        }
+
+        let expired = #"{"utilization":67,"resets_at":"\#(expiredReset.ISO8601Format())"}"#
+        let verified = try refresh(expired, lastKnown: saved, observed: observedAt)
+        guard let row = accountQuota(account, in: model), let session = row.metric(for: .session) else {
+            throw Failure(description: "The Claude observation and its timing were lost")
+        }
+        try check(row.observedAt == observedAt && row.isCached == saved
+                  && session.leftPercent == 33 && session.resetsAt == expiredReset && !row.isKnown(session, at: now)
+                  && row.currentMetric(for: .session, at: now) == nil,
+                  "An expired Session is unknown and supplies no current or forecast balance")
+        try check(row.metric(for: .weekly)?.leftPercent == 33 && row.metric(for: .weekly)?.resetsAt == weeklyReset
+                  && row.currentMetric(for: .weekly, at: now)?.leftPercent == (saved ? nil : 33),
+                  "The open week remains visible with the correct saved or current status")
+        try check(model.studioLiveReadingsForAlerts(verified, at: now).quota(forAccountID: account.id) == nil,
+                  "An expired Claude Session must never enter live reset alert evaluation")
+        if FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+           let persisted = try fixture.read().quota(forAccountID: account.id) {
+            try check(persisted.session.leftPercent == 33 && persisted.session.resetsAt == expiredReset
+                      && !persisted.isKnown(persisted.session, at: now),
+                      "Any saved copy retains the measured value and expired reset rather than a fresh balance")
+        }
+
+        let missing = #"{"resets_at":"\#(t(3600).ISO8601Format())"}"#
+        let partial = try refresh(missing, lastKnown: saved, observed: saved ? t(-620) : t(-120))
+        let partialRow = accountQuota(account, in: model)
+        try check(partialRow?.currentMetric(for: .session, at: now) == nil && partialRow?.isCached == saved
+                  && partialRow?.metric(for: .weekly)?.leftPercent == 33
+                  && partialRow?.currentMetric(for: .weekly, at: now)?.leftPercent == (saved ? nil : 33)
+                  && partial.quota(forAccountID: account.id) == nil,
+                  "A missing Session does not manufacture quota and saved Weekly remains ineligible for forecasts")
+        if FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+           let persisted = try fixture.read().quota(forAccountID: account.id) {
+            try check(persisted.updatedAt == observedAt && !persisted.isKnown(persisted.session, at: now),
+                      "A partial reading cannot upgrade the older observation on disk")
+        }
+
+        let full = #"{"utilization":0,"resets_at":"\#(t(3600).ISO8601Format())"}"#
+        let refreshed = try refresh(full, lastKnown: false, observed: t(-60))
+        try check(accountQuota(account, in: model)?.currentMetric(for: .session, at: now)?.leftPercent == 100
+                  && model.studioLiveReadingsForAlerts(refreshed, at: now).quota(forAccountID: account.id)?.session.leftPercent == 100,
+                  "A fresh and complete Claude reading can still report a genuine 100%")
+    }
+
     private enum PersistenceScenario: String, CaseIterable {
         case lastKnownClaude, transientFailure, legacyDropIn
 
@@ -343,7 +576,7 @@ enum ResetStudioTests {
                 throw Failure(description: "The synthetic Claude cache must stay within the disposable directory")
             }
             try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = #"{"seven_day":{"utilization":59,"resets_at":"\#(t(86_400).ISO8601Format())"}}"#
+            let data = #"{"five_hour":{"utilization":30,"resets_at":"\#(t(3600).ISO8601Format())"},"seven_day":{"utilization":59,"resets_at":"\#(t(86_400).ISO8601Format())"}}"#
             try Data(data.utf8).write(to: cache)
             try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: t(-scenario.age)],
                                                   ofItemAtPath: cache.path)
@@ -463,6 +696,153 @@ enum ResetStudioTests {
         let disk = try fixture.read()
         try check(Set(disk.providers.keys) == [gemini.id],
                   "A failed refresh cannot preserve a remapped profile, removed account, or expired Claude week")
+    }
+
+    private static func retainVerifiedRemap(in fixture: Fixture, clearsAnotherAccount: Bool) throws {
+        let previous = ProviderAccount(id: "codex-work", provider: .codex,
+                                        configDirectory: fixture.root.appendingPathComponent("old-config").path)
+        var remapped = previous
+        remapped.configDirectory = fixture.root.appendingPathComponent("new-config").path
+        let model = fixture.model(accounts: [previous, claude, gemini])
+        let claudeQuota = quota(claude, weekly: 41, observedAt: t(-60))
+        let geminiQuota = quota(gemini, weekly: 67, observedAt: t(-30))
+        let old = quota(previous, weekly: 82, observedAt: t(-90))
+        try fixture.seed(snapshot([old, claudeQuota, geminiQuota]))
+        model.installUnboundStartupQuota(try fixture.read())
+        model.accounts = [remapped, claude, gemini]
+        _ = try model.persistStudioDisplaySettings(at: now, to: fixture.snapshotURL)
+        try check(try fixture.read().quota(forAccountID: previous.id) == nil,
+                  "Legacy quota for the previous profile cannot pass a settings write before re-verification")
+
+        let observedAt = t(-1.1234567)
+        let reset = t(3600.3456789)
+        let session = QuotaWindowMetrics.make(label: clearsAnotherAccount ? "Monthly" : "Session",
+                                               shortWindow: clearsAnotherAccount ? "30d" : "5h",
+                                               windowMinutes: clearsAnotherAccount ? 43_200 : 300,
+                                               leftPercent: 70.5, resetsAt: reset, now: observedAt)
+        let weekly = QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                                              leftPercent: 57.25, resetsAt: t(86_400.12567), now: observedAt)
+        let verifiedQuota = ProviderQuota(provider: .codex, accountID: remapped.id,
+                                          session: session, weekly: weekly, updatedAt: observedAt)
+        let request = model.beginStudioQuotaRefresh(accounts: model.accounts)
+        let results = [result(remapped, verifiedQuota, source: .codexAppServer)]
+        guard let verified = model.finishStudioQuotaRefresh(snapshot([verifiedQuota]), results: results,
+                                                             request: request, at: now) else {
+            throw Failure(description: "The remapped Codex profile's verified refresh did not finish")
+        }
+        model.liveSnapshot = verified
+        _ = try model.persistStudioQuotaRefresh(verified, results: results, request: request, at: now, to: fixture.snapshotURL)
+        let first = try fixture.read()
+        guard let stored = first.quota(forAccountID: remapped.id) else {
+            throw Failure(description: "The verified remap was not written")
+        }
+        try check(stored.session.label == "Session" && stored.session.windowMinutes == session.windowMinutes
+                  && stored.session.leftPercent == 70.5 && stored.weekly.leftPercent == 57.25
+                  && stored.updatedAt?.timeIntervalSince1970 == observedAt.timeIntervalSince1970
+                  && stored.session.resetsAt?.timeIntervalSince1970 == reset.timeIntervalSince1970
+                  && stored.weekly.resetsAt?.timeIntervalSince1970 == weekly.resetsAt?.timeIntervalSince1970,
+                  "The file preserves the original balances, durations and fractional times")
+
+        if clearsAnotherAccount {
+            _ = try model.clearStudioQuota(accountID: claude.id, at: now, to: fixture.snapshotURL)
+        } else {
+            model.displaySettings.showUsedPercent = true
+            _ = try model.persistStudioDisplaySettings(at: now, to: fixture.snapshotURL)
+        }
+        let after = try fixture.read()
+        try check(after.quota(forAccountID: remapped.id) == stored
+                  && after.quota(forAccountID: gemini.id) == first.quota(forAccountID: gemini.id)
+                  && after.quota(forAccountID: claude.id)?.weekly.leftPercent == (clearsAnotherAccount ? nil : 41),
+                  "A settings write or clearing another account preserves the exact reverified quota on disk")
+
+        let similar = ProviderQuota(provider: .codex, accountID: remapped.id, session: session, weekly: weekly,
+                                    updatedAt: observedAt.addingTimeInterval(-0.0002))
+        let changedWeek = QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                                                   leftPercent: 82, resetsAt: weekly.resetsAt, now: observedAt)
+        let differentBalance = ProviderQuota(provider: .codex, accountID: remapped.id, session: session,
+                                             weekly: changedWeek, updatedAt: observedAt)
+        for different in [similar, differentBalance] {
+            try fixture.seed(snapshot([different, geminiQuota]))
+            _ = try model.persistStudioDisplaySettings(at: now, to: fixture.snapshotURL)
+            let rejected = try fixture.read()
+            try check(rejected.quota(forAccountID: remapped.id) == nil
+                      && rejected.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                      "Even a similar timestamp or different weekly balance cannot impersonate the verified reading")
+        }
+    }
+
+    private static func retainReconnectedCopilot(in fixture: Fixture) throws {
+        let account = ProviderAccount.defaultAccount(for: .copilot)
+        let model = fixture.model(accounts: [account, gemini])
+        let prior = quota(account, weekly: 82, observedAt: t(-90))
+        let unrelated = quota(gemini, weekly: 67, observedAt: t(-60))
+        try fixture.seed(snapshot([prior, unrelated]))
+        model.installUnboundStartupQuota(try fixture.read())
+        _ = try model.clearStudioQuota(accountID: account.id, at: t(-30), to: fixture.snapshotURL)
+        try check(try fixture.read().quota(forAccountID: account.id) == nil, "Forget must remove the previous Copilot reading")
+
+        let observedAt = t(-1.1234567)
+        let reset = t(86_400.12567)
+        let chat = QuotaWindowMetrics.make(label: "Chat", shortWindow: "30d", windowMinutes: 43_200,
+                                            leftPercent: 40, resetsAt: reset, now: observedAt)
+        let premium = QuotaWindowMetrics.make(label: "Premium", shortWindow: "30d", windowMinutes: 43_200,
+                                               leftPercent: 58, resetsAt: reset, now: observedAt)
+        let reconnected = ProviderQuota(provider: .copilot, session: chat, weekly: premium, updatedAt: observedAt)
+
+        func refresh(_ read: ProviderFetchResult, at date: Date) throws {
+            let request = model.beginStudioQuotaRefresh(accounts: model.accounts)
+            let results = [read, result(gemini, unrelated, source: .manualEntry)]
+            guard let verified = model.finishStudioQuotaRefresh(snapshot([read.quota, unrelated].compactMap { $0 }, at: date),
+                                                                 results: results, request: request, at: date) else {
+                throw Failure(description: "The Copilot refresh did not finish")
+            }
+            model.liveSnapshot = verified
+            _ = try model.persistStudioQuotaRefresh(verified, results: results, request: request, at: date, to: fixture.snapshotURL)
+        }
+
+        try refresh(result(account, reconnected, source: .copilotAPI), at: now)
+        let initial = try fixture.read()
+        try check(initial.quota(forAccountID: account.id)?.updatedAt?.timeIntervalSince1970 == observedAt.timeIntervalSince1970
+                  && initial.quota(forAccountID: account.id)?.session.resetsAt?.timeIntervalSince1970 == reset.timeIntervalSince1970
+                  && initial.quota(forAccountID: account.id)?.session.leftPercent == 40
+                  && initial.quota(forAccountID: account.id)?.weekly.leftPercent == 58,
+                  "The reconnected Copilot account is saved with both original measurements")
+        try refresh(result(account, nil, source: .unavailable), at: t(5))
+        let after = try fixture.read(at: t(5))
+        try check(after.quota(forAccountID: account.id)?.updatedAt == initial.quota(forAccountID: account.id)?.updatedAt
+                  && after.quota(forAccountID: account.id)?.session.resetsAt == initial.quota(forAccountID: account.id)?.session.resetsAt
+                  && after.quota(forAccountID: account.id)?.weekly.leftPercent == 58
+                  && after.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "A transient outage after reconnect preserves the same stored Copilot reading and unrelated quota")
+        try check(model.result(for: .copilot)?.source == .unavailable
+                  && model.studioLiveReadingsForAlerts(model.liveSnapshot, at: t(5)).quota(forAccountID: account.id) == nil,
+                  "Preserving the verified Copilot file row after an outage cannot make it a live reading")
+
+        model.displaySettings.showUsedPercent = true
+        _ = try model.persistStudioDisplaySettings(at: t(10), to: fixture.snapshotURL)
+        let afterSettings = try fixture.read(at: t(10))
+        try check(afterSettings.settings.showUsedPercent && afterSettings.quota(forAccountID: account.id)?.weekly.leftPercent == 58
+                  && afterSettings.quota(forAccountID: account.id)?.updatedAt == after.quota(forAccountID: account.id)?.updatedAt
+                  && afterSettings.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "Changing settings during an outage preserves both verified Copilot and unrelated Gemini quota")
+
+        try refresh(result(account, nil, source: .unavailable), at: t(15))
+        let secondFailure = try fixture.read(at: t(15))
+        try check(secondFailure.quota(forAccountID: account.id)?.session.leftPercent == 40
+                  && secondFailure.quota(forAccountID: account.id)?.weekly.leftPercent == 58
+                  && secondFailure.quota(forAccountID: account.id)?.updatedAt == after.quota(forAccountID: account.id)?.updatedAt
+                  && secondFailure.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "A second transient failure retains the original Copilot observation")
+
+        _ = try model.clearStudioQuota(accountID: account.id, at: t(20), to: fixture.snapshotURL)
+        let cleared = try fixture.read(at: t(20))
+        try check(cleared.quota(forAccountID: account.id) == nil && cleared.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "Clearing during the outage removes only the Copilot reading")
+        try refresh(result(account, nil, source: .unavailable), at: t(25))
+        let afterClearOutage = try fixture.read(at: t(25))
+        try check(afterClearOutage.quota(forAccountID: account.id) == nil
+                  && afterClearOutage.quota(forAccountID: gemini.id)?.weekly.leftPercent == 67,
+                  "A failed refresh cannot restore Copilot after its retained reading was cleared")
     }
 
     private static func rejectObsoleteSaves(in fixture: Fixture) throws {

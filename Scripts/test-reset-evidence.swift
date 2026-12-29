@@ -33,6 +33,7 @@ struct ResetEvidenceTests {
         try await checkCodexWindows(root)
         try await checkCacheExclusions()
         try checkClaudeSourceBinding(root)
+        try checkClaudeStatusLineWindows(root)
         try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
@@ -536,6 +537,68 @@ struct ResetEvidenceTests {
         try check(!throttle.claim(profile: new, persistedAttempt: time, bypassIDThrottle: true, force: true, now: t(60))
                   && throttle.claim(profile: new, persistedAttempt: time, bypassIDThrottle: true, force: false, now: t(600)),
                   "A remapped profile suppresses repeat attempts until its scoped interval expires")
+    }
+
+    private static func checkClaudeStatusLineWindows(_ root: URL) throws {
+        let config = root.appendingPathComponent("claude-windows", isDirectory: true)
+        let account = ProviderAccount(id: claude.id, provider: .claude, configDirectory: config.path)
+        let sources = StandaloneQuotaFetcher.ClaudeSources(account: account, homeDirectory: root)
+        guard let file = sources.localCache, file.path.hasPrefix(config.path + "/") else {
+            throw Failure(description: "Expected the status-line file inside the synthetic Claude config")
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        func bucket(_ utilization: Double?, reset: Date) -> String {
+            let used = utilization.map { "\"utilization\":\($0)," } ?? ""
+            return "{\(used)\"resets_at\":\"\(reset.ISO8601Format())\"}"
+        }
+
+        func read(_ payload: String, observed: Date, saved: Bool = false) throws -> ProviderFetchResult {
+            try Data(payload.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: observed],
+                                                  ofItemAtPath: file.path)
+            guard let reading = StandaloneQuotaFetcher.claudeStatusLineResult(account: account, sources: sources,
+                                                                               now: time, lastKnown: saved) else {
+                throw Failure(description: "A status-line file with a valid neighboring window must be readable")
+            }
+            return reading
+        }
+
+        let expiredReset = t(-300)
+        let sevenDay = bucket(67, reset: weeklyReset)
+        for saved in [true, false] {
+            let observed = saved ? t(-660) : t(-360)
+            let expired = bucket(67, reset: expiredReset)
+            let reading = try read("{\"five_hour\":\(expired),\"seven_day\":\(sevenDay)}", observed: observed, saved: saved)
+            guard let quota = reading.quota else { throw Failure(description: "The open Claude week was lost") }
+            try check(quota.updatedAt == observed && quota.session.leftPercent == 33
+                      && quota.session.resetsAt == expiredReset && !quota.isKnown(quota.session, at: time),
+                      "An expired Session keeps its observed value and reset date without becoming known now")
+            try check(quota.weekly.leftPercent == 33 && quota.weekly.resetsAt == weeklyReset
+                      && quota.isKnown(quota.weekly, at: time), "The still-open Weekly observation stays known")
+        }
+
+        let zero = bucket(0, reset: sessionReset)
+        let noSessionUtilization = bucket(nil, reset: sessionReset)
+        let noWeeklyUtilization = bucket(nil, reset: weeklyReset)
+        let missing: [(String, ResetWindow)] = [
+            ("{\"five_hour\":\(noSessionUtilization),\"seven_day\":\(sevenDay)}", .session),
+            ("{\"seven_day\":\(sevenDay)}", .session),
+            ("{\"five_hour\":\(zero),\"seven_day\":\(noWeeklyUtilization)}", .weekly),
+            ("{\"five_hour\":\(zero)}", .weekly),
+        ]
+        for (payload, window) in missing {
+            let result = try read(payload, observed: t(-60))
+            guard let partial = result.claudePartialQuota else {
+                throw Failure(description: "A file with one measured window did not return partial Claude quota")
+            }
+            let unknown = window == .session ? partial.session : partial.weekly
+            let known = window == .session ? partial.weekly : partial.session
+            try check(result.quota == nil && unknown == nil && known != nil,
+                      "Missing \(window) usage must remain unknown while the neighboring value stays available")
+            try check(known?.leftPercent == (window == .session ? 33 : 100),
+                      "A measured zero utilization still means an available 100%")
+        }
     }
 
     private static func rejectStaleEditors(_ store: ResetHistoryStore) throws {
