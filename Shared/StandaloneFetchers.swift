@@ -573,58 +573,100 @@ public enum StandaloneQuotaFetcher {
         _ snapshot: PaceSnapshot, results: [ProviderFetchResult], previous: PaceSnapshot?, accounts: [ProviderAccount],
         at now: Date, to destination: URL, forceWrite: Bool = false, currentAccounts: (() -> [ProviderAccount])? = nil
     ) throws -> (changed: Bool, shouldReloadWidgets: Bool, alertSnapshot: PaceSnapshot) {
-        let configuredAccounts = currentAccounts ?? { accounts }
         let hasQuota = snapshot.isLiveData && !snapshot.providers.isEmpty
-        let eligible = hasQuota ? snapshot.providers.filter { canEvaluateAlerts($0.value, results: results, at: now) } : [:]
-        let alerts = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: eligible,
-                                  isLiveData: !eligible.isEmpty, settings: snapshot.settings,
-                                  customProviders: snapshot.customProviders)
+        let priorRows = previous?.providers ?? [:]
         let targets = Set(results.compactMap { result -> String? in
             guard result.provider == .codex, !hasQuota || snapshot.providers[result.accountID] == nil else { return nil }
             if result.codexHistoryReadFailed { return result.accountID }
-            guard let cutoff = result.codexFullQuotaCutoff else { return nil }
-            let prior = previous?.providers[result.accountID]
-            return (prior?.updatedAt ?? .distantPast) <= cutoff ? result.accountID : nil
+            guard let cutoff = result.codexFullQuotaCutoff,
+                  let prior = priorRows[result.accountID], (prior.updatedAt ?? .distantPast) <= cutoff else { return nil }
+            return result.accountID
         })
-        if targets.isEmpty {
-            guard hasQuota else { return (false, false, alerts) }
-            let changed = try SnapshotStore.writeSnapshot(snapshot, to: destination, forceWrite: forceWrite,
-                                                          names: configuredAccounts)
-            return (changed, changed || forceWrite, alerts)
-        }
-        guard hasQuota || previous != nil else { return (false, false, alerts) }
+        guard hasQuota || (!targets.isEmpty && previous != nil) else { return (false, false, .unavailable) }
 
-        // Recheck the rejected rows under the same lock used to publish. A forced mixed write
-        // must not replace a newer snapshot just because a different provider returned data.
-        let changed = try SnapshotStore.updateStudioSnapshot(at: destination, now: now, forceWrite: hasQuota && forceWrite,
+        let originalAccounts = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var admitted: [String: ProviderQuota] = [:]
+        var publishedSettings = snapshot.settings
+        let changed = try SnapshotStore.updateStudioSnapshot(at: destination, now: now, forceWrite: forceWrite,
                                                              preserveUnchanged: true) { existing in
-            guard existing?.generatedAt?.timeIntervalSince1970 == previous?.generatedAt?.timeIntervalSince1970 else {
-                return existing
+            // A writer that removed the whole file may have just cleared its last account.
+            if previous != nil, existing == nil { return nil }
+            let diskRows = existing?.providers ?? [:]
+            let current = Dictionary((currentAccounts?() ?? accounts).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if let existing, existing.settings != previous?.settings { publishedSettings = existing.settings }
+
+            func mappingUnchanged(_ quota: ProviderQuota) -> Bool {
+                let id = quota.id
+                if quota.provider.isCustom, originalAccounts[id] == nil, current[id] == nil { return true }
+                guard let original = originalAccounts[id], let account = current[id],
+                      original.provider == quota.provider, account.provider == quota.provider else { return false }
+                return original.expandedConfigDirectoryURL?.standardizedFileURL == account.expandedConfigDirectoryURL?.standardizedFileURL
+                    && original.customDropInPath == account.customDropInPath
             }
-            let current = configuredAccounts()
-            var kept = existing?.providers ?? [:]
-            for id in targets {
-                guard let quota = kept[id] else { continue }
-                guard let prior = previous?.providers[id], prior.provider == .codex,
-                      let original = accounts.first(where: { $0.id == id && $0.provider == .codex }),
-                      let profile = ResetProfileKey(account: original), missingCodexConfig(for: original) == nil,
-                      current.contains(where: { $0.id == id && ResetProfileKey(account: $0) == profile }),
-                      prior.accountLabel == quota.accountLabel, SnapshotStore.sameStoredQuota(prior, quota) else {
-                    if hasQuota { return existing }
-                    continue
+
+            func matchesPrior(_ quota: ProviderQuota) -> Bool {
+                priorRows[quota.id].map { SnapshotStore.sameStoredQuota($0, quota) } == true
+            }
+
+            let rejected = targets.filter { id in
+                guard let quota = diskRows[id], quota.provider == .codex,
+                      let original = originalAccounts[id], missingCodexConfig(for: original) == nil else { return false }
+                return mappingUnchanged(quota) && matchesPrior(quota)
+            }
+
+            if hasQuota {
+                for (id, quota) in snapshot.providers where mappingUnchanged(quota) {
+                    if let onDisk = diskRows[id] {
+                        guard matchesPrior(onDisk), onDisk.provider == quota.provider,
+                              (onDisk.updatedAt ?? .distantPast).timeIntervalSince1970
+                                <= (quota.updatedAt ?? .distantPast).timeIntervalSince1970 else { continue }
+                    } else if priorRows[id] != nil {
+                        continue
+                    }
+                    admitted[id] = current[id].map { quota.named($0) } ?? quota
                 }
-                kept.removeValue(forKey: id)
             }
-            if !hasQuota {
-                guard let existing, !kept.isEmpty else { return nil }
-                return PaceSnapshot(generatedAt: existing.generatedAt, providers: kept, isLiveData: existing.isLiveData,
+
+            if admitted.isEmpty {
+                guard !rejected.isEmpty, let existing else { return existing }
+                let remaining = diskRows.filter { !rejected.contains($0.key) }
+                guard !remaining.isEmpty else { return nil }
+                return PaceSnapshot(generatedAt: existing.generatedAt, providers: remaining, isLiveData: existing.isLiveData,
                                     settings: existing.settings, customProviders: existing.customProviders)
             }
 
-            // The collected snapshot already accounts for expiry, removals and partial readings.
-            return snapshot.naming(current)
+            // Keep edits made after collection, but never bring back an unchanged row that
+            // the collector excluded. Name changes do not make a reading concurrent.
+            let edits = diskRows.filter { id, quota in
+                !rejected.contains(id) && admitted[id] == nil
+                    && (!matchesPrior(quota) || targets.contains(id))
+            }
+            let rows = admitted.merging(edits) { incoming, _ in incoming }
+
+            var definitions = snapshot.customProviders
+            for definition in existing?.customProviders ?? [] where edits[definition.id] != nil {
+                definitions.removeAll { $0.id == definition.id }
+                definitions.append(definition)
+            }
+            return PaceSnapshot(generatedAt: max(snapshot.generatedAt ?? now, existing?.generatedAt ?? .distantPast),
+                                providers: rows, isLiveData: true, settings: publishedSettings, customProviders: definitions)
         }
-        return (changed, changed, alerts)
+
+        let eligible = admitted.filter { id, quota in
+            guard publishedSettings.isProviderEnabled(quota.provider),
+                  let observed = quota.updatedAt, observed <= now,
+                  canRetainReading(quota, snapshotDate: nil, at: now),
+                  quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
+                  canEvaluateAlerts(quota, results: results, at: now) else { return false }
+            return results.contains { result in
+                result.accountID == id && (result.source.isStandalone || result.source == .cached)
+                    && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true
+            }
+        }
+        let alerts = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: eligible,
+                                  isLiveData: !eligible.isEmpty, settings: publishedSettings,
+                                  customProviders: snapshot.customProviders)
+        return (changed, changed || (forceWrite && !admitted.isEmpty), alerts)
     }
 
     static func canRetainReading(_ quota: ProviderQuota, snapshotDate: Date?, at now: Date) -> Bool {

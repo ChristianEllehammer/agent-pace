@@ -61,7 +61,7 @@ enum AgentPaceEntryPoint {
                         QuotaNotificationManager.shared.evaluate(
                             snapshot: publication.alertSnapshot,
                             notifPrefs: NotificationPreferences.loadFromDefaults(),
-                            displaySettings: snapshot.settings, now: published
+                            displaySettings: publication.alertSnapshot.settings, now: published
                         )
                     }
                     if publication.shouldReloadWidgets { reloadWidgetsBeforeExit() }
