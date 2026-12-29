@@ -148,10 +148,11 @@ enum OffscreenSnapshots {
         }
 
         let model = makeDemoModel(snapshot: snapshot, appearance: appearance)
-        if demoAccounts { addDemoAccounts(to: model, provider: .codex) }
         if demoResetEvidence {
             do { try seedResetEvidence(into: model, staleCredits: staleResetCredits, partialCodex: partialCodex) }
             catch { return fail("invalid synthetic reset evidence: \(error)") }
+        } else if demoAccounts {
+            addDemoAccounts(to: model, provider: .codex)
         }
         guard let surfaceView = makeView(
             for: surface,
