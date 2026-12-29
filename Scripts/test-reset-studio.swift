@@ -65,6 +65,8 @@ enum ResetStudioTests {
             try await codexRestart(in: Fixture(root: run.makeDirectory("restart-pro")), plan: .pro200)
             print("Studio reset regressions passed for cold restart, cached fallback, and fresh rollout recovery")
             print("Studio reset regressions passed for rejected ledger reads and authorized recovery")
+            try await publishCodexHelperSnapshot(in: Fixture(root: run.makeDirectory("codex-helper-publication")))
+            try await recoverHistoryBeforeCodexFetch(in: Fixture(root: run.makeDirectory("codex-preflight-recovery")))
 
             try savedClaude(in: Fixture(root: run.makeDirectory("claude")))
             try checkClaudeExpiredWindow(in: Fixture(root: run.makeDirectory("claude-expired-saved")), saved: true)
@@ -149,9 +151,11 @@ enum ResetStudioTests {
     }
 
     private static func codexReply(
-        for account: ProviderAccount, plan: ResetPlan, primary: String, secondary: String = "null", at date: Date
+        for account: ProviderAccount, plan: ResetPlan, primary: String, secondary: String = "null",
+        at date: Date, identified: Bool = true
     ) -> ResetCodexReader.Reading {
-        let row = #"{"id":2,"result":{"accountId":"studio-fixture-\#(account.id)","rateLimits":{"planType":"\#(plan.rawValue)","primary":\#(primary),"secondary":\#(secondary)},"rateLimitResetCredits":{"availableCount":1,"credits":[{"id":"fixture-credit","resetType":"codexRateLimits","status":"available","expiresAt":null}]}}}"#
+        let identity = identified ? #""accountId":"studio-fixture-\#(account.id)","# : ""
+        let row = #"{"id":2,"result":{\#(identity)"rateLimits":{"planType":"\#(plan.rawValue)","primary":\#(primary),"secondary":\#(secondary)},"rateLimitResetCredits":{"availableCount":1,"credits":[{"id":"fixture-credit","resetType":"codexRateLimits","status":"available","expiresAt":null}]}}}"#
         return ResetCodexReader.decode(Data(row.utf8), profile: ResetProfileKey(account: account)!, at: date)!
     }
 
@@ -521,6 +525,334 @@ enum ResetStudioTests {
             now: authorizedAt, defaultCodexRoot: codexRoot, resetHistoryStore: ledger) { _, _ in nil }
         try check(!restored.codexHistoryReadFailed && restored.quota == nil,
                   "Restored access to the actual cutoff keeps the original rollout superseded")
+    }
+
+    private struct CodexHelperInput: Sendable {
+        let ledger: ResetHistoryStore
+        let ledgerFile: URL
+        let codexRoot: URL
+        let goodLedger: Data
+        let brokenLedger = Data("invalid synthetic Codex history".utf8)
+
+        @MainActor init(in fixture: Fixture) throws {
+            let directory = try fixture.makeDirectory("codex-history")
+            let store = ResetHistoryStore(directory: directory)
+            let path = directory.appendingPathComponent("ledger.json")
+            let go = codexReply(for: codex, plan: .go,
+                                primary: codexWindow(minutes: 43_200, used: 89, reset: t(86_400)), at: t(-42))
+            try store.recordCodex(go, for: go.scope.profile, at: t(-42))
+            ledger = store
+            ledgerFile = path
+            codexRoot = try fixture.makeDirectory("codex-root")
+            goodLedger = try Data(contentsOf: path)
+        }
+
+        func writeRecentRollout() throws {
+            let observed = t(-21)
+            let day = Calendar.current.dateComponents([.year, .month, .day], from: observed)
+            let relative = String(format: "sessions/%04d/%02d/%02d", day.year!, day.month!, day.day!)
+            let directory = codexRoot.appendingPathComponent(relative, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let row = #"{"timestamp":"\#(observed.ISO8601Format())","payload":{"rate_limits":{"primary":{"used_percent":30,"window_minutes":300,"resets_at":\#(Int(t(3600).timeIntervalSince1970))},"secondary":{"used_percent":26,"window_minutes":10080,"resets_at":\#(Int(t(86_400).timeIntervalSince1970))}}}}"#
+            try Data(row.utf8).write(to: directory.appendingPathComponent("recent.jsonl"))
+        }
+    }
+
+    private static func currentCodexReply(for account: ProviderAccount, at date: Date, identified: Bool = true)
+        -> ResetCodexReader.Reading {
+        codexReply(for: account, plan: .plus, primary: codexWindow(minutes: 300, used: 30, reset: t(3600)),
+                   secondary: codexWindow(minutes: 10_080, used: 59, reset: t(86_400)), at: date, identified: identified)
+    }
+
+    private static func publishCodexHelperSnapshot(in fixture: Fixture) async throws {
+        let input = try CodexHelperInput(in: fixture)
+        let old = quota(codex, weekly: 82, observedAt: t(-71))
+        let unrelated = quota(gemini, weekly: 66, observedAt: t(-10))
+        let before = snapshot([old], at: t(-5))
+        let emptyLedger = ResetHistoryStore(directory: fixture.root.appendingPathComponent("first-run-history"))
+        let accounts = [codex]
+        let prefs = FetchPreferences()
+
+        @Sendable func unavailable(
+            _ account: ProviderAccount, _ preferences: FetchPreferences, _ date: Date, _ failedHistory: Bool
+        ) async -> ProviderFetchResult {
+            await StandaloneQuotaFetcher.fetchCodex(account: account, preferences: preferences, now: date,
+                defaultCodexRoot: input.codexRoot, resetHistoryStore: input.ledger,
+                codexHistoryReadFailed: failedHistory) { _, _ in nil }
+        }
+
+        try fixture.seed(before)
+        let previous = try fixture.read()
+        try input.brokenLedger.write(to: input.ledgerFile)
+        let rejected = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: accounts, previous: previous,
+            historyStore: input.ledger, preferences: prefs, now: now, recentlyAttempted: true, fetchWithHistory: unavailable)
+        try check(rejected.quotas.isEmpty && rejected.results.first?.codexHistoryReadFailed == true
+                  && previous.quota(forAccountID: codex.id)?.weekly.leftPercent == 82,
+                  "The real collector rejects the sole prior Codex balance after failed history verification")
+        let empty = snapshot(Array(rejected.quotas.values))
+        let removed = try StandaloneQuotaFetcher.publishHelperSnapshot(empty, results: rejected.results,
+            previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL)
+        try check(removed.changed && removed.shouldReloadWidgets && removed.alertSnapshot.providers.isEmpty
+                  && !FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+                  "Helper removes the only rejected balance and requests widget reload without an alert")
+        let repeatRemoval = try StandaloneQuotaFetcher.publishHelperSnapshot(empty, results: rejected.results,
+            previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: true)
+        try check(!repeatRemoval.changed && !repeatRemoval.shouldReloadWidgets && repeatRemoval.alertSnapshot.providers.isEmpty,
+                  "Repeating the removal has no write or widget reload, including in force mode")
+        try check(try Data(contentsOf: input.ledgerFile) == input.brokenLedger,
+                  "The helper must not rewrite a broken history file")
+        print("Helper ledger failure: collector empty, old 82% removed, widget reload needed once, alerts empty")
+
+        try input.goodLedger.write(to: input.ledgerFile)
+        try fixture.seed(before)
+        let cutoffPrevious = try fixture.read()
+        let superseded = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: accounts, previous: cutoffPrevious,
+            historyStore: input.ledger, preferences: prefs, now: now, recentlyAttempted: true, fetchWithHistory: unavailable)
+        try check(superseded.quotas.isEmpty && superseded.results.first?.codexFullQuotaCutoff == t(-42)
+                  && superseded.results.first?.codexHistoryReadFailed == false,
+                  "A readable ledger can prove that the older balance was superseded")
+        let cutoffRemoval = try StandaloneQuotaFetcher.publishHelperSnapshot(snapshot(Array(superseded.quotas.values)),
+            results: superseded.results, previous: cutoffPrevious, accounts: accounts, at: now, to: fixture.snapshotURL)
+        try check(cutoffRemoval.changed && cutoffRemoval.shouldReloadWidgets && cutoffRemoval.alertSnapshot.providers.isEmpty
+                  && !FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+                  "A proven cutoff removes the sole older balance when no complete replacement remains")
+        print("Helper cutoff: verified Go supersedes old 82%; normalized snapshot removed")
+
+        let aged = quota(codex, weekly: 82, observedAt: t(-1200))
+        try fixture.seed(snapshot([aged], at: t(-1200)))
+        let ordinaryPrevious = try fixture.read()
+        let ordinaryBytes = try Data(contentsOf: fixture.snapshotURL)
+        let ordinaryFailure = result(codex, nil, source: .unavailable)
+        let outage = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: accounts, previous: ordinaryPrevious,
+            historyStore: emptyLedger, preferences: prefs, now: now, recentlyAttempted: false,
+            fetchWithHistory: { _, _, _, _ in ordinaryFailure })
+        for force in [false, true] {
+            let ordinary = try StandaloneQuotaFetcher.publishHelperSnapshot(snapshot(Array(outage.quotas.values)),
+                results: outage.results, previous: ordinaryPrevious, accounts: accounts, at: now,
+                to: fixture.snapshotURL, forceWrite: force)
+            try check(outage.quotas.isEmpty && !ordinary.changed && !ordinary.shouldReloadWidgets
+                      && ordinary.alertSnapshot.providers.isEmpty && (try Data(contentsOf: fixture.snapshotURL)) == ordinaryBytes,
+                      "An ordinary empty outage retains the exact prior bytes even during a forced sync")
+        }
+
+        var metadata = WidgetDisplaySettings.defaultInstance
+        metadata.showUsedPercent = true
+        let mixed = snapshot([old, unrelated], at: t(-5)).withSettings(metadata)
+        try fixture.seed(mixed)
+        let mixedPrevious = try fixture.read()
+        try input.brokenLedger.write(to: input.ledgerFile)
+        let helperScope = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: accounts, previous: mixedPrevious,
+            historyStore: input.ledger, preferences: prefs, now: now, recentlyAttempted: true, fetchWithHistory: unavailable)
+        let mixedUpdate = try StandaloneQuotaFetcher.publishHelperSnapshot(snapshot(Array(helperScope.quotas.values)),
+            results: helperScope.results, previous: mixedPrevious, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: true)
+        let remaining = try fixture.read()
+        try check(mixedUpdate.changed && mixedUpdate.shouldReloadWidgets && mixedUpdate.alertSnapshot.providers.isEmpty
+                  && remaining.quota(forAccountID: codex.id) == nil
+                  && remaining.quota(forAccountID: gemini.id) == mixedPrevious.quota(forAccountID: gemini.id)
+                  && remaining.generatedAt == mixedPrevious.generatedAt && remaining.settings == mixedPrevious.settings,
+                  "Pruning the rejected row retains unrelated quota, generation time and display settings")
+
+        let newer = quota(codex, weekly: 41, observedAt: t(-1))
+        let incomingGemini = quota(gemini, weekly: 65)
+        let cursor = ProviderAccount.defaultAccount(for: .cursor)
+        let expiredCursor = quota(cursor, weekly: 58, observedAt: t(-1200))
+        let mixedAccounts = [codex, gemini, cursor]
+        let geminiReading = result(gemini, incomingGemini, source: .manualEntry)
+        let cursorFailure = result(cursor, nil, source: .unavailable)
+        for force in [false, true] {
+            for otherWriter in [false, true] {
+                try fixture.seed(snapshot([old, unrelated, expiredCursor], at: t(-5)).withSettings(metadata))
+                let prior = try fixture.read()
+                let collected = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: mixedAccounts, previous: prior,
+                    historyStore: input.ledger, preferences: prefs, now: now, recentlyAttempted: false,
+                    fetchWithHistory: { account, prefs, date, failedHistory in
+                        if account.id == geminiReading.accountID { return geminiReading }
+                        if account.id == cursorFailure.accountID { return cursorFailure }
+                        return await unavailable(account, prefs, date, failedHistory)
+                    })
+                try check(collected.quotas[codex.id] == nil && collected.quotas[cursor.id] == nil
+                          && collected.quotas[gemini.id]?.weekly.leftPercent == 65
+                          && prior.quota(forAccountID: cursor.id)?.weekly.leftPercent == 58,
+                          "The mixed collector returns fresh Gemini while excluding both rejected Codex and expired Cursor")
+                let concurrentBytes: Data?
+                if otherWriter {
+                    try fixture.seed(snapshot([newer, unrelated], at: t(-1)).withSettings(metadata))
+                    concurrentBytes = try Data(contentsOf: fixture.snapshotURL)
+                } else {
+                    concurrentBytes = nil
+                }
+                let published = try StandaloneQuotaFetcher.publishHelperSnapshot(snapshot(Array(collected.quotas.values)),
+                    results: collected.results, previous: prior, accounts: mixedAccounts, at: now,
+                    to: fixture.snapshotURL, forceWrite: force)
+                let stored = try fixture.read()
+                try check(published.alertSnapshot.quota(forAccountID: codex.id) == nil,
+                          "A mixed sync cannot alert from a rejected or concurrently published Codex row")
+                if otherWriter {
+                    try check(stored.quota(forAccountID: codex.id)?.weekly.leftPercent == 41
+                              && stored.quota(forAccountID: codex.id)?.updatedAt == newer.updatedAt,
+                              "A mixed sync must preserve the newer Codex publication even in force mode")
+                    if !published.changed {
+                        try check(!published.shouldReloadWidgets && (try Data(contentsOf: fixture.snapshotURL)) == concurrentBytes,
+                                  "A conflicted mixed write that does nothing keeps the exact bytes and skips a reload")
+                    }
+                } else {
+                    try check(published.changed && published.shouldReloadWidgets
+                              && published.alertSnapshot.quota(forAccountID: gemini.id)?.weekly.leftPercent == 65
+                              && stored.quota(forAccountID: codex.id) == nil
+                              && stored.quota(forAccountID: cursor.id) == nil
+                              && stored.quota(forAccountID: gemini.id)?.weekly.leftPercent == 65,
+                              "A mixed publication drops the rejected and expired rows and publishes only collected Gemini")
+                }
+            }
+        }
+        print("Helper mixed sync: current Gemini published in the unchanged file; concurrent Codex 41% survives normal and forced sync")
+
+        let wrongProvider = ProviderQuota(provider: .gemini, accountID: codex.id,
+            session: old.session, weekly: old.weekly, updatedAt: old.updatedAt)
+        let sameGeneration = quota(codex, weekly: 43, observedAt: t(-8))
+        for (replacement, generation) in [(newer, t(-1)), (sameGeneration, t(-5)), (wrongProvider, t(-5))] {
+            try fixture.seed(snapshot([replacement, unrelated], at: generation).withSettings(metadata))
+            let concurrentBytes = try Data(contentsOf: fixture.snapshotURL)
+            let concurrent = try StandaloneQuotaFetcher.publishHelperSnapshot(empty, results: rejected.results,
+                previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: true)
+            try check(!concurrent.changed && !concurrent.shouldReloadWidgets && concurrent.alertSnapshot.providers.isEmpty
+                      && (try Data(contentsOf: fixture.snapshotURL)) == concurrentBytes,
+                      "Force mode cannot remove a concurrently replaced row or a mismatched provider")
+        }
+        try fixture.seed(before)
+        let originalBytes = try Data(contentsOf: fixture.snapshotURL)
+        var remapped = codex
+        remapped.configDirectory = fixture.root.appendingPathComponent("different-codex-config").path
+        let changedMapping = try StandaloneQuotaFetcher.publishHelperSnapshot(empty, results: rejected.results,
+            previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: true,
+            currentAccounts: { [remapped] })
+        try check(!changedMapping.changed && !changedMapping.shouldReloadWidgets && changedMapping.alertSnapshot.providers.isEmpty
+                  && (try Data(contentsOf: fixture.snapshotURL)) == originalBytes,
+                  "A remap during collection invalidates the earlier profile's authority to remove the destination row")
+
+        try input.brokenLedger.write(to: input.ledgerFile)
+        let current = currentCodexReply(for: codex, at: now)
+        let directPrevious = try fixture.read()
+        let direct = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: accounts, previous: directPrevious,
+            historyStore: input.ledger, preferences: prefs, now: now, recentlyAttempted: true,
+            fetchWithHistory: { account, preferences, date, failedHistory in
+                await StandaloneQuotaFetcher.fetchCodex(account: account, preferences: preferences, now: date,
+                    defaultCodexRoot: input.codexRoot, resetHistoryStore: input.ledger,
+                    codexHistoryReadFailed: failedHistory) { _, _ in current }
+            })
+        let publication = try StandaloneQuotaFetcher.publishHelperSnapshot(snapshot(Array(direct.quotas.values)),
+            results: direct.results, previous: directPrevious, accounts: accounts, at: now, to: fixture.snapshotURL)
+        let currentOnDisk = try fixture.read().quota(forAccountID: codex.id)
+        try check(publication.changed && publication.shouldReloadWidgets
+                  && publication.alertSnapshot.quota(forAccountID: codex.id)?.weekly.leftPercent == 41
+                  && currentOnDisk?.weekly.leftPercent == 41 && currentOnDisk?.updatedAt == now,
+                  "A current authorized 41% reading still reaches widgets and alert selection")
+    }
+
+    private final class CodexRecoveryTrace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var carried: [Bool] = []
+        private var serverReads = 0
+        private var progress: [ProviderFetchResult] = []
+
+        func noteHistory(_ failed: Bool) { lock.withLock { carried.append(failed) } }
+        func noteServerRead() { lock.withLock { serverReads += 1 } }
+        func noteProgress(_ result: ProviderFetchResult) { lock.withLock { progress.append(result) } }
+        var observed: (history: [Bool], reads: Int, progress: [ProviderFetchResult]) {
+            lock.withLock { (carried, serverReads, progress) }
+        }
+    }
+
+    private static func recoverHistoryBeforeCodexFetch(in fixture: Fixture) async throws {
+        let input = try CodexHelperInput(in: fixture)
+        try input.writeRecentRollout()
+        let old = quota(codex, weekly: 82, observedAt: t(-71))
+        let fixtureSnapshot = snapshot([old], at: t(-5))
+        let wrongAccount = ProviderAccount(id: "different-codex-profile", provider: .codex,
+            configDirectory: fixture.root.appendingPathComponent("different-mapping").path)
+        let direct = currentCodexReply(for: codex, at: now)
+        let anonymous = currentCodexReply(for: codex, at: now, identified: false)
+        let wrongProfile = currentCodexReply(for: wrongAccount, at: now)
+        let cases = [
+            (name: "identified", response: direct, credentials: true, showsQuota: true),
+            (name: "credentials disabled", response: direct, credentials: false, showsQuota: false),
+            (name: "anonymous", response: anonymous, credentials: true, showsQuota: false),
+            (name: "other profile", response: wrongProfile, credentials: true, showsQuota: false),
+        ]
+        for scenario in cases {
+            try fixture.seed(fixtureSnapshot)
+            let previous = try fixture.read()
+            let model = fixture.model(accounts: [codex])
+            model.disableKeychainAccess = !scenario.credentials
+            model.installUnboundStartupQuota(previous)
+            try input.brokenLedger.write(to: input.ledgerFile)
+            let request = await model.beginStudioQuotaRefresh(accounts: model.accounts, historyStore: input.ledger)
+            try check(request.codexHistoryFailureIDs == [codex.id] && model.studioSnapshot.providers[codex.id] == nil,
+                      "Studio must learn about the failed history read before the file recovers")
+            try input.goodLedger.write(to: input.ledgerFile)
+            let trace = CodexRecoveryTrace()
+            let prefs = FetchPreferences(disableKeychainAccess: !scenario.credentials)
+            let collected = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: model.accounts, previous: previous,
+                historyStore: input.ledger, preferences: prefs, now: now, recentlyAttempted: true,
+                codexHistoryFailureIDs: request.codexHistoryFailureIDs,
+                fetchWithHistory: { account, prefs, date, carriedFailure in
+                    trace.noteHistory(carriedFailure)
+                    return await StandaloneQuotaFetcher.fetchCodex(account: account, preferences: prefs, now: date,
+                        defaultCodexRoot: input.codexRoot, resetHistoryStore: input.ledger,
+                        codexHistoryReadFailed: carriedFailure) { _, _ in
+                            trace.noteServerRead()
+                            return scenario.response
+                        }
+                }, record: { value, account in
+                    try? await input.ledger.recordAfterQuotaRefresh(value, for: account, preferences: prefs, at: now,
+                        force: false) { _, _ in
+                            trace.noteServerRead()
+                            return scenario.response
+                        }
+                }, onPartial: { trace.noteProgress($0) })
+            let expected: Double? = scenario.showsQuota ? 41 : nil
+            let reported = trace.observed
+            try check(reported.history == [true] && reported.reads == (scenario.credentials ? 1 : 0),
+                      "\(scenario.name): the initial failure reaches the real nested fetch with no extra credential request")
+            try check(reported.progress.count == 1 && reported.progress.first?.quota?.weekly.leftPercent == expected
+                      && collected.quotas[codex.id]?.weekly.leftPercent == expected
+                      && collected.results.first?.source == (scenario.showsQuota ? .codexAppServer : .unavailable),
+                      "\(scenario.name): collection and progress admit only the identified current response")
+            for value in reported.progress { model.applyStudioQuotaProgress(value, request: request, at: now) }
+            try check(model.studioSnapshot.quota(forAccountID: codex.id)?.weekly.leftPercent == expected,
+                      "\(scenario.name): Studio progress cannot restore either the old snapshot or the 74% recent rollout")
+            guard let finished = model.finishStudioQuotaRefresh(snapshot(Array(collected.quotas.values)),
+                results: collected.results, request: request, at: now) else {
+                throw Failure(description: "The restored preflight request did not complete")
+            }
+            model.liveSnapshot = finished
+            try check(finished.quota(forAccountID: codex.id)?.weekly.leftPercent == expected
+                      && model.studioLiveReadingsForAlerts(finished, at: now).quota(forAccountID: codex.id)?.weekly.leftPercent == expected,
+                      "\(scenario.name): the final view and alerts follow the current authorized result")
+        }
+
+        let healthy = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: [codex], previous: nil,
+            historyStore: input.ledger, preferences: FetchPreferences(), now: now, recentlyAttempted: false,
+            fetchWithHistory: { account, preferences, date, failedHistory in
+                guard !failedHistory else { fatalError("The readable fixture must not have a preflight failure") }
+                return await StandaloneQuotaFetcher.fetchCodex(account: account, preferences: preferences, now: date,
+                    defaultCodexRoot: input.codexRoot, resetHistoryStore: input.ledger,
+                    codexHistoryReadFailed: failedHistory) { _, _ in
+                        fatalError("The healthy recent rollout should skip app-server")
+                    }
+            })
+        guard let healthyQuota = healthy.quotas[codex.id] else {
+            throw Failure(description: "The healthy 21-second rollout was unexpectedly withheld")
+        }
+        try check(healthy.results.first?.source == .codexSessionLog && healthyQuota.weekly.leftPercent == 74,
+                  "An ordinary readable request still uses the recent local quota")
+        try fixture.seed(snapshot([healthyQuota], at: t(-5)))
+        let cached = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: [codex], previous: try fixture.read(),
+            historyStore: input.ledger, preferences: FetchPreferences(), now: now, recentlyAttempted: true,
+            fetchWithHistory: { _, _, _, _ in fatalError("Healthy recent snapshot reuse must not read the provider") })
+        try check(cached.results.first?.source == .cached && cached.quotas[codex.id]?.weekly.leftPercent == 74,
+                  "An eligible normalized snapshot still takes the healthy reuse shortcut")
+        print("Recovered preflight: one direct read; 41% in progress, final quota and alerts. Healthy shortcut: 74%.")
     }
 
     private static func incompletePlus(in fixture: Fixture) async throws {
