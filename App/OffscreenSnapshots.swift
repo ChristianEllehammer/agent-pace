@@ -26,6 +26,7 @@ enum OffscreenSnapshots {
       popover | popover:list
       menubar
       connect:openrouter
+      update | update:<single|many|about|about-many>
     options:
       --dark | --light     color scheme (default: light)
       --scenario <name>    realistic (default) | burningHot | freshReset | empty
@@ -142,6 +143,7 @@ enum OffscreenSnapshots {
         let appearanceObject = NSAppearance(named: dark ? .darkAqua : .aqua)
         let head = surface.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
         let isPopover = head == "popover" || head == "menubar" || head == "connect" || head == "account-name"
+            || (head == "update" && !surface.lowercased().hasPrefix("update:about"))
         let explicitSize: CGSize? = isPopover
             ? nil
             : CGSize(width: width ?? 1210, height: height ?? 820)
@@ -320,6 +322,39 @@ enum OffscreenSnapshots {
         }
     }
 
+    /// Made-up releases in the format GitHub generates.
+    private static func demoUpdate(earlier: Int) -> AvailableUpdate? {
+        let root = "https://github.com/\(AppUpdateChecker.repository)"
+        func release(run: Int, age: TimeInterval, changes: [String]) -> UpdateRelease? {
+            let tag = "v1.1.1-beta.20251231.\(run)"
+            guard let version = AppVersion(raw: tag),
+                  let page = URL(string: "\(root)/releases/tag/\(tag)"),
+                  let zip = URL(string: "\(root)/releases/download/\(tag)/AgentPace-macos.zip") else { return nil }
+            let list = changes.map { "* \($0) in \(root)/pull/1" }.joined(separator: "\n")
+            return UpdateRelease(
+                version: version,
+                tagName: tag,
+                name: tag,
+                notes: "## What's Changed\n\(list)\n\n**Full Changelog**: \(root)/compare/a...b",
+                htmlURL: page,
+                assets: [UpdateAsset(name: "AgentPace-macos.zip", downloadURL: zip, size: nil)],
+                publishedAt: fixtureNow.addingTimeInterval(-age)
+            )
+        }
+        let older = [
+            ["feat: run multiple labelled AgentPace builds by @octocat", "fix: keep Claude usage visible while Claude Code is idle by @octocat"],
+            ["fix: remove next-sync countdown from sidebar tooltip by @octocat"],
+        ]
+        guard let latest = release(run: 12, age: 3_900, changes: [
+            "feat: let users name any provider account by @octocat",
+            "feat: show every account by name with live Claude usage by @octocat",
+            "chore(deps): bump the actions group with 4 updates by @dependabot[bot]",
+        ]) else { return nil }
+        return AvailableUpdate(latest: latest, earlier: (0..<earlier).compactMap { index in
+            release(run: 11 - index, age: Double(index + 3) * 86_400, changes: older[index % older.count])
+        })
+    }
+
     private static func makeView(
         for surface: String,
         model: StudioViewModel,
@@ -416,6 +451,26 @@ enum OffscreenSnapshots {
                     .background(StudioTheme.cardFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             )
+        case "update":
+            // "many" goes past the version limit; "about" shows the same update in Settings.
+            let earlier: Int
+            switch argument {
+            case nil, "about": earlier = 2
+            case "single": earlier = 0
+            case "many", "about-many": earlier = 11
+            default: return nil
+            }
+            guard let update = demoUpdate(earlier: earlier) else { return nil }
+            model.updateChannel = .beta
+            model.updateState = .available(update)
+            if argument?.hasPrefix("about") == true {
+                model.settingsPage = .about
+                model.isSettingsPresented = true
+                content = AnyView(StudioRootView(model: model))
+            } else {
+                fullWindow = false
+                content = AnyView(UpdateReleasePopover(model: model, update: update, close: {}))
+            }
         case "connect":
             guard argument == "openrouter",
                   let account = model.accounts.first(where: { $0.provider == .openrouter }) else { return nil }

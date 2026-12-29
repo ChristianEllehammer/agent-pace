@@ -2,8 +2,8 @@
   "name": "AgentPace",
   "summary": { "en": "Tracks your AI coding quota in Studio, in the Mac menu bar, and in widgets on Mac and iPhone.", "da": "Viser din AI-kodekvote i Studio, i Mac-menulinjen og i widgets på Mac og iPhone." },
   "stage": "live",
-  "highlight": { "en": "A local quota command lets agents check remaining usage and reset times.", "da": "En lokal kvotekommando viser agenter resterende kvote og næste nulstilling." },
-  "updated": "2026-12-28",
+  "highlight": { "en": "The website has a clearer introduction to usage tracking and more readable licensing and privacy details.", "da": "Forsiden forklarer tydeligere, hvordan du følger dit forbrug, og gør oplysningerne om licens og privatliv lettere at læse." },
+  "updated": "2026-12-29",
   "url": "https://christianellehammer.github.io/agent-pace/",
   "code": "https://github.com/ChristianEllehammer/agent-pace"
 }
