@@ -82,11 +82,35 @@ def test(source):
             report = read("no-active-window")
             assert report["status"] == "unavailable"
             assert "session" not in report and "weekly" not in report
+            valid = account("codex", now - 5, session, weekly)
+            conflicting = {**valid, "provider": "claude"}
+            missing_id = {key: value for key, value in valid.items() if key != "accountId"}
+            missing_stamp = {key: value for key, value in valid.items() if key != "updatedAtEpoch"}
+            long_id = "a" * 64
+            for key, entries in [
+                ("codex", [conflicting, valid]),
+                ("codex", [valid, conflicting]),
+                ("codex", [conflicting]),
+                ("codex", [missing_id]),
+                ("codex", [valid, missing_id]),
+                ("codex", [{**valid, "accountId": " codex "}]),
+                ("codex", [valid, {**valid, "accountId": " codex "}]),
+                ("codex", [missing_stamp]),
+                ("codex", [{**valid, "updatedAtEpoch": 0}]),
+                ("codex", [{**valid, "weekly": window(101, now + 86400, 10080)}]),
+                ("codex", [{**valid, "session": window(-1, now + 1800, 300)}]),
+                ("codex", [{**valid, "session": window(5, now + 1800, 0)}]),
+                (long_id, [{**valid, "accountId": long_id + "x"}]),
+            ]:
+                snapshot.write_text(json.dumps(dict(schemaVersion=1, generatedAtEpoch=now,
+                                                    providers=entries)))
+                assert read(key) == {"status": "unavailable"}, entries
+
             assert subprocess.run([binary, "quota", "--json"], capture_output=True,
                                   timeout=10).returncode == 2
     finally:
         shutil.rmtree(support)
-    print("Quota pilot passed: exact account selection, freshness, missing and expired windows, and 10% boundary.")
+    print("Quota pilot passed: exact account selection, freshness, missing and expired windows, 10% boundary, and malformed or ambiguous readings.")
 
 
 if __name__ == "__main__":

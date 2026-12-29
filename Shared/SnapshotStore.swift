@@ -746,7 +746,26 @@ public enum SnapshotStore {
         return try encoder.encode(dto)
     }
 
+    #if os(macOS)
+    public static func loadQuotaSnapshot(accountID: String, now: Date) -> PaceSnapshot? {
+        for url in [SnapshotPaths.widgetInternalSnapshotURL, SnapshotPaths.hostNormalizedSnapshotURL] {
+            var info = stat()
+            if lstat(url.path, &info) != 0 {
+                guard errno == ENOENT else { return nil }
+                continue
+            }
+            guard let data = readBoundedRegularFile(at: url) else { return nil }
+            return decodeNormalized(data: data, now: now, exactAccountID: accountID)
+        }
+        return nil
+    }
+    #endif
+
     public static func decodeNormalized(data: Data, now: Date = Date()) -> PaceSnapshot? {
+        decodeNormalized(data: data, now: now, exactAccountID: nil)
+    }
+
+    private static func decodeNormalized(data: Data, now: Date, exactAccountID: String?) -> PaceSnapshot? {
         guard data.count <= SnapshotPaths.maxSnapshotBytes,
               let dto = try? JSONDecoder().decode(NormalizedSnapshotDTO.self, from: data),
               dto.schemaVersion == 1,
@@ -765,7 +784,38 @@ public enum SnapshotStore {
         var map: [String: ProviderQuota] = [:]
         map.reserveCapacity(dto.providers.count)
 
-        for item in dto.providers {
+        func legacyAccountID(_ item: NormalizedSnapshotDTO.ProviderDTO) -> String {
+            let trimmed = item.accountId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? item.provider : String(trimmed.prefix(64))
+        }
+
+        let grouped = Dictionary(grouping: dto.providers, by: legacyAccountID)
+        func hasExplicitReading(_ item: NormalizedSnapshotDTO.ProviderDTO, accountID: String) -> Bool {
+            let reserved = TrackedProvider.builtInIDs.contains(accountID) || customByID[accountID] != nil
+            return item.accountId == accountID && grouped[accountID]?.count == 1
+                && !accountID.isEmpty && accountID.utf8.count <= 64
+                && accountID.utf8.allSatisfy {
+                    (48...57).contains($0) || (65...90).contains($0) ||
+                        (97...122).contains($0) || $0 == 45 || $0 == 95
+                }
+                && (!reserved || item.provider == accountID)
+                && item.updatedAtEpoch != nil
+                && (0...100).contains(item.session.leftPercent)
+                && (0...100).contains(item.weekly.leftPercent)
+        }
+
+        let items: [NormalizedSnapshotDTO.ProviderDTO]
+        if let exactAccountID {
+            guard let candidates = grouped[exactAccountID] else {
+                return PaceSnapshot(generatedAt: generatedAt, providers: [:])
+            }
+            guard let item = candidates.first, hasExplicitReading(item, accountID: exactAccountID) else { return nil }
+            items = candidates
+        } else {
+            items = dto.providers
+        }
+
+        for item in items {
             let prov: TrackedProvider
             if let builtIn = TrackedProvider.builtInCases.first(where: { $0.rawValue == item.provider }) {
                 prov = builtIn
@@ -776,11 +826,7 @@ public enum SnapshotStore {
                 logger.warning("Skipping snapshot entry for undeclared custom provider.")
                 continue
             }
-            let rawAccountID = item.accountId?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let accountID = rawAccountID.isEmpty
-                ? prov.rawValue
-                : String(rawAccountID.prefix(64))
+            let accountID = legacyAccountID(item)
             guard map[accountID] == nil else {
                 logger.warning("Skipping duplicate account entry for \(prov.rawValue, privacy: .public).")
                 continue
@@ -792,7 +838,9 @@ public enum SnapshotStore {
                 logger.warning("Skipping invalid quota timing for \(prov.rawValue, privacy: .public).")
                 continue
             }
-            let updatedAt = Date(timeIntervalSince1970: updatedAtEpoch)
+            // Keep legacy readings visible without turning repaired data into an explicit observation on save.
+            let updatedAt = hasExplicitReading(item, accountID: accountID)
+                ? item.updatedAtEpoch.map(Date.init(timeIntervalSince1970:)) : nil
             let accountLabel: String? = {
                 guard let raw = item.accountLabel else { return nil }
                 let scalars = raw.unicodeScalars.filter { scalar in

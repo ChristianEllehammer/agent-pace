@@ -32,7 +32,7 @@ enum AgentPaceEntryPoint {
 
         let now = Date()
         let report: Report
-        if let snapshot = SnapshotStore.loadSnapshot(now: now), snapshot.isLiveData {
+        if let snapshot = SnapshotStore.loadQuotaSnapshot(accountID: arguments[2], now: now), snapshot.isLiveData {
             if let quota = snapshot.providers[arguments[2]] {
                 func activeWindow(_ metrics: QuotaWindowMetrics) -> Window? {
                     guard let reset = metrics.resetsAt, reset > now else { return nil }
