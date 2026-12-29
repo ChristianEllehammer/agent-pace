@@ -3,7 +3,7 @@ import Foundation
 
 @main
 enum QuotaRolloutTest {
-    static func main() throws {
+    static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let sessions = root.appendingPathComponent("sessions")
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
@@ -15,12 +15,13 @@ enum QuotaRolloutTest {
         let account = ProviderAccount(id: "codex-test", provider: .codex, label: "Synthetic",
                                       configDirectory: root.path)
 
-        func read(timestamp: String?, used: Double = 90, maxAge: TimeInterval? = nil) throws -> ProviderQuota? {
+        func read(timestamp: String?, used: Double? = 90, maxAge: TimeInterval? = nil) throws -> ProviderQuota? {
             var event: [String: Any] = [
                 "payload": ["rate_limits": ["primary": [
-                    "used_percent": used, "window_minutes": 300,
+                    "used_percent": used.map { $0 as Any } ?? NSNull(), "window_minutes": 300,
                     "resets_at": now.addingTimeInterval(1800).timeIntervalSince1970,
-                ]]],
+                ], "secondary": ["used_percent": 20, "window_minutes": 10080,
+                                  "resets_at": now.addingTimeInterval(3600).timeIntervalSince1970]]],
             ]
             event["timestamp"] = timestamp
             let line = try JSONSerialization.data(withJSONObject: event)
@@ -45,6 +46,13 @@ enum QuotaRolloutTest {
         let tooOldForFastPath = try read(timestamp: "2026-12-29T19:58:00Z", maxAge: 60)
         let badPercent = try read(timestamp: "2026-12-29T19:58:00Z", used: 101)
         precondition(tooOldForFastPath == nil && badPercent == nil)
+        let partial = try read(timestamp: "2026-12-29T19:58:00Z", used: nil)
+        precondition(partial?.session.resetsAt == nil && partial?.weekly.leftPercent == 80)
+        let unconfigured = ProviderAccount(id: "codex-unconfigured", provider: .codex)
+        precondition(StandaloneQuotaFetcher.parseLatestCodexSessionLog(now: now, account: unconfigured) == nil)
+        let unavailable = await StandaloneQuotaFetcher.fetchCodex(account: unconfigured, preferences: FetchPreferences(), now: now)
+        precondition(unavailable.quota == nil && unavailable.source == .unavailable)
+
         let dto = NormalizedSnapshotDTO(
             schemaVersion: 1, generatedAtEpoch: now.timeIntervalSince1970, settings: nil,
             providers: [.init(
