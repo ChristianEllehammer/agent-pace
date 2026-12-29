@@ -19,6 +19,17 @@ struct ResetEvidenceTests {
         func increment() { count += 1 }
     }
 
+    private final class ProgressLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [ProviderFetchResult] = []
+
+        func append(_ result: ProviderFetchResult) {
+            lock.withLock { values.append(result) }
+        }
+
+        var readings: [ProviderFetchResult] { lock.withLock { values } }
+    }
+
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AgentPace-ResetTests-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -26,6 +37,7 @@ struct ResetEvidenceTests {
 
         try parseProviderEvidence()
         try await fetchPartialCodex(root)
+        try await checkLedgerFailuresDuringCollection(root)
         try observeRefillsAndSafeRates(store(root, "refills"))
         try observeScheduleAndGaps(store(root, "gaps"))
         try isolateScopes(store(root, "scope"))
@@ -477,6 +489,101 @@ struct ResetEvidenceTests {
         let genericPro = read(plan: "pro", primary: window(100, 10080), secondary: "null")
         try check(genericPro.scope.plan == .pro && genericPro.credits.details.first?.coverage == .unknown,
                   "Window duration does not infer a Pro tier or its credit coverage")
+    }
+
+    private static func checkLedgerFailuresDuringCollection(_ root: URL) async throws {
+        let codexHome = root.appendingPathComponent("ledger-test-codex", isDirectory: true)
+        let sessions = codexHome.appendingPathComponent("sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let rollout = #"{"timestamp":"\#(t(-300).ISO8601Format())","payload":{"rate_limits":{"primary":{"used_percent":30,"window_minutes":300,"resets_at":\#(epoch(sessionReset))},"secondary":{"used_percent":18,"window_minutes":10080,"resets_at":\#(epoch(weeklyReset))}}}}"#
+        try Data(rollout.utf8).write(to: sessions.appendingPathComponent("older-plus.jsonl"))
+
+        let emptyDirectory = root.appendingPathComponent("empty-ledger")
+        try FileManager.default.createDirectory(at: emptyDirectory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let empty = emptyDirectory.appendingPathComponent("ledger.json")
+        try Data(#"{"version":1,"profiles":[]}"#.utf8).write(to: empty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: empty.path)
+        let firstRunStores = [store(root, "missing-ledger"), ResetHistoryStore(directory: emptyDirectory)]
+        for emptyLedger in firstRunStores {
+            try check(try emptyLedger.codexFullQuotaCutoff(for: key) == nil,
+                      "Missing and valid empty first-run ledgers are readable without a cutoff")
+            let first = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(),
+                now: time, defaultCodexRoot: codexHome, resetHistoryStore: emptyLedger) { _, _ in nil }
+            try check(!first.codexHistoryReadFailed && first.source == .codexSessionLog && first.quota?.weekly.leftPercent == 82,
+                      "Ordinary first-run behavior still accepts a valid rollout")
+        }
+
+        let directory = root.appendingPathComponent("second-read-ledger")
+        let ledger = ResetHistoryStore(directory: directory)
+        let file = directory.appendingPathComponent("ledger.json")
+        let bad = Data("invalid synthetic ledger contents".utf8)
+        try ledger.recordCodex(reply(at: t(-300)), for: key, at: t(-300))
+        let valid = try Data(contentsOf: file)
+        let old = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(),
+            now: time, defaultCodexRoot: codexHome, resetHistoryStore: ledger) { _, _ in nil }
+        guard let oldQuota = old.quota else { throw Failure(description: "The older complete rollout is missing") }
+        let gemini = ProviderAccount.defaultAccount(for: .gemini)
+        let geminiQuota = ProviderQuota(provider: .gemini, session: oldQuota.session,
+                                         weekly: oldQuota.weekly, updatedAt: time)
+        let previous = PaceSnapshot(generatedAt: t(-5), providers: [codex.id: oldQuota, gemini.id: geminiQuota])
+
+        let failed = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(),
+            now: time, defaultCodexRoot: codexHome, resetHistoryStore: ledger) { _, _ in
+                try? bad.write(to: file)
+                return nil
+            }
+        try check(try Data(contentsOf: file) == bad, "The synthetic app-server callback broke the second read")
+        try check(failed.codexHistoryReadFailed && failed.source == .unavailable && failed.quota == nil,
+                  "A later failed lookup blocks the older rollout even after a readable first lookup")
+
+        try valid.write(to: file)
+        let authorized = reply(at: time, weeklyLeft: 49)
+        let direct = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: FetchPreferences(),
+            now: time, defaultCodexRoot: codexHome, resetHistoryStore: ledger) { _, _ in
+                try? bad.write(to: file)
+                return authorized
+            }
+        try check(try Data(contentsOf: file) == bad, "The successful synthetic reply also leaves a broken ledger")
+        try check(direct.source == .codexAppServer && direct.quota?.weekly.leftPercent == 49,
+                  "A current authorized response is usable after a failed second lookup")
+
+        try valid.write(to: file)
+        let progress = ProgressLog()
+        let collected = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: [codex, gemini], previous: previous,
+            historyStore: ledger, preferences: FetchPreferences(), now: time, recentlyAttempted: true,
+            fetch: { _, _, _ in fatalError("Both input rows should use the first cache lookup") },
+            record: { result, account in
+                if account.id == codex.id && result.source == .cached { try? bad.write(to: file) }
+            }, onPartial: { progress.append($0) })
+        let codexProgress = progress.readings.filter { $0.accountID == codex.id }
+        let codexResult = collected.results.first { $0.accountID == codex.id }
+        try check(try Data(contentsOf: file) == bad, "The post-fetch callback corrupted only the disposable ledger")
+        try check(codexResult?.source == .unavailable && codexResult?.codexHistoryReadFailed == true
+                  && codexResult?.quota == nil && !codexProgress.isEmpty
+                  && codexProgress.allSatisfy { $0.quota == nil && $0.source == .unavailable }
+                  && collected.quotas[codex.id] == nil && collected.quotas[gemini.id] == geminiQuota,
+                  "Final ledger failure drops reused Codex quota from production progress, results and merge")
+
+        let initiallyBroken = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: [codex, gemini], previous: previous,
+            historyStore: ledger, preferences: FetchPreferences(), now: time, recentlyAttempted: true,
+            fetch: { account, prefs, date in
+                guard account.id == codex.id else { fatalError("The unrelated Gemini row should still be reused") }
+                return await StandaloneQuotaFetcher.fetchCodex(account: account, preferences: prefs, now: date,
+                    defaultCodexRoot: codexHome, resetHistoryStore: ledger) { _, _ in authorized }
+            })
+        try check(initiallyBroken.results.first { $0.accountID == codex.id }?.source == .codexAppServer
+                  && initiallyBroken.quotas[codex.id]?.weekly.leftPercent == 49
+                  && initiallyBroken.quotas[gemini.id] == geminiQuota,
+                  "An initially failed ledger check bypasses the stale shortcut and admits only the current direct read")
+
+        try valid.write(to: file)
+        let recovered = await StandaloneQuotaFetcher.collectQuotaReadings(accounts: [codex, gemini], previous: previous,
+            historyStore: ledger, preferences: FetchPreferences(), now: time, recentlyAttempted: true,
+            fetch: { _, _, _ in fatalError("The readable refresh should reuse its synthetic inputs") })
+        try check(recovered.results.first { $0.accountID == codex.id }?.source == .cached
+                  && recovered.quotas[codex.id]?.weekly.leftPercent == 82 && recovered.quotas[gemini.id] == geminiQuota,
+                  "Restoring the same ledger makes ordinary reuse possible again on the next readable refresh")
     }
 
     private static func checkCacheExclusions() async throws {
