@@ -725,6 +725,21 @@ public enum StandaloneQuotaFetcher {
             return collected
         }
 
+        // A reused snapshot or fast local Codex log contains no current credit
+        // evidence. Complete those reads independently after delivering partial quotas.
+        let accountsByID = Dictionary(accountList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        await withTaskGroup(of: Void.self) { group in
+            for result in rawResults {
+                guard let account = accountsByID[result.accountID],
+                      account.provider == .codex || account.provider == .claude else { continue }
+                group.addTask {
+                    try? await ResetHistoryStore.shared.recordAfterQuotaRefresh(
+                        result, for: account, preferences: preferences, at: now, force: forceRefresh
+                    )
+                }
+            }
+        }
+
         let results = rawResults.map { result in
             guard let quota = result.quota, !quota.hasValidTiming(at: now) else { return result }
             logger.warning("Skipping invalid quota timing for \(result.provider.rawValue, privacy: .public).")
@@ -1366,26 +1381,6 @@ public enum StandaloneQuotaFetcher {
 
     // MARK: 1. Codex (Official `codex app-server` JSON-RPC -> Local Rollout Log Fallback)
 
-    private struct CodexAppServerRPCResponse: Decodable {
-        let id: Int?
-        let result: ResultPayload?
-
-        struct ResultPayload: Decodable {
-            let rateLimits: RateLimits?
-        }
-
-        struct RateLimits: Decodable {
-            let primary: Window?
-            let secondary: Window?
-        }
-
-        struct Window: Decodable {
-            let usedPercent: Double?
-            let windowDurationMins: Int?
-            let resetsAt: Double?
-        }
-    }
-
     public static func fetchCodex(preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
         await fetchCodex(account: ProviderAccount.defaultAccount(for: .codex), preferences: preferences, now: now)
     }
@@ -1395,9 +1390,6 @@ public enum StandaloneQuotaFetcher {
             let start = CFAbsoluteTimeGetCurrent()
             let accountID = account.id
             let accountLabel = account.isDefault ? nil : account.displayName
-            let codexHome = account.expandedConfigDirectoryURL
-            let envOverrides: [String: String] = codexHome.map { ["CODEX_HOME": $0.path] } ?? [:]
-
             // Fast path: an actively written local rollout log (today/yesterday
             // folders only) already contains the latest rate limits. Reading its
             // tail takes a few milliseconds versus 0.6–6s to boot app-server.
@@ -1419,65 +1411,32 @@ public enum StandaloneQuotaFetcher {
                 )
             }
 
-            // Primary: Official `codex app-server` JSON-RPC over stdio with the CLI's signed-in session.
-            if preferences.credentialUseAllowed, let binary = SecureSubprocess.resolveTrustedBinary("codex") {
-                let rpcInput =
-                    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpace","version":"1.0"}}}"# + "\n" +
-                    #"{"jsonrpc":"2.0","method":"initialized","params":{}}"# + "\n" +
-                    #"{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}"# + "\n"
-
-                if let data = await SecureSubprocess.runAsync(
-                    binary: binary,
-                    arguments: ["app-server"],
-                    stdinData: Data(rpcInput.utf8),
-                    timeoutSeconds: 6.0,
-                    environmentOverrides: envOverrides,
-                    stopWhenLineMatches: { line in
-                        line.contains("\"id\":2") && line.contains("\"rateLimits\"")
-                    }
-                ),
-                   let text = String(data: data, encoding: .utf8) {
-                    for line in text.split(separator: "\n") {
-                        guard line.contains("\"id\":2"),
-                              let lineData = line.data(using: .utf8) else { continue }
-                        guard let decoded = try? JSONDecoder().decode(CodexAppServerRPCResponse.self, from: lineData) else {
-                            logger.warning("Skipping malformed Codex quota response.")
-                            continue
-                        }
-                        guard let limits = decoded.result?.rateLimits,
-                              limits.primary?.usedPercent != nil || limits.secondary?.usedPercent != nil else { continue }
-                        guard let session = makeCodexWindow(
-                            label: "Session", shortWindow: "5h", defaultMins: 300,
-                            used: limits.primary?.usedPercent,
-                            mins: limits.primary?.windowDurationMins,
-                            resetsEpoch: limits.primary?.resetsAt,
-                            now: now
-                        ),
-                        let weekly = makeCodexWindow(
-                            label: "Weekly", shortWindow: "7d", defaultMins: 10080,
-                            used: limits.secondary?.usedPercent,
-                            mins: limits.secondary?.windowDurationMins,
-                            resetsEpoch: limits.secondary?.resetsAt,
-                            now: now
-                        ) else { continue }
-                        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                        return ProviderFetchResult(
-                            provider: .codex,
-                            accountID: accountID,
-                            accountLabel: accountLabel,
-                            quota: ProviderQuota(
-                                provider: .codex,
-                                accountID: accountID,
-                                accountLabel: accountLabel,
-                                session: session,
-                                weekly: weekly,
-                                updatedAt: now
-                            ),
-                            source: .codexAppServer,
-                            elapsedMs: ms,
-                            note: nil
-                        )
-                    }
+            // The same read supplies quota and independently checked reset-credit evidence.
+            if preferences.credentialUseAllowed, let profile = ResetProfileKey(account: account) {
+                let reading = await ResetCodexReader.read(account: account, at: now)
+                try? ResetHistoryStore.shared.recordCodex(reading, for: profile, at: now)
+                if let limits = reading?.limits,
+                   limits.primary?.usedPercent != nil || limits.secondary?.usedPercent != nil,
+                   let session = makeCodexWindow(
+                       label: "Session", shortWindow: "5h", defaultMins: 300,
+                       used: limits.primary?.usedPercent, mins: limits.primary?.windowDurationMins,
+                       resetsEpoch: limits.primary?.resetsAt, now: now
+                   ),
+                   let weekly = makeCodexWindow(
+                       label: "Weekly", shortWindow: "7d", defaultMins: 10080,
+                       used: limits.secondary?.usedPercent, mins: limits.secondary?.windowDurationMins,
+                       resetsEpoch: limits.secondary?.resetsAt, now: now
+                   ) {
+                    return ProviderFetchResult(
+                        provider: .codex,
+                        accountID: accountID,
+                        accountLabel: accountLabel,
+                        quota: ProviderQuota(provider: .codex, accountID: accountID, accountLabel: accountLabel,
+                                             session: session, weekly: weekly, updatedAt: now),
+                        source: .codexAppServer,
+                        elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+                        note: nil
+                    )
                 }
             }
 
@@ -2124,7 +2083,7 @@ public enum StandaloneQuotaFetcher {
                 shortWindow: shortWindow,
                 windowMinutes: mins,
                 leftPercent: left,
-                resetsAt: bucket?.resets_at.flatMap(parseISO8601Date),
+                resetsAt: bucket?.utilization != nil ? bucket?.resets_at.flatMap(parseISO8601Date) : nil,
                 now: now
             )
         }
