@@ -53,6 +53,9 @@ struct ResetHistoryStore: Sendable {
             active = scope
             activeSince = now
             continuousWindows.removeAll()
+            if let index = histories.firstIndex(where: { $0.scope == scope }) {
+                histories[index].beginForecastObservations(at: now)
+            }
         }
 
         mutating func editHistory<T>(_ scope: ResetScope, _ edit: (inout ResetHistory) throws -> T) rethrows -> T {
@@ -105,11 +108,12 @@ struct ResetHistoryStore: Sendable {
 
     /// Set the plan reported by the user. A new login in the same Claude config can be tracked separately.
     func configureClaudeAccount(_ account: ProviderAccount, plan: ResetPlan, newLogin: Bool = false,
-                               at now: Date = Date()) throws -> ResetScope {
+                               at now: Date = Date(), expectedScope: ResetScope? = nil) throws -> ResetScope {
         guard let key = ResetProfileKey(account: account), key.provider == .claude else {
             throw ResetHistoryError.invalidEvidence
         }
         return try update(key, at: now) { profile in
+            if let expectedScope { try Self.validateActive(scope: expectedScope, in: profile) }
             guard profile.activeSince.map({ $0 <= now }) ?? true,
                   profile.lastObservationAt.map({ $0 <= now }) ?? true else { throw ResetHistoryError.invalidEvidence }
             let identity = newLogin ? UUID().uuidString : profile.active?.providerAccountKey
@@ -125,9 +129,10 @@ struct ResetHistoryStore: Sendable {
             throw ResetHistoryError.invalidEvidence
         }
         return try update(scope.profile, at: now) { profile in
-            try Self.validate(scope: scope, in: profile)
+            try Self.validateActive(scope: scope, in: profile)
+            let knownAt = max(now, profile.touchedAt)
             return try profile.editHistory(scope) {
-                try $0.recordGrant(id: id, coverage: coverage, expiry: expiry, grantedAt: grantedAt, recordedAt: now)
+                try $0.recordGrant(id: id, coverage: coverage, expiry: expiry, grantedAt: grantedAt, recordedAt: knownAt)
             }
         }
     }
@@ -138,24 +143,18 @@ struct ResetHistoryStore: Sendable {
                  now: Date = Date()) throws {
         guard from <= through, through <= now else { throw ResetHistoryError.invalidEvidence }
         try update(scope.profile, at: now) { profile in
-            try Self.validate(scope: scope, in: profile)
+            try Self.validateActive(scope: scope, in: profile)
+            let knownAt = max(now, profile.touchedAt)
             try profile.editHistory(scope) {
-                try $0.confirm(kind, id: id, coverage: coverage, from: from, through: through, recordedAt: now,
+                try $0.confirm(kind, id: id, coverage: coverage, from: from, through: through, recordedAt: knownAt,
                                creditID: creditID, replacing: observationID)
             }
         }
     }
 
-    private static func validate(scope: ResetScope, in profile: Profile) throws {
-        if let active = profile.active {
-            guard scope == active || profile.histories.contains(where: { $0.scope == scope }) else {
-                throw ResetHistoryError.invalidEvidence
-            }
-        } else {
-            guard scope.plan == .unknown, scope.providerAccountKey == nil, scope.unrecognizedPlanKey == nil else {
-                throw ResetHistoryError.invalidEvidence
-            }
-        }
+    private static func validateActive(scope: ResetScope, in profile: Profile) throws {
+        let active = profile.active ?? ResetScope(profile: profile.key, providerAccountKey: nil, plan: .unknown)
+        guard scope == active else { throw ResetHistoryError.scopeChanged }
     }
 
     typealias CodexRead = @Sendable (ProviderAccount, Date) async -> ResetCodexReader.Reading?
@@ -211,10 +210,11 @@ struct ResetHistoryStore: Sendable {
             let continuousWindows = profile.continuousWindows
             let activeSince = profile.activeSince ?? now
             let readings = reading.quotaReadings
+            let knownAt = max(now, profile.touchedAt)
             let observed = profile.editHistory(reading.scope) { history in
-                history.observe(reading.credits)
+                history.observe(reading.credits, knownAt: knownAt)
                 return history.observe(readings, at: now, source: .codexAppServer,
-                                       activeSince: activeSince, continuousWindows: continuousWindows)
+                                       activeSince: activeSince, continuousWindows: continuousWindows, knownAt: knownAt)
             }
             profile.continuousWindows = Set(readings.map(\.window))
             if observed { profile.lastObservationAt = now }
@@ -246,8 +246,10 @@ struct ResetHistoryStore: Sendable {
             profile.activate(scope, at: date)
             let continuousWindows = profile.continuousWindows
             let activeSince = profile.activeSince ?? date
+            let knownAt = max(now, profile.touchedAt)
             profile.editHistory(scope) {
-                _ = $0.observe(readings, at: date, source: source, activeSince: activeSince, continuousWindows: continuousWindows)
+                _ = $0.observe(readings, at: date, source: source, activeSince: activeSince,
+                               continuousWindows: continuousWindows, knownAt: knownAt)
             }
             profile.continuousWindows = Set(readings.map(\.window))
             profile.lastObservationAt = date
@@ -264,7 +266,7 @@ struct ResetHistoryStore: Sendable {
             guard profile != previous else { return result }
             profile.touchedAt = max(profile.touchedAt, now)
             let cutoff = now.addingTimeInterval(-Self.retention)
-            for historyIndex in profile.histories.indices { profile.histories[historyIndex].trim(before: cutoff) }
+            for historyIndex in profile.histories.indices { profile.histories[historyIndex].trim(before: cutoff, now: now) }
             if let active = profile.active, let activeIndex = profile.histories.firstIndex(where: { $0.scope == active }) {
                 profile.histories.append(profile.histories.remove(at: activeIndex))
             }
@@ -272,7 +274,24 @@ struct ResetHistoryStore: Sendable {
             if let index { ledger.profiles.remove(at: index) }
             ledger.profiles.append(profile)
             ledger.profiles = Array(ledger.profiles.filter { $0.touchedAt >= cutoff }.suffix(16))
-            let data = try JSONEncoder().encode(ledger)
+            let encoder = JSONEncoder()
+            var data = try encoder.encode(ledger)
+            if data.count > Self.maximumBytes {
+                // Preserve the rolling forecast and recent records under the existing file cap.
+                for profileIndex in ledger.profiles.indices {
+                    for historyIndex in ledger.profiles[profileIndex].histories.indices {
+                        ledger.profiles[profileIndex].histories[historyIndex].limitSamples(to: 384, archiveAfter: now.addingTimeInterval(-29 * 86_400))
+                    }
+                }
+                data = try encoder.encode(ledger)
+            }
+            if data.count > Self.maximumBytes {
+                // Inactive scopes are already ordered oldest first, with the active scope last.
+                for index in ledger.profiles.indices {
+                    ledger.profiles[index].histories = Array(ledger.profiles[index].histories.suffix(2))
+                }
+                data = try encoder.encode(ledger)
+            }
             guard data.count <= Self.maximumBytes else { throw ResetHistoryError.storeLimitExceeded }
             try SecureFile.writeAtomic(data, to: file, excludeFromBackup: true)
             return result

@@ -211,6 +211,41 @@ struct ResetTrackedCredit: Codable, Equatable, Sendable {
 }
 
 struct ResetHistory: Codable, Equatable, Sendable {
+    private struct ArchivedUsage: Codable, Equatable, Sendable {
+        let window: ResetWindow
+        let from: Date
+        let through: Date
+        let leftAtStart: Double
+        let leftAtEnd: Double
+        let windowMinutes: Int
+        let resetsAt: Date
+        let source: ResetEvidenceSource
+
+        init(start: ResetUsageSample, end: ResetUsageSample) {
+            window = end.window
+            from = start.observedAt
+            through = end.observedAt
+            leftAtStart = start.leftPercent
+            leftAtEnd = end.leftPercent
+            windowMinutes = end.windowMinutes
+            resetsAt = end.resetsAt
+            source = end.source
+        }
+
+        var interval: ResetUsageInterval {
+            let start = ResetUsageSample(window: window, observedAt: from, leftPercent: leftAtStart,
+                                         windowMinutes: windowMinutes, resetsAt: resetsAt, source: source, continuity: .start)
+            let end = ResetUsageSample(window: window, observedAt: through, leftPercent: leftAtEnd,
+                                       windowMinutes: windowMinutes, resetsAt: resetsAt, source: source, continuity: .continuous)
+            return ResetUsageInterval(start: start, end: end)
+        }
+    }
+
+    private struct ArchiveKey: Hashable {
+        let window: ResetWindow
+        let bucket: Double
+    }
+
     let scope: ResetScope
     var observationsBeganAt: Date?
     private(set) var samples: [ResetUsageSample] = []
@@ -218,9 +253,31 @@ struct ResetHistory: Codable, Equatable, Sendable {
     private(set) var credits: [ResetTrackedCredit] = []
     private(set) var creditObservationsBeganAt: Date?
     private var lastCreditCheckAt: Date?
+    private var forecastHistory: ResetForecastHistory?
+    private var forecastActiveSince: Date?
+    private var archivedUsage: [ArchivedUsage]?
 
     // A longer silence is a gap even for the 15-minute refresh option.
     static let maximumSampleGap: TimeInterval = 30 * 60
+    private static let archiveBucketLength: TimeInterval = 4 * 3_600
+    // Include a spare day for local calendar boundaries in the 28-day advice lookback.
+    private static let archiveRetention: TimeInterval = 29 * 86_400
+
+    func weeklyBonusForecast(at now: Date) -> ResetForecast.Result {
+        let forecastScope = ResetForecast.Scope(
+            providerID: scope.provider.rawValue,
+            planID: scope.unrecognizedPlanKey ?? scope.plan.rawValue,
+            accountID: resetEvidenceKey("forecast-account", scope.profile.key, scope.providerAccountKey ?? "")
+        )
+        let latestWeekly = samples.last { sample in
+            sample.window == .weekly && (forecastActiveSince.map { sample.observedAt >= $0 } ?? true)
+        }
+        return (forecastHistory ?? ResetForecastHistory()).predict(scope: forecastScope, asOf: now, latestWeekly: latestWeekly)
+    }
+
+    mutating func beginForecastObservations(at date: Date) {
+        forecastActiveSince = date
+    }
 
     func manualAvailableCredits(at now: Date) -> [ResetCredit] {
         credits.compactMap { row in
@@ -246,33 +303,51 @@ struct ResetHistory: Codable, Equatable, Sendable {
     }
 
     func validUsageIntervals(for window: ResetWindow) -> [ResetUsageInterval] {
+        let archived = (archivedUsage ?? []).filter { $0.window == window }.map(\.interval)
         let matching = samples.filter { $0.window == window }
-        return zip(matching, matching.dropFirst()).compactMap { start, end in
-            guard end.continuity == .continuous, end.observedAt > start.observedAt,
-                  end.leftPercent <= start.leftPercent, start.resetsAt == end.resetsAt,
-                  !events.contains(where: {
-                      ($0.kind == .confirmedUse || $0.kind == .providerRefill)
-                          && ($0.coverage == .unknown || $0.coverage.windows.contains(window))
-                          && $0.through > start.observedAt && $0.from <= end.observedAt
-                  }) else { return nil }
+        let detailed = zip(matching, matching.dropFirst()).compactMap { start, end -> ResetUsageInterval? in
+            guard Self.continues(from: start, to: end) else { return nil }
             return ResetUsageInterval(start: start, end: end)
         }
+        return (archived + detailed).filter { interval in
+            !events.contains { Self.interrupts($0, window: window, from: interval.start.observedAt, through: interval.end.observedAt) }
+        }
+    }
+
+    private static func continues(from start: ResetUsageSample, to end: ResetUsageSample) -> Bool {
+        let duration = end.observedAt.timeIntervalSince(start.observedAt)
+        return end.continuity == .continuous && duration > 0 && duration <= maximumSampleGap
+            && end.leftPercent <= start.leftPercent && start.resetsAt == end.resetsAt
+            && start.source == end.source && start.windowMinutes == end.windowMinutes
+    }
+
+    private static func interrupts(_ event: ResetHistoryEvent, window: ResetWindow, from: Date, through: Date) -> Bool {
+        (event.kind == .confirmedUse || event.kind == .providerRefill)
+            && (event.coverage == .unknown || event.coverage.windows.contains(window))
+            && event.through > from && event.from <= through
     }
 
     @discardableResult
     mutating func observe(
         _ readings: [ResetWindowReading], at date: Date, source: ResetEvidenceSource,
-        activeSince: Date, continuousWindows: Set<ResetWindow>
+        activeSince: Date, continuousWindows: Set<ResetWindow>, knownAt: Date? = nil
     ) -> Bool {
+        let knownAt = knownAt ?? date
         var changed = false
         for reading in readings {
             let previous = samples.last { $0.window == reading.window }
             guard previous.map({ $0.observedAt < date }) ?? true else { continue }
             let continuity = continuity(of: reading, after: previous, at: date, source: source, activeSince: activeSince,
-                                        uninterrupted: continuousWindows.contains(reading.window))
-            samples.append(ResetUsageSample(window: reading.window, observedAt: date, leftPercent: reading.leftPercent,
-                                            windowMinutes: reading.windowMinutes, resetsAt: reading.resetsAt,
-                                            source: source, continuity: continuity))
+                                        uninterrupted: continuousWindows.contains(reading.window), knownAt: knownAt)
+            let sample = ResetUsageSample(window: reading.window, observedAt: date, leftPercent: reading.leftPercent,
+                                          windowMinutes: reading.windowMinutes, resetsAt: reading.resetsAt,
+                                          source: source, continuity: continuity)
+            samples.append(sample)
+            if sample.window == .weekly {
+                let prior = previous.flatMap { $0.observedAt >= activeSince ? $0 : nil }
+                if forecastHistory == nil { forecastHistory = ResetForecastHistory() }
+                forecastHistory?.observe(previous: prior, sample: sample, knownAt: knownAt)
+            }
             observationsBeganAt = observationsBeganAt ?? date
             changed = true
         }
@@ -281,7 +356,7 @@ struct ResetHistory: Codable, Equatable, Sendable {
 
     private mutating func continuity(
         of reading: ResetWindowReading, after previous: ResetUsageSample?, at date: Date,
-        source: ResetEvidenceSource, activeSince: Date, uninterrupted: Bool
+        source: ResetEvidenceSource, activeSince: Date, uninterrupted: Bool, knownAt: Date
     ) -> ResetSampleContinuity {
         guard let previous else { return .start }
         guard previous.observedAt >= activeSince,
@@ -298,14 +373,15 @@ struct ResetHistory: Codable, Equatable, Sendable {
         let scheduled = crossesExpectedRenewal && fitsSchedule
         events.append(ResetHistoryEvent(id: .recorded(UUID()), kind: scheduled ? .scheduledRenewal : .observedRefill,
                                          coverage: ResetCoverage(window: reading.window), from: previous.observedAt,
-                                         through: date, recordedAt: date,
+                                         through: date, recordedAt: knownAt,
                                          source: scheduled ? .scheduledWindow : source, creditID: nil))
         return gap ? .gap : .refill
     }
 
-    mutating func observe(_ check: ResetCreditCheck) {
+    mutating func observe(_ check: ResetCreditCheck, knownAt: Date? = nil) {
         guard let count = check.availableCount else { return }
         let date = check.checkedAt
+        let knownAt = knownAt ?? date
         let visible = Set(check.details.map(\.id))
         if count == 0 || check.detailCompleteness == .complete {
             for index in credits.indices where credits[index].credit.source == .codexAppServer
@@ -320,9 +396,9 @@ struct ResetHistory: Codable, Equatable, Sendable {
             } else {
                 credits.append(ResetTrackedCredit(credit: detail, firstSeenAt: date))
                 if let prior = lastCreditCheckAt, let grant = detail.grantedAt, prior < grant, grant <= date {
-                    events.append(ResetHistoryEvent(id: .recorded(UUID()), kind: .grant, coverage: detail.coverage,
-                                                     from: grant, through: grant, recordedAt: date,
-                                                     source: .codexAppServer, creditID: detail.id))
+                    recordCompetingEvent(ResetHistoryEvent(id: .recorded(UUID()), kind: .grant, coverage: detail.coverage,
+                                                          from: grant, through: grant, recordedAt: knownAt,
+                                                          source: .codexAppServer, creditID: detail.id))
                 }
             }
         }
@@ -340,8 +416,9 @@ struct ResetHistory: Codable, Equatable, Sendable {
             return credit
         }
         credits.append(ResetTrackedCredit(credit: credit, firstSeenAt: recordedAt))
-        events.append(ResetHistoryEvent(id: .recorded(id), kind: .grant, coverage: coverage, from: grantedAt,
-                                         through: grantedAt, recordedAt: recordedAt, source: .manual, creditID: credit.id))
+        recordCompetingEvent(ResetHistoryEvent(id: .recorded(id), kind: .grant, coverage: coverage, from: grantedAt,
+                                              through: grantedAt, recordedAt: recordedAt, source: .manual,
+                                              creditID: credit.id))
         return credit
     }
 
@@ -366,26 +443,102 @@ struct ResetHistory: Codable, Equatable, Sendable {
                   !credits[index].credit.expiry.hasPassed(at: from) else { throw ResetHistoryError.invalidEvidence }
             credits[index].confirmedUsedAt = through
         }
-        if let observationIndex { events.remove(at: observationIndex) }
-        events.append(ResetHistoryEvent(id: .recorded(id), kind: kind, coverage: coverage, from: from,
-                                         through: through, recordedAt: recordedAt, source: .manual, creditID: creditID))
+        let previousEvent = observationIndex.map { events.remove(at: $0) }
+        let event = ResetHistoryEvent(id: .recorded(id), kind: kind, coverage: coverage, from: from,
+                                      through: through, recordedAt: recordedAt, source: .manual, creditID: creditID)
+        archivedUsage?.removeAll {
+            Self.interrupts(event, window: $0.window, from: $0.from, through: $0.through)
+        }
+        if let previousEvent, previousEvent.coverage.windows.contains(.weekly) {
+            events.append(event)
+            let classification: ResetForecastHistory.Classification = kind == .providerRefill
+                ? .confirmedAutomaticBonus : .excluded
+            forecastHistory?.classify(previousEvent: previousEvent, as: classification, knownAt: recordedAt)
+        } else {
+            recordCompetingEvent(event)
+        }
+    }
+
+    private mutating func recordCompetingEvent(_ event: ResetHistoryEvent) {
+        events.append(event)
+        if event.coverage == .unknown || event.coverage.windows.contains(.weekly) {
+            if forecastHistory == nil { forecastHistory = ResetForecastHistory() }
+            forecastHistory?.recordCompetingEvent(event, knownAt: event.recordedAt)
+        }
     }
 
     var confirmedUsedCreditIDs: Set<String> {
         Set(credits.filter { $0.confirmedUsedAt != nil }.map { $0.credit.id })
     }
 
-    mutating func trim(before cutoff: Date) {
-        samples = Array(samples.filter { $0.observedAt >= cutoff }.suffix(768))
+    mutating func trim(before cutoff: Date, now: Date? = nil) {
+        samples = samples.filter { $0.observedAt >= cutoff }
+        let archiveCutoff = max(cutoff, (now ?? samples.last?.observedAt ?? cutoff).addingTimeInterval(-Self.archiveRetention))
+        archivedUsage?.removeAll { $0.from < archiveCutoff }
+        // Compact in batches so an uninterrupted run can supply a full interval.
+        if samples.count > 768 { limitSamples(to: 576, archiveAfter: archiveCutoff) }
         events = Array(events.filter { $0.through >= cutoff }.sorted { $0.through < $1.through }.suffix(128))
         credits = Array(credits.filter {
             $0.confirmedUsedAt.map { $0 >= cutoff } ?? $0.missingAt.map { $0 >= cutoff }
                 ?? $0.credit.expiry.date.map { $0 >= cutoff } ?? true
         }.suffix(64))
     }
+
+    mutating func limitSamples(to limit: Int, archiveAfter cutoff: Date) {
+        let removeCount = samples.count - limit
+        guard removeCount > 0 else { return }
+        let older = samples.prefix(removeCount)
+        var archive = Dictionary((archivedUsage ?? []).filter { $0.from >= cutoff }.map {
+            (ArchiveKey(window: $0.window, bucket: Self.archiveBucket(for: $0.from)), $0)
+        }, uniquingKeysWith: { first, _ in first })
+        for window in ResetWindow.allCases {
+            let readings = older.filter { $0.window == window && $0.observedAt >= cutoff }
+            var first = 0
+            for index in readings.indices.dropFirst() {
+                let previous = readings[index - 1]
+                let current = readings[index]
+                let bucket = Self.archiveBucket(for: current.observedAt)
+                guard Self.continues(from: previous, to: current),
+                      Self.archiveBucket(for: previous.observedAt) == bucket,
+                      !events.contains(where: {
+                          Self.interrupts($0, window: window, from: previous.observedAt, through: current.observedAt)
+                      }) else {
+                    first = index
+                    continue
+                }
+                while current.observedAt.timeIntervalSince(readings[first].observedAt) > Self.maximumSampleGap {
+                    first += 1
+                }
+                let candidate = ArchivedUsage(start: readings[first], end: current)
+                let key = ArchiveKey(window: window, bucket: bucket)
+                if archive[key].map({ Self.prefers(candidate, to: $0, in: bucket) }) ?? true {
+                    archive[key] = candidate
+                }
+            }
+        }
+        archivedUsage = archive.values.sorted {
+            $0.from == $1.from ? $0.window.rawValue < $1.window.rawValue : $0.from < $1.from
+        }
+        samples.removeFirst(removeCount)
+    }
+
+    private static func archiveBucket(for date: Date) -> Double {
+        floor(date.timeIntervalSince1970 / archiveBucketLength)
+    }
+
+    private static func prefers(_ candidate: ArchivedUsage, to existing: ArchivedUsage, in bucket: Double) -> Bool {
+        let duration = candidate.through.timeIntervalSince(candidate.from)
+        let existingDuration = existing.through.timeIntervalSince(existing.from)
+        if duration != existingDuration { return duration > existingDuration }
+        let center = (bucket + 0.5) * archiveBucketLength
+        let candidateMidpoint = candidate.from.timeIntervalSince1970 + duration / 2
+        let existingMidpoint = existing.from.timeIntervalSince1970 + existingDuration / 2
+        return abs(candidateMidpoint - center) < abs(existingMidpoint - center)
+    }
 }
 
 enum ResetHistoryError: Error {
+    case scopeChanged
     case invalidEvidence
     case untrustedStore
     case unsupportedStoreVersion

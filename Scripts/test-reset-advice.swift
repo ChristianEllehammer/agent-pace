@@ -1,8 +1,6 @@
 import Foundation
 
-// From the repo root, compile this fixture with swiftc -parse-as-library -enable-bare-slash-regex,
-// App/Reset{Advice,Evidence,HistoryStore,CodexReader}.swift,
-// and Shared/{SnapshotModel,SnapshotStore,StandaloneFetchers}.swift. Run the resulting binary.
+// Run this fixture and the other reset suites with Scripts/test-resets.sh.
 @main
 struct ResetAdviceTests {
     private static let calendar: Calendar = {

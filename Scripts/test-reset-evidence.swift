@@ -1,8 +1,6 @@
 import Foundation
 
-// Compile with the three Reset*.swift backend files, SnapshotModel.swift, SnapshotStore.swift
-// and StandaloneFetchers.swift, using swiftc -parse-as-library -enable-bare-slash-regex.
-// All provider replies are fixtures. The ledger lives in a temporary directory.
+// Run with Scripts/test-resets.sh. All provider replies are fixtures and the ledger is temporary.
 @main
 struct ResetEvidenceTests {
     private static let time = Date(timeIntervalSince1970: 1_798_500_000)
@@ -30,9 +28,12 @@ struct ResetEvidenceTests {
         try observeRefillsAndSafeRates(store(root, "refills"))
         try observeScheduleAndGaps(store(root, "gaps"))
         try isolateScopes(store(root, "scope"))
+        try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
         try checkStorage(root)
+        try roundTripForecast(root)
+        try preserveComparableHistory(store(root, "comparable"))
         print("Reset evidence regressions passed")
     }
 
@@ -214,6 +215,52 @@ struct ResetEvidenceTests {
                   "Manually identifying a new Claude login separates same-plan observations")
     }
 
+    private static func rejectStaleEditors(_ store: ResetHistoryStore) throws {
+        let initial = try evidence(store, at: time, account: claude).activeScope!
+        _ = try store.recordManualGrant(in: initial, id: UUID(), coverage: .session, expiry: .none,
+                                       grantedAt: time, now: time)
+        try check(try evidence(store, at: time, account: claude).manualCredits(at: time).count == 1,
+                  "Manual evidence can be started before an account has a known plan")
+        let older = try store.configureClaudeAccount(claude, plan: .max, at: t(60), expectedScope: initial)
+        _ = try store.recordManualGrant(in: older, id: UUID(), coverage: .weekly, expiry: .none,
+                                       grantedAt: t(70), now: t(70))
+        let active = try store.configureClaudeAccount(claude, plan: .max20x, at: t(120), expectedScope: older)
+        _ = try store.recordManualGrant(in: active, id: UUID(), coverage: .weekly, expiry: .none,
+                                       grantedAt: t(125), now: t(125))
+
+        func reject(_ action: () throws -> Void) throws {
+            do {
+                try action()
+                throw Failure(description: "A stale editor changed the ledger")
+            } catch ResetHistoryError.scopeChanged {}
+        }
+        try reject {
+            _ = try store.recordManualGrant(in: older, id: UUID(), coverage: .weekly, expiry: .none,
+                                           grantedAt: t(130), now: t(130))
+        }
+        try reject {
+            try store.confirm(in: older, kind: .confirmedUse, id: UUID(), coverage: .weekly,
+                              from: t(130), through: t(130), now: t(130))
+        }
+        try reject {
+            _ = try store.configureClaudeAccount(claude, plan: .pro, at: t(130), expectedScope: older)
+        }
+        let newLogin = try store.configureClaudeAccount(claude, plan: .max20x, newLogin: true,
+                                                        at: t(180), expectedScope: active)
+        try reject {
+            _ = try store.configureClaudeAccount(claude, plan: .pro, at: t(190), expectedScope: active)
+        }
+        try reject {
+            _ = try store.recordManualGrant(in: active, id: UUID(), coverage: .session, expiry: .none,
+                                           grantedAt: t(190), now: t(190))
+        }
+        let readback = try evidence(store, at: t(190), account: claude)
+        try check(readback.activeScope == newLogin && newLogin.plan == active.plan && readback.activeHistory == nil
+                  && Set(readback.histories.map(\.scope)) == [initial, older, active]
+                  && readback.histories.allSatisfy { $0.events.map(\.kind) == [.grant] },
+                  "Rejected writes change neither the old ledger nor the new login's plan")
+    }
+
     private static func handleExpiryAndManualEvidence(_ store: ResetHistoryStore) throws {
         let initial = reply(at: time, summary: summary(2, credit("sleep-credit", expiry: String(epoch(t(120))))))
         try store.recordCodex(initial, for: key, at: time)
@@ -278,6 +325,158 @@ struct ResetEvidenceTests {
         try await store.recordAfterQuotaRefresh(fromLog, for: codex, preferences: preferences,
                                                at: t(400), force: false, readCodex: { _, _ in nil })
         try check(try evidence(store, at: t(400)).providerCredits == .unavailable(checkedAt: t(400)), "Failure after a previously known count is unavailable")
+    }
+
+    private static func claudeReading(
+        at observedAt: Date, sessionLeft: Double, weeklyLeft: Double, sessionDue: Date, weeklyDue: Date,
+        source: ProviderDataSource = .claudeLocalCache
+    ) -> ProviderFetchResult {
+        let session = QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300,
+                                              leftPercent: sessionLeft, resetsAt: sessionDue, now: observedAt)
+        let weekly = QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10080,
+                                             leftPercent: weeklyLeft, resetsAt: weeklyDue, now: observedAt)
+        return ProviderFetchResult(provider: .claude, quota: ProviderQuota(provider: .claude, session: session,
+            weekly: weekly, updatedAt: observedAt), source: source, elapsedMs: 0, note: nil)
+    }
+
+    private static func roundTripForecast(_ root: URL) throws {
+        let dir = root.appendingPathComponent("forecast")
+        let ledger = ResetHistoryStore(directory: dir)
+        let day: TimeInterval = 86_400
+        let first = Date(timeIntervalSince1970: floor(time.timeIntervalSince1970 / day) * day)
+        let scope = try ledger.configureClaudeAccount(claude, plan: .max, at: first)
+        let last = first.addingTimeInterval(5 * day + 300)
+
+        for tick in 0...240 {
+            let observed = first.addingTimeInterval(Double(tick * 1800))
+            let received = observed.addingTimeInterval(300)
+            let bonus = (tick >= 72 ? 3.0 : 0) + (tick >= 120 ? 3.0 : 0)
+            let reading = claudeReading(at: observed, sessionLeft: 70, weeklyLeft: 85 - Double(tick) * 0.1 + bonus,
+                                        sessionDue: observed.addingTimeInterval(4 * 3600),
+                                        weeklyDue: first.addingTimeInterval(7 * day))
+            try ledger.recordClaude(reading, for: claude, at: received)
+            if tick == 48 {
+                let readback = ResetHistoryStore(directory: dir)
+                let history = try evidence(readback, at: received, account: claude).activeHistory!
+                try check(history.weeklyBonusForecast(at: received.addingTimeInterval(-1)).validation.eligibleDays == 0
+                          && history.weeklyBonusForecast(at: received).validation.eligibleDays == 1,
+                          "A UTC day is covered only when its closing sample reaches the ledger")
+            }
+            if tick == 72 || tick == 120 {
+                let history = try evidence(ledger, at: received, account: claude).activeHistory!
+                let refill = history.events.first { $0.kind == .observedRefill && $0.coverage == .weekly
+                    && $0.through == observed }
+                try check(refill?.recordedAt == received, "A delayed Claude observation records transaction time")
+                let id = UUID()
+                for _ in 0..<2 {
+                    try ledger.confirm(in: scope, kind: tick == 72 ? .providerRefill : .confirmedUse, id: id,
+                                       coverage: .weekly, from: observed, through: observed,
+                                       observationID: refill!.id, now: received.addingTimeInterval(1))
+                }
+            }
+            if tick == 156 {
+                let id = UUID()
+                for _ in 0..<2 {
+                    _ = try ledger.recordManualGrant(in: scope, id: id, coverage: .weekly, expiry: .none,
+                                                    grantedAt: observed, now: received)
+                }
+            }
+            if tick == 204 {
+                try ledger.confirm(in: scope, kind: .providerRefill, id: UUID(), coverage: .weekly,
+                                   from: observed, through: observed, now: received)
+            }
+        }
+
+        let readback = ResetHistoryStore(directory: dir)
+        let history = try evidence(readback, at: last, account: claude).activeHistory!
+        let forecast = history.weeklyBonusForecast(at: last)
+        try check(forecast.outcome == .suppressed(.insufficientCoverage) && forecast.validation.eligibleDays == 2
+                  && forecast.validation.bonusDays == 1, "Only the linked automatic weekly refill counts as a bonus")
+        try check(history.events.filter { $0.kind == .confirmedUse }.count == 1
+                  && history.events.filter { $0.kind == .grant }.count == 1, "Manual recording remains idempotent on readback")
+
+        let switchAt = last.addingTimeInterval(60)
+        _ = try readback.configureClaudeAccount(claude, plan: .max20x, at: switchAt)
+        try check(try evidence(readback, at: switchAt, account: claude).activeHistory == nil,
+                  "A new plan cannot inherit the prior plan's observations")
+        _ = try readback.configureClaudeAccount(claude, plan: .max, at: switchAt.addingTimeInterval(60))
+        let returned = try evidence(readback, at: switchAt.addingTimeInterval(60), account: claude).activeHistory!
+        let returnedForecast = returned.weeklyBonusForecast(at: switchAt.addingTimeInterval(60))
+        try check(returnedForecast.outcome == .suppressed(.unknownSchedule) && returnedForecast.validation.bonusDays == 1,
+                  "Returning to a prior plan retains its evidence and requires a new weekly timestamp")
+
+        let stored = dir.appendingPathComponent("ledger.json")
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: stored))
+        var previousFormat = json as! [String: Any]
+        var profiles = previousFormat["profiles"] as! [[String: Any]]
+        for index in profiles.indices {
+            let histories = profiles[index]["histories"] as! [[String: Any]]
+            profiles[index]["histories"] = histories.map { history in
+                var old = history
+                old.removeValue(forKey: "forecastHistory")
+                old.removeValue(forKey: "forecastActiveSince")
+                old.removeValue(forKey: "archivedUsage")
+                return old
+            }
+        }
+        previousFormat["profiles"] = profiles
+        let dirWithoutSummaries = root.appendingPathComponent("before-summaries")
+        let encoded = try JSONSerialization.data(withJSONObject: previousFormat)
+        try SecureFile.writeAtomic(encoded, to: dirWithoutSummaries.appendingPathComponent("ledger.json"))
+        let old = try evidence(ResetHistoryStore(directory: dirWithoutSummaries), at: last, account: claude).activeHistory!
+        try check(old.samples == returned.samples && old.events == returned.events
+                  && old.weeklyBonusForecast(at: last).outcome == .suppressed(.unknownSchedule),
+                  "Older owner-only ledger entries decode and start without forecast evidence")
+    }
+
+    private static func preserveComparableHistory(_ ledger: ResetHistoryStore) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 14))!
+        let origin = calendar.date(byAdding: .day, value: -14, to: now)!.addingTimeInterval(-3 * 3600)
+        _ = try ledger.configureClaudeAccount(claude, plan: .max, at: origin)
+
+        // Each older short run is deliberately interrupted by exactly one different condition.
+        var breaks: [Date] = []
+        for daysAgo in stride(from: 14, through: 0, by: -1) {
+            let afternoon = calendar.date(byAdding: .day, value: -daysAgo, to: now)!
+            let shortRun = (9...12).contains(daysAgo)
+            let begin = afternoon.addingTimeInterval(shortRun ? -5_400 : -10_800)
+            let sessionDue = afternoon.addingTimeInterval(2 * 3600)
+            let weeklyDue = afternoon.addingTimeInterval(6 * 86_400)
+            for tick in 0...(shortRun ? 8 : 60) {
+                let secondHalf = tick >= 5
+                let timeGap: TimeInterval = daysAgo == 9 && secondHalf ? 2400 : 0
+                let date = begin.addingTimeInterval(Double(tick * 180) + timeGap)
+                if shortRun && tick == 5 { breaks.append(date) }
+                let sessionJump: Double = daysAgo == 12 && secondHalf ? 3 : 0
+                let source: ProviderDataSource = daysAgo == 11 && secondHalf ? .claudeCodeUsage : .claudeLocalCache
+                let sessionShift: TimeInterval = daysAgo == 10 && secondHalf ? 900 : 0
+                let result = claudeReading(at: date, sessionLeft: 85 - Double(tick) * 0.2 + sessionJump,
+                    weeklyLeft: 72 - Double(tick) * 0.1, sessionDue: sessionDue.addingTimeInterval(sessionShift),
+                    weeklyDue: weeklyDue, source: source)
+                try ledger.recordClaude(result, for: claude, at: date)
+            }
+        }
+
+        let evidence = try evidence(ledger, at: now, account: claude)
+        let history = evidence.activeHistory!
+        let advice = ResetAdvice.recommend(from: evidence, at: now, calendar: calendar)
+        try check(history.samples.count <= 768 && history.samples.first!.observedAt > now.addingTimeInterval(-7 * 86_400),
+                  "High-frequency detailed samples remain bounded and cannot themselves supply the old weekends")
+        try check(advice.windows.count == 2 && advice.windows.allSatisfy {
+            $0.recent.pointsPerHour != nil && $0.comparable.dayCount >= 2 && $0.comparable.pointsPerHour != nil
+        }, "Advice receives both recent and comparable weekend rates after reading the persisted ledger")
+
+        let session = history.validUsageIntervals(for: .session)
+        for boundary in breaks {
+            try check(session.contains { calendar.isDate($0.end.observedAt, inSameDayAs: boundary) },
+                      "A representative interval remains on each interruption fixture day")
+            try check(!session.contains { $0.start.observedAt < boundary && $0.end.observedAt >= boundary },
+                      "Compaction cannot bridge a refill, changed source, changed schedule, or gap")
+        }
+        try check(session.allSatisfy { $0.end.observedAt.timeIntervalSince($0.start.observedAt) <= ResetHistory.maximumSampleGap },
+                  "Compacted intervals stay within the advice safety limit")
     }
 
     private static func checkStorage(_ root: URL) throws {
