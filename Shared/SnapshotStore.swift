@@ -944,14 +944,31 @@ public enum SnapshotStore {
     }
 
     #if os(macOS)
+    static func loadNormalizedSnapshot(at url: URL, now: Date) -> PaceSnapshot? {
+        readBoundedRegularFile(at: url).flatMap { decodeNormalized(data: $0, now: now) }
+    }
+
+    static func sameStoredQuota(_ lhs: ProviderQuota, _ rhs: ProviderQuota) -> Bool {
+        // Normalization preserves observations, not display labels or projected time left.
+        func sameWindow(_ first: QuotaWindowMetrics, _ second: QuotaWindowMetrics) -> Bool {
+            first.leftPercent == second.leftPercent && first.windowMinutes == second.windowMinutes
+                && first.resetsAt?.timeIntervalSince1970 == second.resetsAt?.timeIntervalSince1970
+        }
+        return lhs.accountID == rhs.accountID && lhs.provider == rhs.provider
+            && lhs.updatedAt?.timeIntervalSince1970 == rhs.updatedAt?.timeIntervalSince1970
+            && sameWindow(lhs.session, rhs.session) && sameWindow(lhs.weekly, rhs.weekly)
+    }
+
     @discardableResult
     static func updateStudioSnapshot(
-        at dst: URL, now: Date, forceWrite: Bool = false,
+        at dst: URL, now: Date, forceWrite: Bool = false, preserveUnchanged: Bool = false,
         _ update: (PaceSnapshot?) -> PaceSnapshot?
     ) throws -> Bool {
         try withSnapshotLock(for: dst) {
             let existing = readBoundedRegularFile(at: dst).flatMap { decodeNormalized(data: $0, now: now) }
-            guard let next = update(existing) else {
+            let updated = update(existing)
+            if preserveUnchanged, updated == existing { return false }
+            guard let next = updated else {
                 guard existing != nil else { return false }
                 try FileManager.default.removeItem(at: dst)
                 invalidateCachedSnapshot(at: dst)

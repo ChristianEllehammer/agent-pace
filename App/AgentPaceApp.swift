@@ -35,38 +35,44 @@ enum AgentPaceEntryPoint {
                 }
 
                 let start = CFAbsoluteTimeGetCurrent()
-                let (snapshot, results) = await StandaloneQuotaFetcher.fetchAll(preferences: prefs, forceRefresh: forceReload)
+                let fetchNow = Date()
+                let accounts = ProviderAccountStore.loadFromDefaults()
+                let destination = SnapshotPaths.hostNormalizedSnapshotURL
+                // The host can read other candidates, but can prune only its normalized widget destination.
+                let previous = SnapshotStore.loadNormalizedSnapshot(at: destination, now: fetchNow)
+                let (snapshot, results) = await StandaloneQuotaFetcher.fetchAll(
+                    preferences: prefs, now: fetchNow, forceRefresh: forceReload, accounts: accounts
+                )
                 let totalMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                let published = Date()
+                let publication: (changed: Bool, shouldReloadWidgets: Bool, alertSnapshot: PaceSnapshot)
+                do {
+                    publication = try StandaloneQuotaFetcher.publishHelperSnapshot(
+                        snapshot, results: results, previous: previous, accounts: accounts, at: published,
+                        to: destination, forceWrite: forceReload, currentAccounts: ProviderAccountStore.loadFromDefaults
+                    )
+                } catch {
+                    fputs("AgentPace: could not update the quota snapshot: \(error.localizedDescription)\n", stderr)
+                    return
+                }
 
                 if snapshot.isLiveData {
-                    let changed: Bool
-                    do {
-                        changed = try SnapshotStore.saveNormalizedSnapshot(snapshot, forceWrite: forceReload, names: ProviderAccountStore.loadFromDefaults)
-                    } catch {
-                        fputs("AgentPace: fetched quotas but could not save the snapshot: \(error.localizedDescription)\n", stderr)
-                        return
+                    if publication.alertSnapshot.isLiveData {
+                        QuotaNotificationManager.shared.evaluate(
+                            snapshot: publication.alertSnapshot,
+                            notifPrefs: NotificationPreferences.loadFromDefaults(),
+                            displaySettings: snapshot.settings, now: published
+                        )
                     }
-                    let alertTime = Date()
-                    let alertQuotas = snapshot.providers.filter {
-                        StandaloneQuotaFetcher.canEvaluateAlerts($0.value, results: results, at: alertTime)
-                    }
-                    let alertSnapshot = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: alertQuotas,
-                        isLiveData: !alertQuotas.isEmpty, settings: snapshot.settings, customProviders: snapshot.customProviders)
-                    QuotaNotificationManager.shared.evaluate(
-                        snapshot: alertSnapshot,
-                        notifPrefs: NotificationPreferences.loadFromDefaults(),
-                        displaySettings: snapshot.settings, now: alertTime
-                    )
-                    if changed || forceReload {
-                        reloadWidgetsBeforeExit()
-                    }
+                    if publication.shouldReloadWidgets { reloadWidgetsBeforeExit() }
                     let summary = results.map { r in
                         "\(r.provider.rawValue)=\(r.source.rawValue)(\(Int(r.elapsedMs))ms)"
                     }.joined(separator: " ")
-                    print("AgentPace synced in \(Int(totalMs))ms [\(summary)] written=\(changed)")
+                    print("AgentPace synced in \(Int(totalMs))ms [\(summary)] written=\(publication.changed)")
                     fflush(stdout)
                     exitCode = 0
                 } else {
+                    if publication.shouldReloadWidgets { reloadWidgetsBeforeExit() }
                     fputs("AgentPace: no provider quota available.\n", stderr)
                     exitCode = 1
                 }
@@ -933,7 +939,7 @@ final class StudioViewModel: ObservableObject {
         if quota.provider == .claude { return studioClaudePartials[profile].map { observedAt <= $0.observedAt } == true }
         if codexProfilesWithUnreadableHistory.contains(profile),
            !fetchPreferences.credentialUseAllowed
-            || codexServerQuotasDuringHistoryFailure[profile].map({ sameStoredQuota(quota, $0) }) != true { return true }
+            || codexServerQuotasDuringHistoryFailure[profile].map({ SnapshotStore.sameStoredQuota(quota, $0) }) != true { return true }
         return codexFullQuotaCutoffs[profile].map { observedAt <= $0 } == true
             || studioCodexReplacements[profile].map { observedAt <= $0.observedAt } == true
     }
@@ -1302,7 +1308,7 @@ final class StudioViewModel: ObservableObject {
             guard invalidatedSavedQuotaIDs.contains(id), quota.provider != .codex, quota.provider != .claude else { return true }
             return fetchResults.contains { result in
                 result.accountID == id && result.source.isStandalone
-                    && result.quota.map { sameStoredQuota(quota, $0) } == true
+                    && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true
             }
         }
         return snapshotWithQuotas(readings, from: snapshot)
@@ -1314,7 +1320,7 @@ final class StudioViewModel: ObservableObject {
         }
         return fetchResults.contains { result in
             guard result.accountID == quota.id, result.provider == quota.provider else { return false }
-            if result.source == .cached { return result.quota.map { sameStoredQuota(quota, $0) } == true }
+            if result.source == .cached { return result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true }
             return result.source == .unavailable && result.quota == nil && matchingReverifiedQuota(quota) != nil
         }
     }
@@ -1348,7 +1354,7 @@ final class StudioViewModel: ObservableObject {
 
     private func matchingReverifiedQuota(_ quota: ProviderQuota) -> ProviderQuota? {
         guard displayAccounts.contains(where: { $0.id == quota.id && $0.provider == quota.provider }),
-              let verified = reverifiedSavedQuotas[quota.id], sameStoredQuota(quota, verified) else { return nil }
+              let verified = reverifiedSavedQuotas[quota.id], SnapshotStore.sameStoredQuota(quota, verified) else { return nil }
         return verified
     }
 
@@ -1361,17 +1367,6 @@ final class StudioViewModel: ObservableObject {
     private func canReuseStudioQuota(_ quota: ProviderQuota, at now: Date) -> Bool {
         guard let observedAt = quota.updatedAt, observedAt <= now, quota.hasValidTiming(at: now) else { return false }
         return StandaloneQuotaFetcher.canRetainReading(quota, snapshotDate: nil, at: now)
-    }
-
-    private func sameStoredQuota(_ lhs: ProviderQuota, _ rhs: ProviderQuota) -> Bool {
-        // Compare at the snapshot's epoch precision. Display labels and time-left projections are rebuilt on read.
-        func sameWindow(_ first: QuotaWindowMetrics, _ second: QuotaWindowMetrics) -> Bool {
-            first.leftPercent == second.leftPercent && first.windowMinutes == second.windowMinutes
-                && first.resetsAt?.timeIntervalSince1970 == second.resetsAt?.timeIntervalSince1970
-        }
-        return lhs.accountID == rhs.accountID && lhs.provider == rhs.provider
-            && lhs.updatedAt?.timeIntervalSince1970 == rhs.updatedAt?.timeIntervalSince1970
-            && sameWindow(lhs.session, rhs.session) && sameWindow(lhs.weekly, rhs.weekly)
     }
 
     @discardableResult
@@ -1404,7 +1399,7 @@ final class StudioViewModel: ObservableObject {
             let names = accounts.filter { account in
                 guard let prior = existing?.providers[account.id], let selected = quotas[account.id],
                       canPreserveNewerPublication(prior, generatedAt: existing?.generatedAt, at: now) else { return true }
-                return !sameStoredQuota(prior, selected)
+                return !SnapshotStore.sameStoredQuota(prior, selected)
             }
             let generatedAt = max(verified.generatedAt ?? now, existing?.generatedAt ?? .distantPast)
             return PaceSnapshot(generatedAt: generatedAt, providers: quotas, isLiveData: true,
