@@ -45,6 +45,7 @@ struct ResetEvidenceTests {
         try await checkCodexWindows(root)
         try await checkCacheExclusions()
         try checkClaudeSourceBinding(root)
+        try checkCopilotCacheMapping(root)
         try checkClaudeStatusLineWindows(root)
         try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
@@ -617,6 +618,33 @@ struct ResetEvidenceTests {
             configuredIDs: [old.id, codex.id], excludingCachedAccountIDs: [old.id], now: t(30))
         try check(unavailable[old.id] == nil && unavailable[codex.id]?.weekly.leftPercent == 60,
                   "Outage fallback skips only the old configuration")
+    }
+
+    private static func checkCopilotCacheMapping(_ root: URL) throws {
+        let first = root.appendingPathComponent("copilot-config-first", isDirectory: true)
+        let second = root.appendingPathComponent("copilot-config-second", isDirectory: true)
+        let account = ProviderAccount(id: "copilot-work", provider: .copilot, label: "Work", configDirectory: first.path)
+        let renamed = ProviderAccount(id: account.id, provider: .copilot, label: "Renamed", configDirectory: first.path)
+        let remapped = ProviderAccount(id: account.id, provider: .copilot, configDirectory: second.path)
+        let usesDefault = ProviderAccount(id: account.id, provider: .copilot)
+        let differentAccount = ProviderAccount(id: "copilot-personal", provider: .copilot, configDirectory: first.path)
+        let cached = StandaloneQuotaFetcher.copilotCacheKey(for: account)
+        let matching = StandaloneQuotaFetcher.copilotCacheKey(for: renamed)
+        try check(matching == cached && matching.matches(cached, fetchedAt: time, at: t(299)),
+                  "An unchanged Copilot mapping remains cache-eligible before expiry")
+        try check(!matching.matches(cached, fetchedAt: time, at: t(300))
+                  && !matching.matches(cached, fetchedAt: time, at: t(301)),
+                  "The five-minute Copilot cache stops matching at expiry")
+        for candidate in [remapped, usesDefault, differentAccount] {
+            let key = StandaloneQuotaFetcher.copilotCacheKey(for: candidate)
+            try check(key != cached && !key.matches(cached, fetchedAt: time, at: t(1)),
+                      "Different configuration paths, unset overrides and other accounts must not reuse a cache entry")
+        }
+        let defaultKey = StandaloneQuotaFetcher.copilotCacheKey(for: usesDefault)
+        try check(defaultKey.matches(defaultKey, fetchedAt: time, at: t(299))
+                  && !matching.matches(defaultKey, fetchedAt: time, at: t(1)),
+                  "The default mapping matches itself without crossing into an explicit configuration")
+        print("Copilot cache keys passed for remap, default override, account isolation, and five-minute expiry")
     }
 
     private static func checkClaudeSourceBinding(_ home: URL) throws {
