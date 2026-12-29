@@ -12,7 +12,7 @@ struct ProviderDetailPane: View {
     private var account: ProviderAccount {
         accounts.first { $0.id == model.detailAccountID } ?? accounts.first ?? .defaultAccount(for: provider)
     }
-    private var quota: ProviderQuota? { model.studioSnapshot.quota(forAccountID: account.id) }
+    private var quota: StudioAccountQuota? { StudioAccountQuota(account: account, model: model) }
     private var result: ProviderFetchResult? { model.result(for: provider,accountID: account.id) }
 
     var body: some View {
@@ -135,7 +135,7 @@ struct ProviderDetailPane: View {
         FlowLayout(spacing: 4) {
             ForEach(orderedProviders) { p in
                 Button {
-                    let id = p == provider ? account.id : (model.studioSnapshot.quota(for: p)?.id ?? p.id)
+                    let id = p == provider ? account.id : (model.studioAccountQuotas.first { $0.provider == p }?.id ?? p.id)
                     model.openAccount(id, provider: p)
                 } label: {
                     HStack(spacing: 6) {
@@ -150,24 +150,24 @@ struct ProviderDetailPane: View {
         }.padding(3)
     }
 
-    private func quotaDetail(_ quota: ProviderQuota, weekly: Bool) -> some View {
-        let metric = weekly ? quota.weekly : quota.session
+    private func quotaDetail(_ quota: StudioAccountQuota, weekly: Bool) -> some View {
+        let metric = quota.metric(weekly: weekly)
         let now = model.clockNow
-        let known = quota.isKnown(metric, at: now)
-        let evenPace = Int(metric.effectiveTimeLeftPercent(at: now, schedule: model.displaySettings.paceSchedule).rounded())
-        let pace = "\(metric.roundedLeft)% remaining · \(evenPace)% at even pace"
-        let title = model.resetEvidence[account.id]?.activeScope?.plan == .go && !weekly ? "Monthly" : metric.label
-        let oldReading = quota.staleAge(at: now) != nil
+        let known = metric.map { quota.isKnown($0, at: now) } ?? false
+        let fallbackTitle = weekly ? "Weekly" : (model.resetEvidence[account.id]?.activeScope?.plan == .go ? "Monthly" : "Session")
+        let oldReading = quota.isStale(at: now)
         return VStack(alignment: .leading, spacing: 6) {
-            if known && !oldReading {
-                QuotaCard(model: model, quota: quota, weekly: weekly, detail: true)
+            if let metric, known && !oldReading {
+                QuotaCard(model: model, metric: metric)
                 if metric.resetsAt != nil {
+                    let evenPace = Int(metric.effectiveTimeLeftPercent(at: now, schedule: model.displaySettings.paceSchedule).rounded())
+                    let pace = "\(metric.roundedLeft)% remaining · \(evenPace)% at even pace"
                     Text(pace).studioResetNote()
                         .padding(.leading, 14)
                 }
             } else {
-                SettingsCard(title) {
-                    if known, let checked = quota.updatedAt {
+                SettingsCard(metric?.label ?? fallbackTitle) {
+                    if let metric, known, let checked = quota.observedAt {
                         Text("\(metric.roundedLeft)% left at last check").studioHeading(16)
                         Text("Saved reading · \(StudioResetText.date(checked))").studioResetNote()
                     } else {
@@ -176,7 +176,6 @@ struct ProviderDetailPane: View {
                 }
             }
         }
-        .help(known && !oldReading && metric.resetsAt != nil ? pace : "Current pace unavailable")
     }
 
     private var identity: some View {
@@ -236,14 +235,14 @@ struct ProviderDetailPane: View {
 
     private var connection: some View {
         SettingsCard("Connection") {
-            if let quota,model.isCached(quota) {
+            if let quota, quota.isCached || quota.isStale(at: model.clockNow) {
                 Label("Showing a saved reading",systemImage: "clock").foregroundStyle(StudioTheme.sub)
             }
-            LabeledContent("Source",value: result?.source.rawValue ?? (quota == nil ? "Not checked" : "Saved snapshot"))
+            LabeledContent("Source",value: quota?.partial?.source.rawValue ?? result?.source.rawValue ?? (quota == nil ? "Not checked" : "Saved snapshot"))
             StudioRule()
-            LabeledContent("Response time",value: result.map { $0.source.isStandalone ? "\(Int($0.elapsedMs)) ms" : "--" } ?? "--")
+            LabeledContent("Response time",value: quota?.partial == nil ? result.map { $0.source.isStandalone ? "\(Int($0.elapsedMs)) ms" : "--" } ?? "--" : "--")
             StudioRule()
-            LabeledContent("Last check",value: model.lastCheck.flatMap { time in
+            LabeledContent("Last check",value: quota?.partial?.observedAt.formatted(date: .omitted, time: .standard) ?? model.lastCheck.flatMap { time in
                 result == nil ? nil : time.formatted(date: .omitted,time: .standard)
             } ?? "--")
             StudioRule()

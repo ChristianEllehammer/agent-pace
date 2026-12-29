@@ -1,5 +1,98 @@
 import SwiftUI
 
+/// Studio preserves missing windows without changing the snapshots used elsewhere in the app.
+struct StudioAccountQuota: Identifiable {
+    let id: String
+    let provider: TrackedProvider
+    let name: String
+    let title: String
+    private let full: ProviderQuota?
+    let partial: CodexPartialQuota?
+    let isCached: Bool
+
+    @MainActor init(_ quota: ProviderQuota, model: StudioViewModel) {
+        id = quota.id
+        provider = quota.provider
+        name = model.label(quota)
+        title = quota.displayTitle
+        full = quota
+        let partial = model.studioPartialQuota(for: quota.id)
+        self.partial = partial
+        isCached = partial.map { !$0.source.isStandalone } ?? model.isCached(quota)
+    }
+
+    @MainActor init?(account: ProviderAccount, model: StudioViewModel) {
+        if let quota = model.studioSnapshot.quota(forAccountID: account.id) {
+            self.init(quota, model: model)
+        } else if let partial = model.studioPartialQuota(for: account.id) {
+            self.init(account: account, partial: partial)
+        } else {
+            return nil
+        }
+    }
+
+    private init(account: ProviderAccount, partial: CodexPartialQuota) {
+        id = account.id
+        provider = account.provider
+        name = account.shortName
+        title = account.accountDisplayTitle
+        full = nil
+        self.partial = partial
+        isCached = !partial.source.isStandalone
+    }
+
+    var observedAt: Date? { partial?.observedAt ?? full?.updatedAt }
+
+    func metric(weekly: Bool) -> QuotaWindowMetrics? {
+        if let partial { return weekly ? partial.weekly : partial.session }
+        return weekly ? full?.weekly : full?.session
+    }
+
+    func isStale(at now: Date) -> Bool {
+        if let partial { return !(0...45 * 60).contains(now.timeIntervalSince(partial.observedAt)) }
+        return full?.staleAge(at: now) != nil
+    }
+
+    func isKnown(_ metric: QuotaWindowMetrics, at now: Date) -> Bool {
+        if partial != nil {
+            return metric.resetsAt.map { $0 > now } ?? !isStale(at: now)
+        }
+        return full?.isKnown(metric, at: now) ?? false
+    }
+
+    func overviewMetric(weekly: Bool, at now: Date) -> QuotaWindowMetrics? {
+        guard let metric = metric(weekly: weekly), isKnown(metric, at: now),
+              !isStale(at: now) else { return nil }
+        return metric
+    }
+
+    func cachedDescription(at now: Date) -> String? {
+        if let age = full?.staleAge(at: now), partial == nil { return "Cached, \(age)" }
+        return isCached || isStale(at: now) ? "Cached" : nil
+    }
+}
+
+extension StudioViewModel {
+    var studioAccountQuotas: [StudioAccountQuota] {
+        let snapshot = studioSnapshot
+        let full = snapshot.orderedProviders
+        let known = full.map { StudioAccountQuota($0, model: self) }
+        let fullIDs = Set(full.map(\.id))
+        let partialOnly = enabledAccounts.filter { !fullIDs.contains($0.id) }
+            .compactMap { StudioAccountQuota(account: $0, model: self) }
+        guard !partialOnly.isEmpty else { return known }
+        let byProvider = Dictionary(grouping: known + partialOnly, by: \.provider)
+        return snapshot.availableProviders.flatMap { provider in
+            (byProvider[provider] ?? []).sorted { lhs, rhs in
+                if lhs.id == provider.id { return rhs.id != provider.id }
+                if rhs.id == provider.id { return false }
+                let comparison = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                return comparison == .orderedSame ? lhs.id < rhs.id : comparison == .orderedAscending
+            }
+        }
+    }
+}
+
 enum StudioResetText {
     static func date(_ date: Date) -> String {
         date.formatted(date: .abbreviated, time: .shortened)
@@ -101,7 +194,7 @@ extension ResetHistoryEvent {
 struct ResetCreditPanel: View {
     @ObservedObject var model: StudioViewModel
     let account: ProviderAccount
-    let quota: ProviderQuota?
+    let quota: StudioAccountQuota?
     @State private var edit: ResetLocalEdit?
     @State private var showDetails = false
 
@@ -247,8 +340,8 @@ struct ResetCreditPanel: View {
     }
 
     private func scheduledRefill(for window: ResetWindow) -> Date? {
-        guard let quota, !model.isCached(quota) else { return nil }
-        let metric = window == .weekly ? quota.weekly : quota.session
+        guard let quota, !quota.isCached, !quota.isStale(at: now),
+              let metric = quota.metric(weekly: window == .weekly) else { return nil }
         // Codex Go uses the primary slot for its monthly window.
         let primaryIsMonthly = evidence?.activeScope?.provider == .codex && evidence?.activeScope?.plan == .go
         guard window == .weekly || (window == .monthly) == primaryIsMonthly,

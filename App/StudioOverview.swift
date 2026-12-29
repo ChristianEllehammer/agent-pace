@@ -57,13 +57,28 @@ private func drawHatch(_ context: inout GraphicsContext, _ bounds: CGRect) {
 
 struct QuotaCard: View {
     @ObservedObject var model: StudioViewModel
-    let quota: ProviderQuota
-    let weekly: Bool
-    var detail = false
-    var compact = false
+    private let quota: ProviderQuota?
+    private let metric: QuotaWindowMetrics
+    private let detail: Bool
+    private let compact: Bool
     @State private var hovering = false
 
-    private var metric: QuotaWindowMetrics { weekly ? quota.weekly : quota.session }
+    init(model: StudioViewModel, quota: ProviderQuota, weekly: Bool, detail: Bool = false, compact: Bool = false) {
+        self.model = model
+        self.quota = quota
+        metric = weekly ? quota.weekly : quota.session
+        self.detail = detail
+        self.compact = compact
+    }
+
+    init(model: StudioViewModel, metric: QuotaWindowMetrics) {
+        self.model = model
+        quota = nil
+        self.metric = metric
+        detail = true
+        compact = false
+    }
+
     private var settings: WidgetDisplaySettings { model.displaySettings }
     private var status: PaceStatus { metric.status(at: model.clockNow, schedule: settings.paceSchedule) }
 
@@ -86,7 +101,7 @@ struct QuotaCard: View {
                     statusBadge
                 }
                 .lineLimit(1)
-            } else {
+            } else if let quota {
                 HStack(alignment: .top, spacing: 8) {
                     if settings.showProviderIcons { ProviderIconView(provider: quota.provider, size: 22) }
                     VStack(alignment: .leading, spacing: 2) {
@@ -196,23 +211,22 @@ struct OverviewPane: View {
 
     private var settings: WidgetDisplaySettings { model.displaySettings }
 
-    private func matches(_ quota: ProviderQuota) -> Bool {
-        let name = model.label(quota)
+    private func matches(_ quota: StudioAccountQuota) -> Bool {
+        let name = quota.name
         switch filter {
         case .all: return true
         case .personal: return name.localizedCaseInsensitiveContains("personal")
         case .work: return name.localizedCaseInsensitiveContains("work")
         case .hot:
-            return [quota.session, quota.weekly].contains {
-                quota.isKnown($0, at: model.clockNow)
-                    && $0.status(at: model.clockNow, schedule: settings.paceSchedule) == .hot
-            }
+            let now = model.clockNow
+            return [quota.overviewMetric(weekly: false, at: now), quota.overviewMetric(weekly: true, at: now)]
+                .compactMap { $0 }.contains { $0.status(at: now, schedule: settings.paceSchedule) == .hot }
         }
     }
 
     var body: some View {
         let snapshot = model.studioSnapshot
-        let quotas = snapshot.orderedProviders
+        let quotas = model.studioAccountQuotas
         let rows = quotas.filter(matches)
         let groups = Dictionary(grouping: rows, by: \.provider)
 
@@ -242,7 +256,7 @@ struct OverviewPane: View {
                     }
                     legend.padding(.top, 10)
                 }
-                unavailable(snapshot)
+                unavailable(quotas)
             }
             .studioPage()
         }
@@ -265,7 +279,7 @@ struct OverviewPane: View {
         }
     }
 
-    private func providerGroup(_ provider: TrackedProvider, accounts: [ProviderQuota]) -> some View {
+    private func providerGroup(_ provider: TrackedProvider, accounts: [StudioAccountQuota]) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
                 if settings.showProviderIcons {
@@ -274,9 +288,9 @@ struct OverviewPane: View {
                 Text(provider.displayName).studioHeading(14).accessibilityAddTraits(.isHeader)
             }
             VStack(spacing: 0) {
-                windowRow(\.session, accounts: accounts)
+                windowRow(weekly: false, accounts: accounts)
                 StudioRule()
-                windowRow(\.weekly, accounts: accounts)
+                windowRow(weekly: true, accounts: accounts)
                 if ResetProvider(rawValue: provider.rawValue) != nil {
                     StudioRule()
                     creditRow(accounts)
@@ -286,30 +300,29 @@ struct OverviewPane: View {
         }
     }
 
-    private func windowRow(
-        _ window: KeyPath<ProviderQuota, QuotaWindowMetrics>, accounts: [ProviderQuota]
-    ) -> some View {
+    private func windowRow(weekly: Bool, accounts: [StudioAccountQuota]) -> some View {
         let now = model.clockNow
-        let limiting = accounts.filter { $0.isKnown($0[keyPath: window], at: now) }.min { lhs, rhs in
-            let left = lhs[keyPath: window].leftPercent
-            let right = rhs[keyPath: window].leftPercent
-            if left != right { return left < right }
-            return !model.isCached(lhs) && model.isCached(rhs)
+        let limiting = accounts.compactMap { account in
+            account.overviewMetric(weekly: weekly, at: now).map { (account: account, metric: $0) }
+        }.min { lhs, rhs in
+            if lhs.metric.leftPercent != rhs.metric.leftPercent { return lhs.metric.leftPercent < rhs.metric.leftPercent }
+            return !lhs.account.isCached && rhs.account.isCached
         }
-        let representative = (limiting ?? accounts[0])[keyPath: window]
+        let representative = limiting?.metric ?? accounts.lazy.compactMap { $0.metric(weekly: weekly) }.first
+        let title = representative.map { "\($0.label) · \($0.shortWindow)" } ?? (weekly ? "Weekly" : "Session")
 
         return HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(representative.label) · \(representative.shortWindow)")
+                Text(title)
                     .studioHeading(12)
                     .accessibilityAddTraits(.isHeader)
                 if let limiting {
-                    let tone = quotaUrgency(representative) == nil ? StudioTheme.ink : StudioTheme.hot
-                    let name = model.label(limiting)
-                    let cached = model.isCached(limiting) || limiting.staleAge(at: now) != nil
+                    let tone = quotaUrgency(limiting.metric) == nil ? StudioTheme.ink : StudioTheme.hot
+                    let name = limiting.account.name
+                    let cached = limiting.account.isCached || limiting.account.isStale(at: now)
                     let account = cached ? "\(name) · Cached" : name
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        RollingNumber(value: representative.roundedLeft, suffix: "%",
+                        RollingNumber(value: limiting.metric.roundedLeft, suffix: "%",
                                       font: .system(size: 23, weight: .semibold))
                             .foregroundStyle(tone)
                         Text("left").font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
@@ -319,7 +332,7 @@ struct OverviewPane: View {
                         .foregroundStyle(StudioTheme.sub)
                         .fixedSize(horizontal: false, vertical: true)
                     if settings.showResetTime {
-                        Text(refillText(representative, settings: settings, now: now))
+                        Text(refillText(limiting.metric, settings: settings, now: now))
                             .font(.system(size: 11)).monospacedDigit()
                             .foregroundStyle(StudioTheme.sub)
                             .fixedSize(horizontal: false, vertical: true)
@@ -336,9 +349,8 @@ struct OverviewPane: View {
                     OverviewAccountWindow(
                         model: model,
                         quota: quota,
-                        metric: quota[keyPath: window],
-                        showWindow: quota[keyPath: window].label != representative.label
-                            || quota[keyPath: window].shortWindow != representative.shortWindow
+                        weekly: weekly,
+                        representative: representative
                     )
                 }
             }
@@ -346,7 +358,7 @@ struct OverviewPane: View {
         .padding(.horizontal, 12).padding(.vertical, 5)
     }
 
-    private func creditRow(_ accounts: [ProviderQuota]) -> some View {
+    private func creditRow(_ accounts: [StudioAccountQuota]) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text("Reset credits")
                 .font(.system(size: 11, weight: .medium))
@@ -355,14 +367,14 @@ struct OverviewPane: View {
             OverviewAccountColumns {
                 ForEach(accounts) { quota in
                     let summary = creditSummary(resetEvidence[quota.id], now: model.clockNow)
-                    let name = Text(model.label(quota)).fontWeight(.medium)
+                    let name = Text(quota.name).fontWeight(.medium)
                     let detail = Text(summary).foregroundColor(StudioTheme.sub)
                     Text("\(name) · \(detail)")
                         .padding(.horizontal, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(quota.provider.displayName), \(model.label(quota)), reset credits. \(summary)")
+                        .accessibilityLabel("\(quota.provider.displayName), \(quota.name), reset credits. \(summary)")
                 }
             }
         }
@@ -391,8 +403,9 @@ struct OverviewPane: View {
         }.foregroundStyle(StudioTheme.muted).font(.system(size: 11))
     }
 
-    @ViewBuilder private func unavailable(_ snapshot: PaceSnapshot) -> some View {
-        let missing = model.enabledAccounts.filter { snapshot.quota(forAccountID: $0.id) == nil }
+    @ViewBuilder private func unavailable(_ quotas: [StudioAccountQuota]) -> some View {
+        let visibleIDs = Set(quotas.map(\.id))
+        let missing = model.enabledAccounts.filter { !visibleIDs.contains($0.id) }
         if !missing.isEmpty {
             DisclosureGroup("No snapshot · \(missing.count) accounts") {
                 ForEach(missing) { a in
@@ -459,9 +472,9 @@ private struct OverviewAccountColumns: Layout {
 
 private struct OverviewAccountWindow: View {
     @ObservedObject var model: StudioViewModel
-    let quota: ProviderQuota
-    let metric: QuotaWindowMetrics
-    let showWindow: Bool
+    let quota: StudioAccountQuota
+    let weekly: Bool
+    let representative: QuotaWindowMetrics?
     @FocusState private var focused: Bool
     @State private var hovering = false
 
@@ -469,34 +482,37 @@ private struct OverviewAccountWindow: View {
     private var now: Date { model.clockNow }
 
     var body: some View {
-        let name = model.label(quota)
-        let known = quota.isKnown(metric, at: now)
-        let stale = quota.staleAge(at: now)
-        let cached = model.isCached(quota) || stale != nil
-        let percent = metric.displayedRoundedPercent(showUsed: settings.showUsedPercent)
+        let name = quota.name
+        let metric = quota.metric(weekly: weekly)
+        let cached = quota.cachedDescription(at: now)
+        let current = quota.overviewMetric(weekly: weekly, at: now)
+        let saved = metric.flatMap { value in
+            quota.isStale(at: now) && quota.isKnown(value, at: now) ? value : nil
+        }
+        let savedAt = saved != nil ? quota.observedAt.map { "Saved reading · \(StudioResetText.date($0))" } : nil
         let unit = settings.showUsedPercent ? "used" : "left"
-        let target = Int(metric.displayedTargetPercent(
-            showUsed: settings.showUsedPercent, schedule: settings.paceSchedule, now: now
-        ).rounded())
-        let status = metric.status(at: now, schedule: settings.paceSchedule)
-        let urgency = quotaUrgency(metric)
-        let refill = refillText(metric, settings: settings, now: now)
-        let reading = known ? "\(percent)% \(unit)" : "Reading unavailable"
-        let paceHelp = known && settings.showPaceTick
-            ? "The tick marks \(target)% \(unit) at even pace." : ""
-        let tooltip = [reading, paceHelp, known && settings.showResetTime ? refill : ""]
-            .filter { !$0.isEmpty }.joined(separator: " ")
+        let target = current.map {
+            Int($0.displayedTargetPercent(showUsed: settings.showUsedPercent, schedule: settings.paceSchedule, now: now).rounded())
+        }
+        let status = current.map { $0.status(at: now, schedule: settings.paceSchedule) }
+        let urgency = current.flatMap(quotaUrgency)
+        let refill = current.map { refillText($0, settings: settings, now: now) }
+        let missing = "Reading unavailable"
+        let reading = (current ?? saved).map { "\($0.displayedRoundedPercent(showUsed: settings.showUsedPercent))% \(unit)" } ?? missing
+        let paceHelp = settings.showPaceTick ? target.map { "The tick marks \($0)% \(unit) at even pace." } : nil
+        let tooltip = [reading, savedAt, paceHelp, settings.showResetTime ? refill : nil].compactMap { $0 }.joined(separator: " ")
+        let windowTitle = metric.map { "\($0.label), \($0.shortWindow)" } ?? (weekly ? "Weekly" : "Session")
 
         Button {
             model.openAccount(quota.id, provider: quota.provider)
         } label: {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(cached ? "\(name) · Cached" : name)
+                    Text(cached != nil ? "\(name) · Cached" : name)
                         .studioHeading(12)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    if known {
+                    if current != nil || saved != nil {
                         Text(reading)
                             .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                             .foregroundStyle(urgency == nil ? StudioTheme.ink : StudioTheme.hot)
@@ -505,33 +521,35 @@ private struct OverviewAccountWindow: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).foregroundStyle(StudioTheme.sub)
                 }
-                if showWindow {
+                if let metric, metric.label != representative?.label || metric.shortWindow != representative?.shortWindow {
                     Text("\(metric.label) · \(metric.shortWindow)")
                         .font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                 }
-                if known {
-                    StudioMeter(metric: metric, settings: settings, now: now, height: 5)
+                if let current {
+                    StudioMeter(metric: current, settings: settings, now: now, height: 5)
                         .accessibilityHidden(true)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if settings.showResetTime {
+                        if settings.showResetTime, let refill {
                             Text(refill).foregroundStyle(StudioTheme.sub).monospacedDigit()
                         }
                         Spacer(minLength: 0)
                         if let urgency {
                             Text(urgency).foregroundStyle(StudioTheme.hot).fontWeight(.semibold)
-                        } else if settings.showPaceLabels {
+                        } else if settings.showPaceLabels, let status {
                             Text(status.label).foregroundStyle(status.ink)
                         }
                     }
                     .font(.system(size: 11))
-                    if settings.showPaceTick {
+                    if settings.showPaceTick, let target {
                         Text("\(target)% \(unit) at even pace")
                             .font(.system(size: 11)).foregroundStyle(StudioTheme.sub).monospacedDigit()
                             .opacity(focused || hovering ? 1 : 0)
                             .accessibilityHidden(true)
                     }
+                } else if let savedAt {
+                    Text(savedAt).font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                 } else {
-                    Text("Reading unavailable").font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
+                    Text(missing).font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -548,13 +566,13 @@ private struct OverviewAccountWindow: View {
         .focused($focused)
         .onHover { hovering = $0 }
         .help(tooltip)
-        .accessibilityLabel("\(quota.provider.displayName), \(name), \(metric.label), \(metric.shortWindow)")
+        .accessibilityLabel("\(quota.provider.displayName), \(name), \(windowTitle)")
         .accessibilityValue([
-            reading, cached ? (stale.map { "Cached, \($0)" } ?? "Cached") : "",
-            known && settings.showResetTime ? refill : "",
-            known ? urgency ?? (settings.showPaceLabels ? status.label : "") : "",
+            reading, savedAt ?? cached,
+            settings.showResetTime ? refill : nil,
+            urgency ?? (settings.showPaceLabels ? status?.label : nil),
             paceHelp
-        ].filter { !$0.isEmpty }.joined(separator: ", "))
+        ].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens account details")
     }
 }
