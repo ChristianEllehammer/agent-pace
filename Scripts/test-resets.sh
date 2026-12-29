@@ -17,9 +17,26 @@ sources=(
     App/ResetAdvice.swift
 )
 
-for suite in evidence forecast advice; do
+if [[ $# -eq 0 ]]; then
+    set -- evidence forecast advice studio
+fi
+
+for suite in "$@"; do
     binary="$temp_dir/test-reset-$suite"
-    xcrun swiftc -parse-as-library -enable-bare-slash-regex -module-cache-path "$temp_dir/modules" \
-        "${sources[@]}" "Scripts/test-reset-$suite.swift" -o "$binary"
+    case "$suite" in
+        evidence|forecast|advice)
+            xcrun swiftc -parse-as-library -enable-bare-slash-regex -module-cache-path "$temp_dir/modules" \
+                "${sources[@]}" "Scripts/test-reset-$suite.swift" -o "$binary"
+            ;;
+        studio)
+            xcrun swiftc -j 6 -parse-as-library -enable-bare-slash-regex -D AGENTPACE_STUDIO_TESTS \
+                -module-cache-path "$temp_dir/modules" Shared/{SnapshotModel,SnapshotStore,StandaloneFetchers,WidgetViews}.swift \
+                App/*.swift Scripts/test-reset-studio.swift -o "$binary"
+            ;;
+        *)
+            printf 'Usage: %s [evidence|forecast|advice|studio ...]\n' "$0" >&2
+            exit 2
+            ;;
+    esac
     TMPDIR="$temp_dir" "$binary"
 done
