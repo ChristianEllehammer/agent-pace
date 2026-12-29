@@ -22,6 +22,8 @@ struct ProviderDetailPane: View {
                 tabs
                 identity.padding(.vertical, 16)
                 VStack(alignment: .leading,spacing: 15) {
+                    ResetCreditPanel(model: model, account: account, quota: quota)
+                        .id(account.id)
                     if provider.isCustom {
                         SettingsCard("Drop-in JSON") {
                             Text("Custom providers are discovered automatically from any valid `<id>.json` file in `~/.config/agentpace/providers`. Add optional `name`, `accent` (`#RRGGBB`), `statusPageURL`, or `dashboardURL` fields to customize how this provider appears.")
@@ -42,9 +44,15 @@ struct ProviderDetailPane: View {
                         }
                     }
                     if let quota {
-                        HStack(spacing: 14) {
-                            QuotaCard(model: model,quota: quota,weekly: false,detail: true)
-                            QuotaCard(model: model,quota: quota,weekly: true,detail: true)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 14) {
+                                quotaDetail(quota, weekly: false).frame(minWidth: 200)
+                                quotaDetail(quota, weekly: true).frame(minWidth: 200)
+                            }
+                            VStack(alignment: .leading, spacing: 14) {
+                                quotaDetail(quota, weekly: false)
+                                quotaDetail(quota, weekly: true)
+                            }
                         }
                     } else {
                         HStack {
@@ -54,6 +62,14 @@ struct ProviderDetailPane: View {
                             Button("Manage accounts") { model.managingAccounts.toggle() }.buttonStyle(StudioButton())
                         }.padding(18).studioPanel()
                     }
+                    Button {
+                        model.labAccountID = account.id
+                        model.pacingReturn = .provider(provider)
+                        model.selection = .pacing
+                    } label: { Label("Open in Pacing", systemImage: "chart.xyaxis.line") }
+                        .buttonStyle(StudioButton())
+                        .disabled((quota == nil && model.resetEvidence[account.id] == nil)
+                                  || !model.displaySettings.isProviderEnabled(provider))
                     if showGuide || quota == nil {
                         ProviderSetupCard(model: model,provider: provider,account: account,result: result) {
                             connectionAccount = account
@@ -64,12 +80,6 @@ struct ProviderDetailPane: View {
                         VStack(spacing: 15) {
                             SettingsCard("Provider alerts") {
                                 ProviderOverride(model: model,provider: provider)
-                                Button {
-                                    model.labAccountID = account.id
-                                    model.pacingReturn = .provider(provider)
-                                    model.selection = .pacing
-                                } label: { Label("Open in Pacing",systemImage: "chart.xyaxis.line") }
-                                    .buttonStyle(StudioButton()).disabled(quota == nil || !model.displaySettings.isProviderEnabled(provider))
                             }
                             SettingsCard("Account") {
                                 Button(model.managingAccounts ? "Hide accounts" : "Manage accounts") { model.managingAccounts.toggle() }.buttonStyle(.link)
@@ -124,7 +134,10 @@ struct ProviderDetailPane: View {
     private var tabs: some View {
         FlowLayout(spacing: 4) {
             ForEach(orderedProviders) { p in
-                Button { model.openAccount(model.studioSnapshot.quota(for: p)?.id ?? p.id,provider: p) } label: {
+                Button {
+                    let id = p == provider ? account.id : (model.studioSnapshot.quota(for: p)?.id ?? p.id)
+                    model.openAccount(id, provider: p)
+                } label: {
                     HStack(spacing: 6) {
                         ProviderIconView(provider: p,size: 17)
                         Text(p.displayName).font(.system(size: 12,weight: .medium)).lineLimit(1)
@@ -137,16 +150,55 @@ struct ProviderDetailPane: View {
         }.padding(3)
     }
 
+    private func quotaDetail(_ quota: ProviderQuota, weekly: Bool) -> some View {
+        let metric = weekly ? quota.weekly : quota.session
+        let now = model.clockNow
+        let known = quota.isKnown(metric, at: now)
+        let evenPace = Int(metric.effectiveTimeLeftPercent(at: now, schedule: model.displaySettings.paceSchedule).rounded())
+        let pace = "\(metric.roundedLeft)% remaining · \(evenPace)% at even pace"
+        return VStack(alignment: .leading, spacing: 6) {
+            if known {
+                QuotaCard(model: model, quota: quota, weekly: weekly, detail: true)
+                if metric.resetsAt != nil {
+                    Text(pace).studioResetNote()
+                        .padding(.leading, 14)
+                }
+            } else {
+                SettingsCard(model.resetEvidence[account.id]?.activeScope?.plan == .go && !weekly ? "Monthly" : metric.label) {
+                    Text("No current quota reading").studioHeading(16)
+                    Text("Refresh this account to check its remaining quota and next refill.").studioResetNote()
+                }
+            }
+        }
+        .help(known && metric.resetsAt != nil ? pace : "Current pace unavailable")
+    }
+
     private var identity: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                accountIdentity
+                Spacer(minLength: 0)
+                accountActions
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                accountIdentity
+                FlowLayout(spacing: 8) { accountActions }
+            }
+        }.buttonStyle(StudioButton())
+    }
+
+    private var accountIdentity: some View {
         HStack(spacing: 10) {
             ProviderIconView(provider: provider,size: 34)
             Text(provider.displayName).studioHeading(23)
             if accounts.count > 1 {
                 Picker("Account",selection: Binding(get: { account.id },set: { model.detailAccountID = $0 })) {
                     ForEach(accounts) { a in Text(a.shortName).tag(a.id) }
-                }.labelsHidden().frame(maxWidth: 148).fixedSize(horizontal: true, vertical: false)
+                }.labelsHidden().frame(maxWidth: 240)
+                    .accessibilityValue(account.shortName)
+                    .help(account.shortName)
             } else if let name = account.customName {
-                Text(name).font(.system(size: 13)).foregroundStyle(StudioTheme.sub).lineLimit(1)
+                Text(name).font(.system(size: 13)).foregroundStyle(StudioTheme.sub)
             }
             if !provider.isCustom {
                 Button {
@@ -155,23 +207,25 @@ struct ProviderDetailPane: View {
                     .help("Rename this account")
                     .accessibilityLabel("Rename \(account.displayName)")
             }
-            Spacer(minLength: 0)
-            if !provider.isCustom {
-                Button {
-                    model.nameRequest = AccountNameRequest(provider: provider, account: nil)
-                } label: { Label("Add account",systemImage: "plus") }
-                    .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
-            }
-            if let url = provider.usageDashboardURL {
-                Button { NSWorkspace.shared.open(url) } label: {
-                    HStack(spacing: 5) {
-                        Text("Usage dashboard")
-                        Image(systemName: "arrow.up.right")
-                    }
+        }
+    }
+
+    @ViewBuilder private var accountActions: some View {
+        if !provider.isCustom {
+            Button {
+                model.nameRequest = AccountNameRequest(provider: provider, account: nil)
+            } label: { Label("Add account",systemImage: "plus") }
+                .disabled(accounts.count >= ProviderAccountStore.maxAccountsPerProvider)
+        }
+        if let url = provider.usageDashboardURL {
+            Button { NSWorkspace.shared.open(url) } label: {
+                HStack(spacing: 5) {
+                    Text("Usage dashboard")
+                    Image(systemName: "arrow.up.right")
                 }
             }
-            if quota != nil { Button(showGuide ? "Hide guide" : "Setup guide") { showGuide.toggle() } }
-        }.buttonStyle(StudioButton()).lineLimit(1)
+        }
+        if quota != nil { Button(showGuide ? "Hide guide" : "Setup guide") { showGuide.toggle() } }
     }
 
     private var connection: some View {

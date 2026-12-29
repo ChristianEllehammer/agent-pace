@@ -1,0 +1,536 @@
+import SwiftUI
+
+enum StudioResetText {
+    static func date(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        if seconds < 60 { return "under 1 min" }
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .abbreviated
+        formatter.allowedUnits = seconds >= 86_400 ? [.day, .hour] : [.hour, .minute]
+        formatter.maximumUnitCount = 2
+        return formatter.string(from: seconds) ?? ""
+    }
+
+    static func expiry(_ expiry: ResetExpiry, now: Date) -> String {
+        switch expiry {
+        case .unknown: return "Expiry unknown"
+        case .none: return "No expiry"
+        case .deadline(let deadline):
+            if deadline <= now { return "Deadline passed · \(date(deadline))" }
+            return "Expires \(date(deadline)) · \(duration(deadline.timeIntervalSince(now))) left"
+        }
+    }
+
+    static func range(from: Date, through: Date) -> String {
+        from == through ? date(through) : "\(date(from)) – \(date(through))"
+    }
+}
+
+extension ResetWindow {
+    var studioTitle: String {
+        switch self {
+        case .session: "Session"
+        case .weekly: "Weekly"
+        case .monthly: "Monthly"
+        }
+    }
+}
+
+extension ResetCoverage {
+    var studioTitle: String {
+        switch self {
+        case .unknown: "Coverage unknown"
+        case .session: "Session"
+        case .weekly: "Weekly"
+        case .monthly: "Monthly"
+        case .sessionAndWeekly: "Session and Weekly"
+        case .fableWeekly: "Fable Weekly"
+        case .sessionAndFableWeekly: "Session and Fable Weekly"
+        }
+    }
+}
+
+extension ResetPlan {
+    var studioTitle: String {
+        switch self {
+        case .unknown: "Plan unknown"
+        case .go: "Go"
+        case .pro100: "Pro 100"
+        case .pro200: "Pro 200"
+        case .pro500: "Pro 500"
+        case .businessStandard: "Business Standard"
+        case .businessPremium: "Business Premium"
+        case .max5x: "Max 5×"
+        case .max20x: "Max 20×"
+        default: rawValue.capitalized
+        }
+    }
+}
+
+extension ResetHistoryEvent {
+    var studioTitle: String {
+        switch kind {
+        case .scheduledRenewal: "Scheduled refill"
+        case .observedRefill: "Refill observed"
+        case .providerRefill: "Automatic refill confirmed"
+        case .grant: "Credit granted"
+        case .confirmedUse: "Credit use confirmed"
+        case .expiration: "Credit deadline passed"
+        }
+    }
+
+    var studioSource: String {
+        switch source {
+        case .codexAppServer: "Codex app server"
+        case .claudeCode: "Claude Code"
+        case .claudeOAuth: "Claude usage"
+        case .claudeStatusLine: "Claude status line"
+        case .scheduledWindow: "Provider refill schedule"
+        case .manual: "Recorded locally"
+        case .knownDeadline: "Known credit deadline"
+        }
+    }
+}
+
+struct ResetCreditPanel: View {
+    @ObservedObject var model: StudioViewModel
+    let account: ProviderAccount
+    let quota: ProviderQuota?
+    @State private var edit: ResetLocalEdit?
+    @State private var showDetails = false
+
+    private var now: Date { model.clockNow }
+    private var evidence: ResetAccountEvidence? { model.resetEvidence[account.id] }
+    private var manual: [ResetCredit] { evidence?.manualCredits(at: now) ?? [] }
+    private var canEdit: Bool {
+        model.resetHistoryStore != nil && model.displaySettings.isProviderEnabled(account.provider)
+            && evidence?.activeScope != nil
+    }
+
+    var body: some View {
+        SettingsCard("Reset credits") {
+            if ResetProfileKey(account: account) == nil {
+                Text("Reset credit data is unavailable for \(account.provider.displayName).")
+                    .studioResetNote()
+            } else {
+                summary
+                if let scope = evidence?.activeScope {
+                    if account.provider == .claude {
+                        HStack(spacing: 8) {
+                            Text(scope.plan.studioTitle).studioResetNote()
+                            if canEdit {
+                                Button("Claude plan or login…") { edit = .claudePlan }
+                                    .buttonStyle(.link)
+                            }
+                        }
+                    }
+                    if canEdit {
+                        if let edit {
+                            StudioRule()
+                            ResetLocalEditor(model: model, account: account, scope: scope, edit: edit) {
+                                self.edit = nil
+                            }.id(edit.id)
+                        } else {
+                            Button("Record a grant…") { edit = .grant }
+                                .buttonStyle(StudioButton())
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: evidence?.activeScope) { _, _ in edit = nil; showDetails = false }
+        .onChange(of: canEdit) { _, allowed in if !allowed { edit = nil } }
+    }
+
+    @ViewBuilder private var summary: some View {
+        let details = evidence?.providerCreditDetails(at: now) ?? []
+        switch evidence?.providerCredits {
+        case .current(let check), .stale(let check):
+            if case .current = evidence?.providerCredits, check.isFresh(at: now), let count = check.availableCount {
+                let revisedDetails = check.detailCompleteness == .complete && details.count != count
+                if count == 0 {
+                    Label("0 credits available", systemImage: "ticket").studioHeading(16)
+                } else if revisedDetails {
+                    Label("\(count) reported at check", systemImage: "ticket").studioHeading(16)
+                    Text("\(details.count) still listed locally after deadlines and recorded uses. Check the provider for the current balance.")
+                        .studioResetNote()
+                } else {
+                    Label(count == 1 ? "1 credit available" : "\(count) credits available", systemImage: "ticket")
+                        .studioHeading(16)
+                }
+                checkTime(check.checkedAt)
+                if count > 0 {
+                    if check.detailCompleteness != .complete {
+                        Text(check.detailCompleteness == .partial
+                             ? "Partial details · \(details.count) listed locally"
+                             : "Credit details unavailable")
+                            .studioResetNote()
+                    }
+                    if !details.isEmpty {
+                        let coverage = Set(details.map(\.coverage))
+                        Text(coverage.map(\.studioTitle).sorted().joined(separator: " · ")).studioResetNote()
+                    }
+                    if !revisedDetails || !details.isEmpty { expirySummary(details) }
+                }
+            } else {
+                Label("Credit check is stale", systemImage: "clock").studioHeading(16)
+                if let count = check.availableCount { Text("Last reported balance · \(count)").studioResetNote() }
+                checkTime(check.checkedAt)
+            }
+        case .manualOnly:
+            Label("Provider balance unavailable", systemImage: "ticket").studioHeading(16)
+            Text(account.provider == .claude
+                 ? "Claude credit balances are tracked manually."
+                 : "This account has no configured Codex CLI profile for a credit check.")
+                .studioResetNote()
+        case .credentialAccessDisabled:
+            Label("Credit checks are disabled", systemImage: "ticket").studioHeading(16)
+        case .unavailable(let checkedAt):
+            Label("Provider balance unavailable", systemImage: "ticket").studioHeading(16)
+            checkTime(checkedAt)
+        case .unchecked, nil:
+            Label("Credit balance unknown", systemImage: "ticket").studioHeading(16)
+            Text("No provider credit check is available yet.").studioResetNote()
+        }
+
+        if !manual.isEmpty {
+            Label(manual.count == 1 ? "1 credit recorded manually" : "\(manual.count) credits recorded manually",
+                  systemImage: "pencil.line").studioHeading(13)
+            ForEach(manual) { credit in
+                Text("\(credit.coverage.studioTitle) · \(StudioResetText.expiry(credit.expiry, now: now))")
+                    .studioResetNote()
+            }
+        }
+
+        if !details.isEmpty || (canEdit && !manual.isEmpty) {
+            DisclosureGroup("Credit details", isExpanded: $showDetails) {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(details + manual) { credit in creditRow(credit) }
+                }.padding(.top, 8)
+            }
+        }
+    }
+
+    private func checkTime(_ date: Date) -> some View {
+        Text("Balance checked \(StudioResetText.date(date))").studioResetNote()
+    }
+
+    @ViewBuilder private func expirySummary(_ details: [ResetCredit]) -> some View {
+        switch evidence?.providerExpiry(at: now) {
+        case .nearestKnown(let deadline):
+            Text("Nearest known deadline · \(StudioResetText.expiry(.deadline(deadline), now: now))")
+                .studioResetNote()
+            let windows = details.filter { $0.expiry.date == deadline }.reduce(into: Set<ResetWindow>()) {
+                $0.formUnion($1.coverage.windows)
+            }
+            if !windows.isEmpty {
+                let notes = ResetWindow.allCases.filter(windows.contains).compactMap { window -> String? in
+                    guard let refill = scheduledRefill(for: window) else { return nil }
+                    let schedule = "\(window.studioTitle) refill \(StudioResetText.date(refill))"
+                    if deadline == refill { return "\(schedule) · Same time as expiry" }
+                    let order = deadline < refill ? "before" : "after"
+                    let interval = StudioResetText.duration(abs(refill.timeIntervalSince(deadline)))
+                    return "\(schedule) · Expiry \(interval) \(order)"
+                }
+                ForEach(notes, id: \.self) { Text($0).studioResetNote() }
+            }
+        case .noExpiry: Text("No expiry on the listed credits").studioResetNote()
+        case .unknown, .unavailable: Text("Expiry unknown").studioResetNote()
+        case .noneAvailable, nil: EmptyView()
+        }
+    }
+
+    private func scheduledRefill(for window: ResetWindow) -> Date? {
+        guard let quota, !model.isCached(quota) else { return nil }
+        let metric = window == .weekly ? quota.weekly : quota.session
+        // Codex Go uses the primary slot for its monthly window.
+        let primaryIsMonthly = evidence?.activeScope?.provider == .codex && evidence?.activeScope?.plan == .go
+        guard window == .weekly || (window == .monthly) == primaryIsMonthly,
+              quota.isKnown(metric, at: now), let refill = metric.resetsAt, refill > now else { return nil }
+        return refill
+    }
+
+    private func creditRow(_ credit: ResetCredit) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(credit.coverage.studioTitle).font(.system(size: 12, weight: .medium))
+            Text(StudioResetText.expiry(credit.expiry, now: now)).studioResetNote()
+            if let grantedAt = credit.grantedAt {
+                Text("Granted \(StudioResetText.date(grantedAt))").studioResetNote()
+            }
+            if credit.source == .manual { Text("Recorded locally").studioResetNote() }
+            if canEdit {
+                Button("Mark used…") { edit = .used(credit) }
+                    .buttonStyle(.link)
+                    .accessibilityLabel("Mark \(credit.coverage.studioTitle) credit used")
+            }
+        }
+    }
+}
+
+enum ResetLocalEdit {
+    case grant
+    case used(ResetCredit)
+    case observed(ResetHistoryEvent)
+    case claudePlan
+
+    var id: String {
+        switch self {
+        case .grant: "grant"
+        case .used(let credit): "used-\(credit.id)"
+        case .observed(let event): "observed-\(event.id)"
+        case .claudePlan: "claude-plan"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .grant: "Record a reset grant"
+        case .used: "Mark a credit used"
+        case .observed: "Confirm what caused this refill"
+        case .claudePlan: "Claude plan and login"
+        }
+    }
+}
+
+struct ResetLocalEditor: View {
+    @ObservedObject var model: StudioViewModel
+    let account: ProviderAccount
+    let scope: ResetScope
+    let edit: ResetLocalEdit
+    let onClose: () -> Void
+    @State private var coverage: ResetCoverage = .unknown
+    @State private var plan: ResetPlan
+    @State private var newLogin = false
+    @State private var enteredAt: Date
+    @State private var deadline: Date
+    @State private var expiryChoice: ExpiryChoice = .unknown
+    @State private var classification: ResetHistoryEvent.Kind?
+    @State private var linkedCreditID: String?
+    @State private var error: String?
+    @State private var submission: Submission?
+    @FocusState private var coverageFocused: Bool
+
+    private enum ExpiryChoice: String, CaseIterable {
+        case unknown = "Unknown"
+        case none = "No expiry"
+        case deadline = "Known deadline"
+    }
+
+    private enum Change: Sendable {
+        case grant(ResetCoverage, ResetExpiry, Date)
+        case confirmation(ResetHistoryEvent.Kind, ResetCoverage, Date, Date, creditID: String?, observationID: ResetHistoryEvent.ID?)
+        case plan(ResetPlan, newLogin: Bool)
+    }
+
+    private struct Submission: Sendable, Identifiable {
+        let id = UUID()
+        let store: ResetHistoryStore
+        let account: ProviderAccount
+        let scope: ResetScope
+        let credentialUseAllowed: Bool
+        let change: Change
+
+        func write() throws {
+            try Task.checkCancellation()
+            let now = Date()
+            let current = try store.evidence(for: account, credentialUseAllowed: credentialUseAllowed, at: now)
+            guard current?.activeScope == scope else { throw ResetHistoryError.scopeChanged }
+            try Task.checkCancellation()
+            switch change {
+            case .grant(let coverage, let expiry, let date):
+                _ = try store.recordManualGrant(in: scope, id: id, coverage: coverage,
+                                                expiry: expiry, grantedAt: date, now: now)
+            case .confirmation(let kind, let coverage, let from, let through, let creditID, let observationID):
+                try store.confirm(in: scope, kind: kind, id: id, coverage: coverage, from: from, through: through,
+                                  creditID: creditID, observationID: observationID, now: now)
+            case .plan(let plan, let newLogin):
+                _ = try store.configureClaudeAccount(account, plan: plan, newLogin: newLogin, at: now, expectedScope: scope)
+            }
+        }
+    }
+
+    init(model: StudioViewModel, account: ProviderAccount, scope: ResetScope, edit: ResetLocalEdit, onClose: @escaping () -> Void) {
+        self.model = model
+        self.account = account
+        self.scope = scope
+        self.edit = edit
+        self.onClose = onClose
+        _plan = State(initialValue: scope.plan)
+        _enteredAt = State(initialValue: model.clockNow)
+        _deadline = State(initialValue: model.clockNow.addingTimeInterval(86_400))
+    }
+
+    private var linkableCredits: [ResetCredit] {
+        guard case .observed(let event) = edit, classification == .confirmedUse,
+              let history = model.resetEvidence[account.id]?.activeHistory, history.scope == scope else { return [] }
+        return history.credits.compactMap { row in
+            let credit = row.credit
+            guard row.confirmedUsedAt == nil, (credit.grantedAt ?? row.firstSeenAt) <= event.through,
+                  !credit.expiry.hasPassed(at: event.from),
+                  event.coverage.windows.isSubset(of: credit.coverage.windows) else { return nil }
+            return credit
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(edit.title).studioHeading(13)
+            Text(account.displayName).studioResetNote()
+            switch edit {
+            case .grant:
+                Picker("Coverage", selection: $coverage) {
+                    ForEach(ResetCoverage.allCases.filter { scope.provider == .claude || ($0 != .fableWeekly && $0 != .sessionAndFableWeekly) }, id: \.self) {
+                        Text($0.studioTitle).tag($0)
+                    }
+                }.focused($coverageFocused)
+                DatePicker("Granted at", selection: $enteredAt, displayedComponents: [.date, .hourAndMinute])
+                Picker("Expiry", selection: $expiryChoice) {
+                    ForEach(ExpiryChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if expiryChoice == .deadline {
+                    DatePicker("Deadline", selection: $deadline, displayedComponents: [.date, .hourAndMinute])
+                }
+            case .used(let credit):
+                Text("Record a credit you already used in the provider.").studioResetNote()
+                Text("\(credit.coverage.studioTitle) · \(StudioResetText.expiry(credit.expiry, now: model.clockNow))")
+                    .studioResetNote()
+                DatePicker("Used at", selection: $enteredAt, displayedComponents: [.date, .hourAndMinute])
+            case .observed(let event):
+                Text(StudioResetText.range(from: event.from, through: event.through)).studioResetNote()
+                Picker("Cause", selection: $classification) {
+                    Text("Choose a confirmed cause").tag(nil as ResetHistoryEvent.Kind?)
+                    Text("Provider refilled automatically").tag(Optional(ResetHistoryEvent.Kind.providerRefill))
+                    Text("I used a reset credit").tag(Optional(ResetHistoryEvent.Kind.confirmedUse))
+                }.onChange(of: classification) { _, _ in linkedCreditID = nil }
+                if !linkableCredits.isEmpty {
+                    Picker("Credit used", selection: $linkedCreditID) {
+                        Text("Credit unidentified").tag(nil as String?)
+                        ForEach(linkableCredits) { credit in
+                            let detail = credit.grantedAt.map { "Granted \(StudioResetText.date($0))" }
+                                ?? StudioResetText.expiry(credit.expiry, now: model.clockNow)
+                            Text("\(credit.coverage.studioTitle) · \(detail)").tag(Optional(credit.id))
+                        }
+                    }
+                }
+            case .claudePlan:
+                Picker("Current plan", selection: $plan) {
+                    ForEach([ResetPlan.unknown, .free, .pro, .max, .max5x, .max20x, .ultra, .team, .enterprise], id: \.self) {
+                        Text($0.studioTitle).tag($0)
+                    }
+                }
+                Toggle("This profile is signed into a different Claude account", isOn: $newLogin)
+                if newLogin { Text("Future readings will start a separate local history.").studioResetNote() }
+            }
+
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(StudioTheme.hot)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button(action: submit) {
+                    Text(submission == nil ? "Save record" : "Saving…").frame(minWidth: 72)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(isIncomplete || submission != nil)
+                Button("Cancel", action: onClose).buttonStyle(StudioButton())
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(submission != nil)
+            }
+        }
+        .onAppear { if case .grant = edit { coverageFocused = true } }
+        .task(id: submission?.id) {
+            if let submission { await save(submission) }
+        }
+    }
+
+    private var isIncomplete: Bool {
+        switch edit {
+        case .observed: classification == nil
+        case .claudePlan: plan == scope.plan && !newLogin
+        default: false
+        }
+    }
+
+    private func submit() {
+        guard submission == nil else { return }
+        guard let store = model.resetHistoryStore,
+              model.enabledAccounts.contains(where: { $0.id == account.id && ResetProfileKey(account: $0) == scope.profile }),
+              model.resetEvidence[account.id]?.activeScope == scope else {
+            error = "This account has changed or is read-only. Reopen its reset controls."
+            return
+        }
+        let now = Date()
+        let change: Change
+        switch edit {
+        case .grant:
+            guard enteredAt <= now, expiryChoice != .deadline || deadline > enteredAt else {
+                error = "Choose a grant time in the past and a deadline after the grant."
+                return
+            }
+            let expiry: ResetExpiry = switch expiryChoice {
+            case .unknown: .unknown
+            case .none: .none
+            case .deadline: .deadline(deadline)
+            }
+            change = .grant(coverage, expiry, enteredAt)
+        case .used(let credit):
+            guard enteredAt <= now, credit.grantedAt.map({ $0 <= enteredAt }) ?? true,
+                  !credit.expiry.hasPassed(at: enteredAt) else {
+                error = "Choose a use time after the grant, before expiry and no later than now."
+                return
+            }
+            change = .confirmation(.confirmedUse, credit.coverage, enteredAt, enteredAt, creditID: credit.id, observationID: nil)
+        case .observed(let event):
+            guard let classification else { return }
+            let linked = linkableCredits.first { $0.id == linkedCreditID }
+            guard linkedCreditID == nil || linked != nil else {
+                error = "The selected credit changed. Choose an available record before saving."
+                return
+            }
+            change = .confirmation(classification, linked?.coverage ?? event.coverage, event.from, event.through,
+                                   creditID: linked?.id, observationID: event.id)
+        case .claudePlan:
+            change = .plan(plan, newLogin: newLogin)
+        }
+        error = nil
+        submission = Submission(store: store, account: account, scope: scope,
+                                credentialUseAllowed: model.fetchPreferences.credentialUseAllowed, change: change)
+    }
+
+    private func save(_ request: Submission) async {
+        guard !Task.isCancelled, model.resetHistoryStore != nil else { return }
+        let work = Task.detached(priority: .userInitiated) { try request.write() }
+        defer {
+            if !Task.isCancelled && submission?.id == request.id { submission = nil }
+        }
+        do {
+            try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+            model.reloadResetEvidence()
+            guard !Task.isCancelled, submission?.id == request.id else { return }
+            onClose()
+        } catch {
+            guard !Task.isCancelled, submission?.id == request.id else { return }
+            switch error {
+            case ResetHistoryError.scopeChanged:
+                self.error = "The account or plan changed. Reopen its reset controls."
+                model.reloadResetEvidence()
+            case ResetHistoryError.invalidEvidence:
+                self.error = "This record was rejected. Check the dates or reopen the latest history before trying again."
+                model.reloadResetEvidence()
+            default:
+                self.error = "Couldn’t save to local reset history. Try again after refreshing the account."
+            }
+        }
+    }
+
+}
+
+extension View {
+    func studioResetNote() -> some View {
+        font(.system(size: 12))
+            .foregroundStyle(StudioTheme.sub)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
