@@ -943,6 +943,25 @@ public enum SnapshotStore {
         }
     }
 
+    #if os(macOS)
+    @discardableResult
+    static func updateStudioSnapshot(
+        at dst: URL, now: Date, forceWrite: Bool = false,
+        _ update: (PaceSnapshot?) -> PaceSnapshot?
+    ) throws -> Bool {
+        try withSnapshotLock(for: dst) {
+            let existing = readBoundedRegularFile(at: dst).flatMap { decodeNormalized(data: $0, now: now) }
+            guard let next = update(existing) else {
+                guard existing != nil else { return false }
+                try FileManager.default.removeItem(at: dst)
+                invalidateCachedSnapshot(at: dst)
+                return true
+            }
+            return try writeLocked(encodeNormalized(next), to: dst, forceWrite: forceWrite)
+        }
+    }
+    #endif
+
     public static func removeSnapshot() {
         #if os(macOS)
         let dst = SnapshotPaths.hostNormalizedSnapshotURL

@@ -554,7 +554,8 @@ public enum StandaloneQuotaFetcher {
         preferences: FetchPreferences,
         now: Date,
         forceRefresh: Bool,
-        excludesCachedQuota: Bool
+        excludesCachedQuota: Bool,
+        excludesLegacyDropIn: Bool
     ) async -> ProviderFetchResult {
         // Custom providers are fed exclusively by their drop-in JSON file.
         if account.provider.isCustom {
@@ -599,7 +600,7 @@ public enum StandaloneQuotaFetcher {
         let native = await fetchNative(account: account, preferences: preferences, now: now,
                                      forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota)
         if native.quota != nil { return native }
-        if !excludesCachedQuota, let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+        if !excludesLegacyDropIn, let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
             var result = ProviderFetchResult(
                 provider: account.provider,
                 accountID: account.id,
@@ -702,6 +703,7 @@ public enum StandaloneQuotaFetcher {
         forceRefresh: Bool = false,
         accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults(),
         excludingCachedAccountIDs: Set<String>,
+        excludingUnboundInputsAccountIDs: Set<String>? = nil,
         onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
         if AppVariant.isDev { return (.unavailable, []) }
@@ -724,6 +726,7 @@ public enum StandaloneQuotaFetcher {
         let existingIDs = Set(accounts.map(\.id))
         let accountList = (accounts + customAccounts.filter { !existingIDs.contains($0.id) })
             .filter { displaySettings.isProviderEnabled($0.provider) }
+        let excludesLegacyDropIn = excludingUnboundInputsAccountIDs ?? excludingCachedAccountIDs
 
         let rawResults: [ProviderFetchResult] = await withTaskGroup(of: ProviderFetchResult.self) { group in
             for account in accountList {
@@ -737,7 +740,8 @@ public enum StandaloneQuotaFetcher {
                         excludesCachedQuota: excludingCachedAccountIDs.contains(account.id)
                     ) { account, prefs, date in
                         await fetchAccount(account, preferences: prefs, now: date, forceRefresh: forceRefresh,
-                                           excludesCachedQuota: excludingCachedAccountIDs.contains(account.id))
+                                           excludesCachedQuota: excludingCachedAccountIDs.contains(account.id),
+                                           excludesLegacyDropIn: excludesLegacyDropIn.contains(account.id))
                     }
                 }
             }
@@ -1958,21 +1962,8 @@ public enum StandaloneQuotaFetcher {
         let accountLabel = account.isDefault ? nil : account.displayName
 
         // 1. Zero-credential local statusline cache (`~/.config/agentpace/claude-usage.json`) if fresh (<10 min)
-        if let cached = loadClaudeLocalCache(at: sources.localCache, account: account, now: now) {
-            if cached.hasValidTiming(at: now) {
-                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                return ProviderFetchResult(
-                    provider: .claude,
-                    accountID: accountID,
-                    accountLabel: accountLabel,
-                    quota: cached,
-                    source: .claudeLocalCache,
-                    elapsedMs: ms,
-                    note: nil
-                )
-            }
-            logger.warning("Skipping invalid Claude usage cache timing.")
-        }
+        if let cached = claudeStatusLineResult(account: account, sources: sources, now: now, lastKnown: false,
+                                              startedAt: start) { return cached }
 
         // 2. Claude Code's own usage report, which works however the user runs Claude Code.
         if preferences.credentialUseAllowed, sources.credentialFile != nil,
@@ -2012,20 +2003,8 @@ public enum StandaloneQuotaFetcher {
 
         // 4. Nothing newer is available right now, so the account
         // keeps its last known values until the weekly window resets.
-        if let lastKnown = loadClaudeLocalCache(at: sources.localCache, account: account, now: now, maxAge: 7 * 86_400),
-           lastKnown.hasValidTiming(at: now),
-           let weeklyReset = lastKnown.weekly.resetsAt, weeklyReset > now {
-            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            return ProviderFetchResult(
-                provider: .claude,
-                accountID: accountID,
-                accountLabel: accountLabel,
-                quota: lastKnown,
-                source: .claudeLocalCache,
-                elapsedMs: ms,
-                note: "Last known Claude Code values"
-            )
-        }
+        if let cached = claudeStatusLineResult(account: account, sources: sources, now: now, lastKnown: true,
+                                              startedAt: start) { return cached }
 
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
         return ProviderFetchResult(
@@ -2038,6 +2017,23 @@ public enum StandaloneQuotaFetcher {
             note: preferences.effectiveClaudeOAuth && sources.permitsPrimaryKeychain
                 ? "Click Authorize Claude Keychain in Settings" : "No fresh Claude usage cache found"
         )
+    }
+
+    static func claudeStatusLineResult(
+        account: ProviderAccount, sources: ClaudeSources, now: Date, lastKnown: Bool, startedAt: CFAbsoluteTime? = nil
+    ) -> ProviderFetchResult? {
+        let start = startedAt ?? CFAbsoluteTimeGetCurrent()
+        guard let quota = loadClaudeLocalCache(at: sources.localCache, account: account, now: now,
+                                               maxAge: lastKnown ? 7 * 86_400 : claudeUsageInterval) else { return nil }
+        guard quota.hasValidTiming(at: now) else {
+            logger.warning("Skipping invalid Claude usage cache timing.")
+            return nil
+        }
+        guard !lastKnown || quota.weekly.resetsAt.map({ $0 > now }) == true else { return nil }
+        return ProviderFetchResult(provider: .claude, accountID: account.id,
+                                   accountLabel: account.isDefault ? nil : account.displayName, quota: quota,
+                                   source: .claudeLocalCache, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+                                   note: lastKnown ? "Last known Claude Code values" : nil)
     }
 
     private static func readClaudeOAuthTokenFromLocalFile(at url: URL?) -> String? {

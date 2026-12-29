@@ -28,20 +28,24 @@ struct StudioAccountQuota: Identifiable {
             self.init(quota, model: model)
         } else if let partial = model.studioPartialQuota(for: account.id) {
             let expected = model.studioResetEvidence(for: account.id)?.activeScope.flatMap(ResetAdvice.expectedWindows)
+                ?? model.studioReplacementWindows(for: account.id)
             self.init(account: account, partial: partial, expectedWindows: expected)
+        } else if let windows = model.studioReplacementWindows(for: account.id) {
+            let expected = model.studioResetEvidence(for: account.id)?.activeScope.flatMap(ResetAdvice.expectedWindows) ?? windows
+            self.init(account: account, partial: nil, expectedWindows: expected)
         } else {
             return nil
         }
     }
 
-    private init(account: ProviderAccount, partial: CodexPartialQuota, expectedWindows: Set<ResetWindow>?) {
+    private init(account: ProviderAccount, partial: CodexPartialQuota?, expectedWindows: Set<ResetWindow>?) {
         id = account.id
         provider = account.provider
         name = account.shortName
         title = account.accountDisplayTitle
         full = nil
         self.partial = partial
-        isCached = !partial.source.isStandalone
+        isCached = partial.map { !$0.source.isStandalone } ?? false
         self.expectedWindows = expectedWindows
     }
 
@@ -68,6 +72,9 @@ struct StudioAccountQuota: Identifiable {
 
     func isStale(at now: Date) -> Bool {
         if let partial { return !(0...45 * 60).contains(now.timeIntervalSince(partial.observedAt)) }
+        if provider == .claude, isCached, let observedAt {
+            return now.timeIntervalSince(observedAt) >= StandaloneQuotaFetcher.claudeUsageInterval
+        }
         return full?.staleAge(at: now) != nil
     }
 
@@ -98,7 +105,8 @@ struct StudioAccountQuota: Identifiable {
     }
 
     func cachedDescription(at now: Date) -> String? {
-        if let age = full?.staleAge(at: now), partial == nil { return "Cached, \(age)" }
+        let threshold = provider == .claude && isCached ? StandaloneQuotaFetcher.claudeUsageInterval : 45 * 60
+        if let age = full?.staleAge(at: now, threshold: threshold), partial == nil { return "Cached, \(age)" }
         return isCached || isStale(at: now) ? "Cached" : nil
     }
 }
