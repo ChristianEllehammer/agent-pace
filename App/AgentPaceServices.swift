@@ -423,17 +423,21 @@ enum MenuBarLabelRenderer {
 
         let showUsed = displaySettings.showUsedPercent
         let schedule = displaySettings.paceSchedule
-        let sPct = "\(quota.session.displayedRoundedPercent(showUsed: showUsed))%"
-        let wPct = "\(quota.weekly.displayedRoundedPercent(showUsed: showUsed))%"
-        let sDelta = quota.session.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: now, schedule: schedule)
-        let wDelta = quota.weekly.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: now, schedule: schedule)
-        let sStatus = quota.session.status(at: now, schedule: schedule)
-        let wStatus = quota.weekly.status(at: now, schedule: schedule)
+        func reading(_ metric: QuotaWindowMetrics) -> (percent: String, delta: String?) {
+            guard quota.isKnown(metric, at: now) else { return ("—", nil) }
+            let percent = "\(metric.displayedRoundedPercent(showUsed: showUsed))%"
+            let delta = prefs.showPaceDelta
+                ? metric.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: now, schedule: schedule)
+                : nil
+            return (percent, delta)
+        }
+        let session = reading(quota.session)
+        let weekly = reading(quota.weekly)
 
         if prefs.style == .singleLine {
             let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primaryColor]
-            let text = prefs.showPaceDelta ? "\(sPct) · \(wPct) \(wDelta)" : "\(sPct) · \(wPct)"
+            let text = "\(session.percent) · \(weekly.percent)" + (weekly.delta.map { " \($0)" } ?? "")
             let attrStr = NSAttributedString(string: text, attributes: attrs)
             let textSize = attrStr.size()
             let totalWidth = ceil(iconSize + 5 + textSize.width + 4)
@@ -449,41 +453,32 @@ enum MenuBarLabelRenderer {
         let pctAttrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: primaryColor]
         let deltaAttrs: [NSAttributedString.Key: Any] = [.font: lineFont, .foregroundColor: secondaryColor]
 
-        let sPctStr = NSAttributedString(string: sPct, attributes: pctAttrs)
-        let wPctStr = NSAttributedString(string: wPct, attributes: pctAttrs)
-        let sDeltaStr = NSAttributedString(string: sDelta, attributes: deltaAttrs)
-        let wDeltaStr = NSAttributedString(string: wDelta, attributes: deltaAttrs)
+        let sPctStr = NSAttributedString(string: session.percent, attributes: pctAttrs)
+        let wPctStr = NSAttributedString(string: weekly.percent, attributes: pctAttrs)
+        let sDeltaStr = session.delta.map { NSAttributedString(string: $0, attributes: deltaAttrs) }
+        let wDeltaStr = weekly.delta.map { NSAttributedString(string: $0, attributes: deltaAttrs) }
 
         let maxPctW = max(sPctStr.size().width, wPctStr.size().width)
-        let pillW: CGFloat = prefs.showPaceDelta ? 4.5 : 0
-        let maxDeltaW: CGFloat = prefs.showPaceDelta ? max(sDeltaStr.size().width, wDeltaStr.size().width) : 0
+        let maxDeltaW = max(sDeltaStr?.size().width ?? 0, wDeltaStr?.size().width ?? 0)
+        let paceWidth: CGFloat = sDeltaStr == nil && wDeltaStr == nil ? 0 : 9.5 + maxDeltaW
         let textX: CGFloat = iconSize + 5
-        let totalWidth = ceil(textX + maxPctW + (prefs.showPaceDelta ? (2.5 + pillW + 2.5 + maxDeltaW) : 0) + 2)
+        let totalWidth = ceil(textX + maxPctW + paceWidth + 2)
 
         return makeBitmapImage(size: NSSize(width: totalWidth, height: barHeight)) {
             iconImg?.draw(in: NSRect(x: 0.5, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
 
-            // Line 1 (top = Session)
-            let topY: CGFloat = 11.0
-            sPctStr.draw(at: NSPoint(x: textX, y: topY))
-            if prefs.showPaceDelta {
+            func drawLine(_ percent: NSAttributedString, delta: NSAttributedString?, metric: QuotaWindowMetrics, y: CGFloat) {
+                percent.draw(at: NSPoint(x: textX, y: y))
+                guard let delta else { return }
                 let pillX = textX + maxPctW + 2.5
-                let pillRect = NSRect(x: pillX, y: topY + 2.0, width: 3.0, height: 7.5)
-                barColor(for: sStatus).setFill()
+                let pillRect = NSRect(x: pillX, y: y + 2.0, width: 3.0, height: 7.5)
+                barColor(for: metric.status(at: now, schedule: schedule)).setFill()
                 NSBezierPath(roundedRect: pillRect, xRadius: 1.2, yRadius: 1.2).fill()
-                sDeltaStr.draw(at: NSPoint(x: pillX + 5.0, y: topY))
+                delta.draw(at: NSPoint(x: pillX + 5.0, y: y))
             }
 
-            // Line 2 (bottom = Weekly)
-            let botY: CGFloat = 0.5
-            wPctStr.draw(at: NSPoint(x: textX, y: botY))
-            if prefs.showPaceDelta {
-                let pillX = textX + maxPctW + 2.5
-                let pillRect = NSRect(x: pillX, y: botY + 2.0, width: 3.0, height: 7.5)
-                barColor(for: wStatus).setFill()
-                NSBezierPath(roundedRect: pillRect, xRadius: 1.2, yRadius: 1.2).fill()
-                wDeltaStr.draw(at: NSPoint(x: pillX + 5.0, y: botY))
-            }
+            drawLine(sPctStr, delta: sDeltaStr, metric: quota.session, y: 11)
+            drawLine(wPctStr, delta: wDeltaStr, metric: quota.weekly, y: 0.5)
         }
     }
 }

@@ -1350,9 +1350,10 @@ private struct MenuBarPreviewPane: View {
             ))
             .interpolation(.high)
         } else if let quota {
+            let label = model.menuBarLabelPresentation(for: quota, isDark: dark)
             Image(nsImage: MenuBarLabelRenderer.render(
                 quota: quota,
-                prefs: model.menuBarPrefs,
+                prefs: label.preferences,
                 displaySettings: model.displaySettings,
                 now: model.clockNow,
                 forDarkBackground: dark

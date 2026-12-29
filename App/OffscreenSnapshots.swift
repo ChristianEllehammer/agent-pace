@@ -691,9 +691,10 @@ enum OffscreenSnapshots {
         case "menubar":
             guard let quota = model.menuBarQuota else { return nil }
             let dark = scheme == .dark
+            let label = model.menuBarLabelPresentation(for: quota, isDark: dark)
             var image = MenuBarLabelRenderer.render(
-                quota: quota, prefs: model.menuBarPrefs, displaySettings: model.displaySettings,
-                now: fixtureNow, forDarkBackground: dark
+                quota: quota, prefs: label.preferences, displaySettings: model.displaySettings,
+                now: model.clockNow, forDarkBackground: dark
             )
             if DevBuild.isMarked { image = MenuBarLabelRenderer.devTagged(image) }
             fullWindow = false

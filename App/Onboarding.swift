@@ -1036,16 +1036,18 @@ private struct OnboardingWelcomeStep: View {
 private struct OnboardingWelcomePreview: View {
     @ObservedObject var model: StudioViewModel
 
-    private var previewSnapshot: PaceSnapshot {
-        if model.liveSnapshot.isLiveData {
-            return model.liveSnapshot.projected(at: model.clockNow)
-        }
-        return PaceSnapshot.demo(.realistic, now: model.clockNow)
-    }
-
     private var previewQuota: ProviderQuota? {
-        let snapshot = previewSnapshot
-        return snapshot.quota(for: .codex) ?? snapshot.orderedProviders.first
+        if model.liveSnapshot.isLiveData {
+            let snapshot = model.liveSnapshot.projected(at: model.clockNow)
+            guard let quota = snapshot.quota(for: .codex) ?? snapshot.orderedProviders.first else { return nil }
+            let now = model.clockNow
+            if !StudioAccountQuota(quota, model: model).isStale(at: now),
+               quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now) {
+                return quota
+            }
+        }
+        let demo = PaceSnapshot.demo(.realistic, now: model.clockNow)
+        return demo.quota(for: .codex) ?? demo.orderedProviders.first
     }
 
     private var previewBarSettings: WidgetDisplaySettings {
@@ -1738,10 +1740,11 @@ private struct OnboardingMenuBarStep: View {
                     .foregroundStyle(.white.opacity(0.9))
             }
         } else if let quota = model.menuBarQuota {
+            let label = model.menuBarLabelPresentation(for: quota, isDark: true)
             Image(
                 nsImage: MenuBarLabelRenderer.render(
                     quota: quota,
-                    prefs: model.menuBarPrefs,
+                    prefs: label.preferences,
                     displaySettings: model.displaySettings,
                     now: model.clockNow,
                     forDarkBackground: true

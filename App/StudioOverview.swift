@@ -73,13 +73,13 @@ struct QuotaCard: View {
         self.compact = compact
     }
 
-    init(model: StudioViewModel, metric: QuotaWindowMetrics, windowTitle: String? = nil) {
+    init(model: StudioViewModel, metric: QuotaWindowMetrics, windowTitle: String? = nil, compact: Bool = false) {
         self.model = model
         quota = nil
         self.metric = metric
         self.windowTitle = windowTitle
         detail = true
-        compact = false
+        self.compact = compact
     }
 
     private var settings: WidgetDisplaySettings { model.displaySettings }
