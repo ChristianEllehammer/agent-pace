@@ -9,6 +9,7 @@ struct StudioAccountQuota: Identifiable {
     private let full: ProviderQuota?
     let partial: CodexPartialQuota?
     let isCached: Bool
+    let expectedWindows: Set<ResetWindow>?
 
     @MainActor init(_ quota: ProviderQuota, model: StudioViewModel) {
         id = quota.id
@@ -19,19 +20,21 @@ struct StudioAccountQuota: Identifiable {
         let partial = model.studioPartialQuota(for: quota.id)
         self.partial = partial
         isCached = partial.map { !$0.source.isStandalone } ?? model.isCached(quota)
+        expectedWindows = model.studioResetEvidence(for: quota.id)?.activeScope.flatMap(ResetAdvice.expectedWindows)
     }
 
     @MainActor init?(account: ProviderAccount, model: StudioViewModel) {
         if let quota = model.studioSnapshot.quota(forAccountID: account.id) {
             self.init(quota, model: model)
         } else if let partial = model.studioPartialQuota(for: account.id) {
-            self.init(account: account, partial: partial)
+            let expected = model.studioResetEvidence(for: account.id)?.activeScope.flatMap(ResetAdvice.expectedWindows)
+            self.init(account: account, partial: partial, expectedWindows: expected)
         } else {
             return nil
         }
     }
 
-    private init(account: ProviderAccount, partial: CodexPartialQuota) {
+    private init(account: ProviderAccount, partial: CodexPartialQuota, expectedWindows: Set<ResetWindow>?) {
         id = account.id
         provider = account.provider
         name = account.shortName
@@ -39,13 +42,28 @@ struct StudioAccountQuota: Identifiable {
         full = nil
         self.partial = partial
         isCached = !partial.source.isStandalone
+        self.expectedWindows = expectedWindows
     }
 
     var observedAt: Date? { partial?.observedAt ?? full?.updatedAt }
 
-    func metric(weekly: Bool) -> QuotaWindowMetrics? {
-        if let partial { return weekly ? partial.weekly : partial.session }
-        return weekly ? full?.weekly : full?.session
+    private var primary: QuotaWindowMetrics? { partial == nil ? full?.session : partial?.session }
+    private var primaryWindow: ResetWindow {
+        guard provider == .codex, let primary, (28 * 1440...31 * 1440).contains(primary.windowMinutes) else {
+            return .session
+        }
+        return .monthly
+    }
+
+    func metric(for window: ResetWindow) -> QuotaWindowMetrics? {
+        if window == .weekly { return partial == nil ? full?.weekly : partial?.weekly }
+        return window == primaryWindow ? primary : nil
+    }
+
+    var windows: [ResetWindow] {
+        let observed = Set(ResetWindow.allCases.filter { metric(for: $0) != nil })
+        let supported = expectedWindows ?? [primaryWindow, .weekly]
+        return [.session, .monthly, .weekly].filter { observed.contains($0) || supported.contains($0) }
     }
 
     func isStale(at now: Date) -> Bool {
@@ -60,10 +78,23 @@ struct StudioAccountQuota: Identifiable {
         return full?.isKnown(metric, at: now) ?? false
     }
 
-    func overviewMetric(weekly: Bool, at now: Date) -> QuotaWindowMetrics? {
-        guard let metric = metric(weekly: weekly), isKnown(metric, at: now),
+    func currentMetric(for window: ResetWindow, at now: Date) -> QuotaWindowMetrics? {
+        guard let metric = metric(for: window), isKnown(metric, at: now),
               !isStale(at: now) else { return nil }
         return metric
+    }
+
+    func matchesAdvice(_ scope: ResetScope, history: ResetHistory, at now: Date) -> Bool {
+        guard let expectedWindows, let observedAt, let latest = history.samples.last?.observedAt,
+              latest >= observedAt, scope == history.scope,
+              Set(ResetWindow.allCases.filter { metric(for: $0) != nil }) == expectedWindows else { return false }
+        let latestReadings = history.samples.filter { $0.observedAt == latest }
+        guard Set(latestReadings.map(\.window)) == expectedWindows else { return false }
+        return latestReadings.allSatisfy { reading in
+            guard let metric = currentMetric(for: reading.window, at: now) else { return false }
+            return metric.resetsAt == reading.resetsAt && metric.windowMinutes == reading.windowMinutes
+                && abs(metric.leftPercent - reading.leftPercent) < 0.01
+        }
     }
 
     func cachedDescription(at now: Date) -> String? {
@@ -73,6 +104,23 @@ struct StudioAccountQuota: Identifiable {
 }
 
 extension StudioViewModel {
+    func studioResetEvidence(for accountID: String) -> ResetAccountEvidence? {
+        studioResetEvidence(resetEvidence[accountID], for: accountID)
+    }
+
+    func studioResetEvidence(_ evidence: ResetAccountEvidence?, for accountID: String) -> ResetAccountEvidence? {
+        guard let evidence, let account = accounts.first(where: { $0.id == accountID }) else { return nil }
+        guard let scope = evidence.activeScope else {
+            return ResetAccountEvidence(activeScope: nil, histories: [], providerCredits: evidence.providerCredits)
+        }
+        guard scope.profile == ResetProfileKey(account: account) else { return nil }
+        if scope.provider == .codex,
+           scope.providerAccountKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+            return ResetAccountEvidence(activeScope: nil, histories: [], providerCredits: evidence.providerCredits)
+        }
+        return evidence
+    }
+
     var studioAccountQuotas: [StudioAccountQuota] {
         let snapshot = studioSnapshot
         let full = snapshot.orderedProviders
@@ -199,7 +247,7 @@ struct ResetCreditPanel: View {
     @State private var showDetails = false
 
     private var now: Date { model.clockNow }
-    private var evidence: ResetAccountEvidence? { model.resetEvidence[account.id] }
+    private var evidence: ResetAccountEvidence? { model.studioResetEvidence(for: account.id) }
     private var manual: [ResetCredit] { evidence?.manualCredits(at: now) ?? [] }
     private var canEdit: Bool {
         model.resetHistoryStore != nil && model.displaySettings.isProviderEnabled(account.provider)
@@ -340,12 +388,10 @@ struct ResetCreditPanel: View {
     }
 
     private func scheduledRefill(for window: ResetWindow) -> Date? {
-        guard let quota, !quota.isCached, !quota.isStale(at: now),
-              let metric = quota.metric(weekly: window == .weekly) else { return nil }
-        // Codex Go uses the primary slot for its monthly window.
-        let primaryIsMonthly = evidence?.activeScope?.provider == .codex && evidence?.activeScope?.plan == .go
-        guard window == .weekly || (window == .monthly) == primaryIsMonthly,
-              quota.isKnown(metric, at: now), let refill = metric.resetsAt, refill > now else { return nil }
+        guard account.provider != .codex || evidence?.activeScope != nil,
+              let quota, !quota.isCached,
+              let metric = quota.currentMetric(for: window, at: now),
+              let refill = metric.resetsAt, refill > now else { return nil }
         return refill
     }
 
@@ -461,7 +507,7 @@ struct ResetLocalEditor: View {
 
     private var linkableCredits: [ResetCredit] {
         guard case .observed(let event) = edit, classification == .confirmedUse,
-              let history = model.resetEvidence[account.id]?.activeHistory, history.scope == scope else { return [] }
+              let history = model.studioResetEvidence(for: account.id)?.activeHistory, history.scope == scope else { return [] }
         return history.credits.compactMap { row in
             let credit = row.credit
             guard row.confirmedUsedAt == nil, (credit.grantedAt ?? row.firstSeenAt) <= event.through,
@@ -553,7 +599,7 @@ struct ResetLocalEditor: View {
         guard submission == nil else { return }
         guard let store = model.resetHistoryStore,
               model.enabledAccounts.contains(where: { $0.id == account.id && ResetProfileKey(account: $0) == scope.profile }),
-              model.resetEvidence[account.id]?.activeScope == scope else {
+              model.studioResetEvidence(for: account.id)?.activeScope == scope else {
             error = "This account has changed or is read-only. Reopen its reset controls."
             return
         }

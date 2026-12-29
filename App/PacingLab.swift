@@ -87,10 +87,9 @@ struct PacingLabPane: View {
     @ObservedObject var model: StudioViewModel
     var onBack: (() -> Void)? = nil
     @Environment(\.studioPacingStartsWeekly) private var startsWeekly
-    @State private var weeklyOverride: Bool?
+    @State private var preferredWindow: ResetWindow?
     @State private var usage = 100.0
     @State private var reserve = 0.0
-    private var weekly: Bool { weeklyOverride ?? startsWeekly }
 
     private struct AccountChoice: Identifiable {
         let id: String
@@ -103,107 +102,159 @@ struct PacingLabPane: View {
         let quotas = model.studioAccountQuotas
         let withQuota = quotas.map { AccountChoice(id: $0.id, title: $0.title, provider: $0.provider, quota: $0) }
         let quotaIDs = Set(quotas.map(\.id))
-        let withoutQuota = model.enabledAccounts.filter { account in
-            model.resetEvidence[account.id] != nil && !quotaIDs.contains(account.id)
-        }.map { AccountChoice(id: $0.id, title: $0.accountDisplayTitle, provider: $0.provider, quota: nil) }
+        let withoutQuota = model.enabledAccounts.filter { !quotaIDs.contains($0.id) }
+            .map { AccountChoice(id: $0.id, title: $0.accountDisplayTitle, provider: $0.provider, quota: nil) }
         return withQuota + withoutQuota
     }
 
     var body: some View {
         let choices = choices
+        let initial = choices.first { $0.quota != nil || model.studioResetEvidence(for: $0.id) != nil }?.id
+        let requested = model.labAccountID
+        let selected = requested.isEmpty ? initial : requested
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 StudioHeader(model: model, title: "Pacing", onBack: onBack)
-                if let choice = choices.first(where: { $0.id == model.labAccountID }) ?? choices.first {
-                    let evidence = model.resetEvidence[choice.id]
-                    let primary: ResetWindow = evidence?.activeScope?.provider == .codex && evidence?.activeScope?.plan == .go
-                        ? .monthly : .session
-                    let window: ResetWindow = weekly ? .weekly : primary
-                    let metric = choice.quota?.metric(weekly: weekly)
-                    let partialUsage = choice.quota?.partial != nil
-                    selectionBar(choices, selected: choice, primary: primary)
-                        .padding(.bottom, 12)
-                    VStack(alignment: .leading, spacing: 14) {
-                        if choice.provider == .codex || choice.provider == .claude {
-                            ResetAdvicePanel(model: model, evidence: evidence, window: window, accountTitle: choice.title,
-                                             partialUsage: partialUsage)
-                                .id(choice.id)
-                        }
-                        if let quota = choice.quota, let metric, quota.isKnown(metric, at: model.clockNow),
-                           !quota.isStale(at: model.clockNow) {
-                            simulation(metric)
-                        } else {
-                            SettingsCard("Quota remaining") {
-                                if let quota = choice.quota, let metric, quota.isKnown(metric, at: model.clockNow),
-                                   let checked = quota.observedAt {
-                                    Text("\(metric.roundedLeft)% left at last check").studioHeading(18)
-                                    Text("Saved \(window.studioTitle.lowercased()) reading · \(StudioResetText.date(checked))")
-                                        .studioResetNote()
-                                } else {
-                                    Text("No current \(window.studioTitle.lowercased()) reading").studioHeading(18)
-                                }
-                                Text("Refresh this account to update its quota projection.").studioResetNote()
-                            }
-                        }
-                        if choice.provider == .codex || choice.provider == .claude {
-                            ResetHistoryPanel(model: model, accountID: choice.id, window: window, evidence: evidence,
-                                              weeklyReadingMissing: partialUsage && choice.quota?.metric(weekly: true) == nil)
-                                .id(choice.id)
-                        }
-                    }
-                } else { StudioEmpty(model: model) }
+                if let choice = choices.first(where: { $0.id == selected }) {
+                    accountContent(choice, choices: choices)
+                } else if let selected {
+                    unavailableAccount(selected, choices: choices)
+                } else {
+                    StudioEmpty(model: model)
+                }
             }.studioPage()
+        }
+        .onChange(of: initial, initial: true) { _, accountID in
+            if model.labAccountID.isEmpty, let accountID { model.labAccountID = accountID }
         }
     }
 
-    private func selectionBar(_ choices: [AccountChoice], selected: AccountChoice, primary: ResetWindow) -> some View {
-        let accountControl = Picker("Account", selection: Binding(
-            get: { selected.id }, set: { model.labAccountID = $0 }
-        )) {
-            ForEach(choices) { choice in Text(choice.title).tag(choice.id) }
-        }.labelsHidden().frame(maxWidth: 340).accessibilityValue(selected.title).help(selected.title)
+    private func accountContent(_ choice: AccountChoice, choices: [AccountChoice]) -> some View {
+        let evidence = model.studioResetEvidence(for: choice.id)
+        let expected = evidence?.activeScope.flatMap(ResetAdvice.expectedWindows)
+        let windows = choice.quota?.windows ?? [.session, .monthly, .weekly].filter {
+            (expected ?? [.session, .weekly]).contains($0)
+        }
+        let first = windows.first ?? .session
+        let preferred = preferredWindow ?? (startsWeekly ? .weekly : first)
+        let window = windows.contains(preferred) ? preferred : first
+        let metric = choice.quota?.metric(for: window)
+        let now = model.clockNow
+        return Group {
+            selectionBar(choices, selected: choice, windows: windows, window: window)
+                .padding(.bottom, 12)
+            VStack(alignment: .leading, spacing: 14) {
+                if choice.provider == .codex || choice.provider == .claude {
+                    ResetAdvicePanel(model: model, evidence: evidence, window: window, accountTitle: choice.title,
+                                     provider: choice.provider, quota: choice.quota)
+                        .id(choice.id)
+                }
+                if let current = choice.quota?.currentMetric(for: window, at: now) {
+                    simulation(current, window: window)
+                } else {
+                    SettingsCard("Quota remaining") {
+                        if let quota = choice.quota, let metric, quota.isKnown(metric, at: now),
+                           let checked = quota.observedAt {
+                            Text("\(metric.roundedLeft)% left at last check").studioHeading(18)
+                            Text("Saved \(window.studioTitle.lowercased()) reading · \(StudioResetText.date(checked))")
+                                .studioResetNote()
+                        } else {
+                            Text("No current \(window.studioTitle.lowercased()) reading").studioHeading(18)
+                        }
+                        Text("Refresh this account to update its quota projection.").studioResetNote()
+                    }
+                }
+                if choice.provider == .codex || choice.provider == .claude, evidence?.activeScope != nil {
+                    ResetHistoryPanel(model: model, accountID: choice.id, window: window, evidence: evidence,
+                                      weeklyReadingMissing: choice.quota?.partial != nil
+                                          && choice.quota?.currentMetric(for: .weekly, at: now) == nil)
+                        .id(choice.id)
+                }
+            }
+        }
+    }
 
-        let windowControl = Segments(second: Binding(get: { weekly }, set: { weeklyOverride = $0 }),
-                                     firstTitle: selected.quota?.metric(weekly: false).map { "\(primary.studioTitle) · \($0.shortWindow)" } ?? primary.studioTitle,
-                                     secondTitle: selected.quota?.metric(weekly: true).map { "Weekly · \($0.shortWindow)" } ?? "Weekly")
-            .frame(width: 190)
+    private func unavailableAccount(_ id: String, choices: [AccountChoice]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !choices.isEmpty {
+                accountPicker(choices, id: id, title: "Selected account unavailable", unavailable: true)
+            }
+            SettingsCard("Account unavailable") {
+                if let account = model.accounts.first(where: { $0.id == id }) {
+                    Text(account.accountDisplayTitle).studioHeading(18)
+                }
+                if choices.isEmpty {
+                    Button("Open Providers") { model.selection = .providers }.buttonStyle(StudioButton())
+                } else {
+                    Text("Choose an available account to view its Pacing data.").studioResetNote()
+                }
+            }
+        }
+    }
+
+    private func accountPicker(_ choices: [AccountChoice], id: String, title: String, unavailable: Bool = false) -> some View {
+        Picker("Account", selection: Binding(get: { id }, set: { model.labAccountID = $0 })) {
+            if unavailable { Text(title).tag(id) }
+            ForEach(choices) { choice in Text(choice.title).tag(choice.id) }
+        }.labelsHidden().frame(maxWidth: 340).accessibilityValue(title).help(title)
+    }
+
+    private func windowTitle(_ window: ResetWindow, quota: StudioAccountQuota?) -> String {
+        quota?.metric(for: window).map { "\(window.studioTitle) · \($0.shortWindow)" } ?? window.studioTitle
+    }
+
+    private func selectionBar(_ choices: [AccountChoice], selected: AccountChoice, windows: [ResetWindow],
+                              window: ResetWindow) -> some View {
+        let accountControl = accountPicker(choices, id: selected.id, title: selected.title)
         let cached = selected.quota?.isCached ?? false
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 accountControl
                 if cached { Label("Cached", systemImage: "clock").studioResetNote() }
                 Spacer(minLength: 10)
-                windowControl
+                windowControl(windows, selected: window, quota: selected.quota)
             }
             VStack(alignment: .leading, spacing: 8) {
                 accountControl
                 if cached { Label("Cached", systemImage: "clock").studioResetNote() }
-                windowControl
+                windowControl(windows, selected: window, quota: selected.quota)
             }
         }
     }
 
-    private func simulation(_ metric: QuotaWindowMetrics) -> some View {
+    @ViewBuilder private func windowControl(_ windows: [ResetWindow], selected: ResetWindow, quota: StudioAccountQuota?) -> some View {
+        if windows.count > 1 {
+            Picker("Window", selection: Binding(get: { selected }, set: { preferredWindow = $0 })) {
+                ForEach(windows, id: \.self) { window in Text(windowTitle(window, quota: quota)).tag(window) }
+            }
+            .labelsHidden().pickerStyle(.segmented).controlSize(.regular)
+            .frame(width: windows.count > 2 ? 270 : 190)
+        } else {
+            Text(windowTitle(selected, quota: quota)).studioResetNote()
+        }
+    }
+
+    private func simulation(_ metric: QuotaWindowMetrics, window: ResetWindow) -> some View {
         let forecast = PaceProjection(metric, now: model.clockNow, schedule: model.displaySettings.paceSchedule,
                                       multiplier: usage / 100, reserve: reserve)
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 14) {
                 projection(forecast).frame(minWidth: 320)
-                simulationControls(metric).frame(width: 256)
+                simulationControls(metric, window: window).frame(width: 256)
             }
             VStack(alignment: .leading, spacing: 14) {
                 projection(forecast)
-                simulationControls(metric)
+                simulationControls(metric, window: window)
             }
         }
     }
 
-    private func simulationControls(_ metric: QuotaWindowMetrics) -> some View {
+    private func simulationControls(_ metric: QuotaWindowMetrics, window: ResetWindow) -> some View {
         VStack(spacing: 14) {
             experiment
             SettingsCard("Window") {
-                LabeledContent(weekly ? "Pacing schedule" : "Length",
-                               value: weekly ? model.displaySettings.paceSchedule.shortLabel : "\(metric.label) · \(metric.shortWindow)")
+                LabeledContent(window == .weekly ? "Pacing schedule" : "Length",
+                               value: window == .weekly ? model.displaySettings.paceSchedule.shortLabel : "\(window == .monthly ? window.studioTitle : metric.label) · \(metric.shortWindow)")
                 StudioRule()
                 HStack(alignment: .center) {
                     Text("Scheduled refill in").font(.system(size: 12.5)).foregroundStyle(StudioTheme.sub)
@@ -340,7 +391,8 @@ private struct ResetAdvicePanel: View {
     let evidence: ResetAccountEvidence?
     let window: ResetWindow
     let accountTitle: String
-    let partialUsage: Bool
+    let provider: TrackedProvider
+    let quota: StudioAccountQuota?
     @State private var workUntil: Date?
     @State private var verified: [String: Date] = [:]
     @State private var verifiedScope: ResetScope?
@@ -350,14 +402,24 @@ private struct ResetAdvicePanel: View {
 
     var body: some View {
         SettingsCard("Reset advice") {
-            if partialUsage {
-                Text("Waiting for all quota windows").studioHeading(18)
-                Text("Reset advice needs a complete account reading to compare which limit could block work first.")
-                    .studioResetNote()
-            } else if let evidence {
-                let advice = ResetAdvice.recommend(from: evidence, at: now, workUntil: workUntil, calendar: .current,
-                                                   manualCreditsVerifiedAt: evidence.activeScope == verifiedScope ? verified : [:])
-                adviceContent(advice)
+            if let evidence {
+                if provider == .codex, evidence.activeScope == nil {
+                    Text("Waiting for Codex login identity").studioHeading(18)
+                    Text("Reset advice needs usage history linked to this login.").studioResetNote()
+                } else if provider == .codex, let scope = evidence.activeScope,
+                          let expected = ResetAdvice.expectedWindows(for: scope) {
+                    if let quota, let history = evidence.activeHistory, quota.matchesAdvice(scope, history: history, at: now) {
+                        adviceContent(recommend(evidence))
+                    } else if expected.allSatisfy({ quota?.currentMetric(for: $0, at: now) != nil }) {
+                        Text("Waiting for matching reset evidence").studioHeading(18)
+                        Text("Refresh this account to align the current quota and reset history.").studioResetNote()
+                    } else {
+                        Text("Waiting for all quota windows").studioHeading(18)
+                        Text("Reset advice needs a current reading for each quota window on this plan.").studioResetNote()
+                    }
+                } else {
+                    adviceContent(recommend(evidence))
+                }
             } else {
                 Text("Waiting for reset evidence").studioHeading(18)
                 Text("Refresh this account to check for usage history and credits.").studioResetNote()
@@ -375,6 +437,18 @@ private struct ResetAdvicePanel: View {
                 checkingCredit = nil
             }
         }
+    }
+
+    private func recommend(_ evidence: ResetAccountEvidence) -> ResetAdvice.Result {
+        ResetAdvice.recommend(from: evidence, at: now, workUntil: workUntil, calendar: .current,
+                              manualCreditsVerifiedAt: evidence.activeScope == verifiedScope ? verified : [:])
+    }
+
+    private func message(for reason: ResetAdvice.Reason) -> String {
+        if reason == .delaysShortfall, quota?.expectedWindows?.count == 1 {
+            return "This reset could extend your work time. Confirm the credit in the provider’s usage settings."
+        }
+        return reason.message
     }
 
     private func adviceContent(_ advice: ResetAdvice.Result) -> some View {
@@ -404,7 +478,7 @@ private struct ResetAdvicePanel: View {
                     let expiry = StudioResetText.expiry(candidate.credit.expiry, now: now)
                     Text("Credit to check · \(candidate.credit.coverage.studioTitle) · \(expiry)").studioResetNote()
                 }
-                if let reason { Text(reason.message).studioResetNote() }
+                if let reason { Text(message(for: reason)).studioResetNote() }
                 if let estimate = windowEstimate {
                     Text("\(window.studioTitle) time to empty without a refill · \(emptyRange(estimate))").studioResetNote()
                     if let recent = estimate.recent.pointsPerHour, let typical = estimate.comparable.pointsPerHour {
@@ -428,7 +502,7 @@ private struct ResetAdvicePanel: View {
                             candidateRow(candidate)
                         }
                         ForEach(Array(distinctReasons(advice.reasons).filter { $0 != reason }.enumerated()), id: \.offset) { _, additional in
-                            Text(additional.message).studioResetNote()
+                            Text(message(for: additional)).studioResetNote()
                         }
                     }.padding(.top, 8)
                 }
@@ -528,7 +602,7 @@ private struct ResetAdvicePanel: View {
                 Text("May move the next \(windows.joined(separator: " and ")) refill").studioResetNote()
             }
             ForEach(Array(distinctReasons(candidate.reasons).enumerated()), id: \.offset) { _, reason in
-                Text(reason.message).studioResetNote()
+                Text(message(for: reason)).studioResetNote()
             }
             if candidate.credit.source == .manual, model.resetHistoryStore != nil,
                candidate.eligibility == .needsProviderCheck, candidate.benefit != .none {
@@ -574,7 +648,8 @@ private struct ResetHistoryPanel: View {
 
     private var now: Date { model.clockNow }
     private var priorHistories: [ResetHistory] {
-        (evidence?.histories ?? []).reversed().filter { $0.scope != evidence?.activeScope }
+        guard let evidence, let active = evidence.activeScope else { return [] }
+        return evidence.histories.reversed().filter { $0.scope != active }
     }
     private var selectedHistory: ResetHistory? {
         priorHistories.first { $0.scope == olderScope } ?? evidence?.activeHistory

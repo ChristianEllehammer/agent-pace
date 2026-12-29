@@ -46,12 +46,14 @@ struct ProviderDetailPane: View {
                     if let quota {
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .top, spacing: 14) {
-                                quotaDetail(quota, weekly: false).frame(minWidth: 200)
-                                quotaDetail(quota, weekly: true).frame(minWidth: 200)
+                                ForEach(quota.windows, id: \.self) { window in
+                                    quotaDetail(quota, window: window).frame(minWidth: 200)
+                                }
                             }
                             VStack(alignment: .leading, spacing: 14) {
-                                quotaDetail(quota, weekly: false)
-                                quotaDetail(quota, weekly: true)
+                                ForEach(quota.windows, id: \.self) { window in
+                                    quotaDetail(quota, window: window)
+                                }
                             }
                         }
                     } else {
@@ -68,7 +70,7 @@ struct ProviderDetailPane: View {
                         model.selection = .pacing
                     } label: { Label("Open in Pacing", systemImage: "chart.xyaxis.line") }
                         .buttonStyle(StudioButton())
-                        .disabled((quota == nil && model.resetEvidence[account.id] == nil)
+                        .disabled((quota == nil && model.studioResetEvidence(for: account.id) == nil)
                                   || !model.displaySettings.isProviderEnabled(provider))
                     if showGuide || quota == nil {
                         ProviderSetupCard(model: model,provider: provider,account: account,result: result) {
@@ -150,15 +152,15 @@ struct ProviderDetailPane: View {
         }.padding(3)
     }
 
-    private func quotaDetail(_ quota: StudioAccountQuota, weekly: Bool) -> some View {
-        let metric = quota.metric(weekly: weekly)
+    private func quotaDetail(_ quota: StudioAccountQuota, window: ResetWindow) -> some View {
+        let metric = quota.metric(for: window)
         let now = model.clockNow
         let known = metric.map { quota.isKnown($0, at: now) } ?? false
-        let fallbackTitle = weekly ? "Weekly" : (model.resetEvidence[account.id]?.activeScope?.plan == .go ? "Monthly" : "Session")
+        let title = window == .monthly ? window.studioTitle : metric?.label ?? window.studioTitle
         let oldReading = quota.isStale(at: now)
         return VStack(alignment: .leading, spacing: 6) {
             if let metric, known && !oldReading {
-                QuotaCard(model: model, metric: metric)
+                QuotaCard(model: model, metric: metric, windowTitle: title)
                 if metric.resetsAt != nil {
                     let evenPace = Int(metric.effectiveTimeLeftPercent(at: now, schedule: model.displaySettings.paceSchedule).rounded())
                     let pace = "\(metric.roundedLeft)% remaining · \(evenPace)% at even pace"
@@ -166,7 +168,7 @@ struct ProviderDetailPane: View {
                         .padding(.leading, 14)
                 }
             } else {
-                SettingsCard(metric?.label ?? fallbackTitle) {
+                SettingsCard(title) {
                     if let metric, known, let checked = quota.observedAt {
                         Text("\(metric.roundedLeft)% left at last check").studioHeading(16)
                         Text("Saved reading · \(StudioResetText.date(checked))").studioResetNote()

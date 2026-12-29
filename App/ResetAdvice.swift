@@ -242,7 +242,7 @@ enum ResetAdvice {
         return result(.checkAgain, check: checkAt, through: end, selected: best, candidates: candidates)
     }
 
-    private static func expectedWindows(for scope: ResetScope) -> Set<ResetWindow>? {
+    static func expectedWindows(for scope: ResetScope) -> Set<ResetWindow>? {
         switch (scope.provider, scope.plan) {
         case (.codex, .go):
             [.monthly]

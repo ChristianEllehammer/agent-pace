@@ -60,6 +60,7 @@ struct QuotaCard: View {
     private let quota: ProviderQuota?
     private let metric: QuotaWindowMetrics
     private let detail: Bool
+    private let windowTitle: String?
     private let compact: Bool
     @State private var hovering = false
 
@@ -68,13 +69,15 @@ struct QuotaCard: View {
         self.quota = quota
         metric = weekly ? quota.weekly : quota.session
         self.detail = detail
+        windowTitle = nil
         self.compact = compact
     }
 
-    init(model: StudioViewModel, metric: QuotaWindowMetrics) {
+    init(model: StudioViewModel, metric: QuotaWindowMetrics, windowTitle: String? = nil) {
         self.model = model
         quota = nil
         self.metric = metric
+        self.windowTitle = windowTitle
         detail = true
         compact = false
     }
@@ -96,7 +99,7 @@ struct QuotaCard: View {
         VStack(alignment: .leading, spacing: 0) {
             if detail {
                 HStack(spacing: 8) {
-                    Text("\(metric.label) · \(metric.shortWindow)").studioHeading(13)
+                    Text("\(windowTitle ?? metric.label) · \(metric.shortWindow)").studioHeading(13)
                     Spacer(minLength: 0)
                     statusBadge
                 }
@@ -219,8 +222,8 @@ struct OverviewPane: View {
         case .work: return name.localizedCaseInsensitiveContains("work")
         case .hot:
             let now = model.clockNow
-            return [quota.overviewMetric(weekly: false, at: now), quota.overviewMetric(weekly: true, at: now)]
-                .compactMap { $0 }.contains { $0.status(at: now, schedule: settings.paceSchedule) == .hot }
+            return quota.windows.compactMap { quota.currentMetric(for: $0, at: now) }
+                .contains { $0.status(at: now, schedule: settings.paceSchedule) == .hot }
         }
     }
 
@@ -288,9 +291,12 @@ struct OverviewPane: View {
                 Text(provider.displayName).studioHeading(14).accessibilityAddTraits(.isHeader)
             }
             VStack(spacing: 0) {
-                windowRow(weekly: false, accounts: accounts)
-                StudioRule()
-                windowRow(weekly: true, accounts: accounts)
+                let windows: [ResetWindow] = [.session, .monthly, .weekly]
+                let visible = windows.filter { window in accounts.contains { $0.windows.contains(window) } }
+                ForEach(Array(visible.enumerated()), id: \.element) { index, window in
+                    if index > 0 { StudioRule() }
+                    windowRow(window, accounts: accounts.filter { $0.windows.contains(window) })
+                }
                 if ResetProvider(rawValue: provider.rawValue) != nil {
                     StudioRule()
                     creditRow(accounts)
@@ -300,16 +306,16 @@ struct OverviewPane: View {
         }
     }
 
-    private func windowRow(weekly: Bool, accounts: [StudioAccountQuota]) -> some View {
+    private func windowRow(_ window: ResetWindow, accounts: [StudioAccountQuota]) -> some View {
         let now = model.clockNow
         let limiting = accounts.compactMap { account in
-            account.overviewMetric(weekly: weekly, at: now).map { (account: account, metric: $0) }
+            account.currentMetric(for: window, at: now).map { (account: account, metric: $0) }
         }.min { lhs, rhs in
             if lhs.metric.leftPercent != rhs.metric.leftPercent { return lhs.metric.leftPercent < rhs.metric.leftPercent }
             return !lhs.account.isCached && rhs.account.isCached
         }
-        let representative = limiting?.metric ?? accounts.lazy.compactMap { $0.metric(weekly: weekly) }.first
-        let title = representative.map { "\($0.label) · \($0.shortWindow)" } ?? (weekly ? "Weekly" : "Session")
+        let representative = limiting?.metric ?? accounts.lazy.compactMap { $0.metric(for: window) }.first
+        let title = representative.map { "\(window == .monthly ? window.studioTitle : $0.label) · \($0.shortWindow)" } ?? window.studioTitle
 
         return HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
@@ -349,7 +355,7 @@ struct OverviewPane: View {
                     OverviewAccountWindow(
                         model: model,
                         quota: quota,
-                        weekly: weekly,
+                        window: window,
                         representative: representative
                     )
                 }
@@ -366,7 +372,7 @@ struct OverviewPane: View {
                 .accessibilityAddTraits(.isHeader)
             OverviewAccountColumns {
                 ForEach(accounts) { quota in
-                    let summary = creditSummary(resetEvidence[quota.id], now: model.clockNow)
+                    let summary = creditSummary(model.studioResetEvidence(resetEvidence[quota.id], for: quota.id), now: model.clockNow)
                     let name = Text(quota.name).fontWeight(.medium)
                     let detail = Text(summary).foregroundColor(StudioTheme.sub)
                     Text("\(name) · \(detail)")
@@ -414,7 +420,7 @@ struct OverviewPane: View {
                             if settings.showProviderIcons { ProviderIconView(provider: a.provider, size: 18) }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(a.accountDisplayTitle)
-                                if let evidence = resetEvidence[a.id] {
+                                if let evidence = model.studioResetEvidence(resetEvidence[a.id], for: a.id) {
                                     Text("Reset credits · \(creditSummary(evidence, now: model.clockNow))")
                                         .font(.system(size: 11))
                                 }
@@ -473,7 +479,7 @@ private struct OverviewAccountColumns: Layout {
 private struct OverviewAccountWindow: View {
     @ObservedObject var model: StudioViewModel
     let quota: StudioAccountQuota
-    let weekly: Bool
+    let window: ResetWindow
     let representative: QuotaWindowMetrics?
     @FocusState private var focused: Bool
     @State private var hovering = false
@@ -483,9 +489,9 @@ private struct OverviewAccountWindow: View {
 
     var body: some View {
         let name = quota.name
-        let metric = quota.metric(weekly: weekly)
+        let metric = quota.metric(for: window)
         let cached = quota.cachedDescription(at: now)
-        let current = quota.overviewMetric(weekly: weekly, at: now)
+        let current = quota.currentMetric(for: window, at: now)
         let saved = metric.flatMap { value in
             quota.isStale(at: now) && quota.isKnown(value, at: now) ? value : nil
         }
@@ -501,7 +507,7 @@ private struct OverviewAccountWindow: View {
         let reading = (current ?? saved).map { "\($0.displayedRoundedPercent(showUsed: settings.showUsedPercent))% \(unit)" } ?? missing
         let paceHelp = settings.showPaceTick ? target.map { "The tick marks \($0)% \(unit) at even pace." } : nil
         let tooltip = [reading, savedAt, paceHelp, settings.showResetTime ? refill : nil].compactMap { $0 }.joined(separator: " ")
-        let windowTitle = metric.map { "\($0.label), \($0.shortWindow)" } ?? (weekly ? "Weekly" : "Session")
+        let windowTitle = metric.map { "\(window == .monthly ? window.studioTitle : $0.label), \($0.shortWindow)" } ?? window.studioTitle
 
         Button {
             model.openAccount(quota.id, provider: quota.provider)
