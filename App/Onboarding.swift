@@ -1036,18 +1036,19 @@ private struct OnboardingWelcomeStep: View {
 private struct OnboardingWelcomePreview: View {
     @ObservedObject var model: StudioViewModel
 
-    private var previewQuota: ProviderQuota? {
+    private var preview: (quota: ProviderQuota?, isSample: Bool) {
+        let now = model.clockNow
         if model.liveSnapshot.isLiveData {
-            let snapshot = model.liveSnapshot.projected(at: model.clockNow)
-            guard let quota = snapshot.quota(for: .codex) ?? snapshot.orderedProviders.first else { return nil }
-            let now = model.clockNow
-            if !StudioAccountQuota(quota, model: model).isStale(at: now),
+            let snapshot = model.liveSnapshot.projected(at: now)
+            if let quota = snapshot.quota(for: .codex) ?? snapshot.orderedProviders.first,
+               !StudioAccountQuota(quota, model: model).isStale(at: now),
                quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now) {
-                return quota
+                return (quota, false)
             }
         }
-        let demo = PaceSnapshot.demo(.realistic, now: model.clockNow)
-        return demo.quota(for: .codex) ?? demo.orderedProviders.first
+        let demo = PaceSnapshot.demo(.realistic, now: now)
+        let quota = demo.quota(for: .codex) ?? demo.orderedProviders.first
+        return (quota, quota != nil)
     }
 
     private var previewBarSettings: WidgetDisplaySettings {
@@ -1059,7 +1060,7 @@ private struct OnboardingWelcomePreview: View {
     }
 
     var body: some View {
-        let quota = previewQuota
+        let illustration = preview
         let palette = PacePalette(
             colorScheme: .dark,
             theme: model.displaySettings.colorTheme,
@@ -1086,10 +1087,10 @@ private struct OnboardingWelcomePreview: View {
             }
 
             VStack(spacing: 10) {
-                menuStrip(quota: quota)
+                menuStrip(quota: illustration.quota, isSample: illustration.isSample)
 
                 HStack(alignment: .top, spacing: 10) {
-                    widgetCard(quota: quota, palette: palette)
+                    widgetCard(quota: illustration.quota, palette: palette)
 
                     VStack(spacing: 8) {
                         sideTile(
@@ -1119,7 +1120,7 @@ private struct OnboardingWelcomePreview: View {
         .shadow(color: Color.black.opacity(0.18), radius: 18, y: 8)
     }
 
-    private func menuStrip(quota: ProviderQuota?) -> some View {
+    private func menuStrip(quota: ProviderQuota?, isSample: Bool) -> some View {
         HStack(spacing: 7) {
             if let icon = studioAppIcon() {
                 Image(nsImage: icon)
@@ -1134,6 +1135,14 @@ private struct OnboardingWelcomePreview: View {
                 .foregroundStyle(.white.opacity(0.92))
 
             Spacer(minLength: 8)
+                .overlay(alignment: .trailing) {
+                    if isSample {
+                        Text("Sample data")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .fixedSize()
+                    }
+                }
 
             if let quota {
                 Image(
