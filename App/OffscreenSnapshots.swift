@@ -36,6 +36,7 @@ enum OffscreenSnapshots {
       --demo-reset-evidence  add synthetic reset history and divergent named accounts
                              select with provider:<account-id> or pacing:<account-id>
       --demo-reset-evidence-stale  use that fixture with a stale primary Codex credit check
+      --weekly             start Pacing snapshots on the Weekly window
     """
 
     static func run(arguments: [String]) -> Int32 {
@@ -63,6 +64,7 @@ enum OffscreenSnapshots {
         var demoAccounts = false
         var demoResetEvidence = false
         var staleResetCredits = false
+        var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
         var index = 0
@@ -104,6 +106,8 @@ enum OffscreenSnapshots {
             case "--demo-reset-evidence-stale":
                 demoResetEvidence = true
                 staleResetCredits = true
+            case "--weekly":
+                startPacingWeekly = true
             default:
                 return fail("unknown option: \(option)")
             }
@@ -149,7 +153,8 @@ enum OffscreenSnapshots {
             model: model,
             scheme: scheme,
             width: width,
-            height: height
+            height: height,
+            startPacingWeekly: startPacingWeekly
         ) else {
             return fail("unknown surface: \(surface)\n\n\(usage)")
         }
@@ -489,7 +494,8 @@ enum OffscreenSnapshots {
         model: StudioViewModel,
         scheme: ColorScheme,
         width: CGFloat?,
-        height: CGFloat?
+        height: CGFloat?,
+        startPacingWeekly: Bool
     ) -> AnyView? {
         let lower = surface.lowercased()
         let parts = lower.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -540,11 +546,12 @@ enum OffscreenSnapshots {
             content = AnyView(StudioRootView(model: model))
         case "pacing":
             if let argument {
-                guard model.studioSnapshot.quota(forAccountID: argument) != nil else { return nil }
+                guard model.studioSnapshot.quota(forAccountID: argument) != nil
+                    || model.resetEvidence[argument] != nil else { return nil }
                 model.labAccountID = argument
             }
             model.selection = .pacing
-            content = AnyView(StudioRootView(model: model))
+            content = AnyView(StudioRootView(model: model).environment(\.studioPacingStartsWeekly, startPacingWeekly))
         case "settings":
             let page: SettingsPage
             if let argument {
