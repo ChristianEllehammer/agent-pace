@@ -1430,8 +1430,9 @@ public enum StandaloneQuotaFetcher {
             }
             // Only a complete recent rollout can skip the app-server quota read.
             let recent = parseLatestCodexSessionLog(now: now, account: account, defaultCodexRoot: defaultCodexRoot,
-                                                    maxAgeSeconds: 120, recentDaysOnly: true)
-            if let quota = recent?.completeQuota(for: account) {
+                                                    recentDaysOnly: true)
+            if let recent, now.timeIntervalSince(recent.observedAt) <= 120,
+               let quota = recent.completeQuota(for: account) {
                 return result(quota: quota, source: .codexSessionLog, note: "From active local session")
             }
 
@@ -1518,7 +1519,19 @@ public enum StandaloneQuotaFetcher {
     }
 
     private struct RolloutEvent: Decodable {
+        let timestamp: String?
         let payload: Payload?
+
+        func observationTime(at now: Date) -> Date? {
+            guard let timestamp, timestamp.utf8.count <= 64,
+                  let match = timestamp.wholeMatch(of: #/([0-9]{4})-([0-9]{2})-([0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])/#),
+                  DateComponents(year: Int(match.1), month: Int(match.2), day: Int(match.3))
+                    .isValidDate(in: Calendar(identifier: .gregorian)),
+                  let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: match.4 != nil).parse(timestamp),
+                  date <= now else { return nil }
+            return date
+        }
+
         struct Payload: Decodable {
             let rateLimits: ResetCodexReader.Limits?
         }
@@ -1528,7 +1541,6 @@ public enum StandaloneQuotaFetcher {
         now: Date,
         account: ProviderAccount,
         defaultCodexRoot: URL,
-        maxAgeSeconds: TimeInterval? = nil,
         recentDaysOnly: Bool = false
     ) -> CodexQuotaReading? {
         guard missingCodexConfig(for: account) == nil else { return nil }
@@ -1588,11 +1600,6 @@ public enum StandaloneQuotaFetcher {
               let text = String(data: file.data, encoding: .utf8) else {
             return nil
         }
-        if let maxAgeSeconds {
-            let age = now.timeIntervalSince(newestDate)
-            guard age >= 0, age <= maxAgeSeconds else { return nil }
-        }
-
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         for line in text.split(separator: "\n").reversed() {
@@ -1601,8 +1608,9 @@ public enum StandaloneQuotaFetcher {
                 logger.warning("Skipping malformed Codex quota entry in local session log.")
                 continue
             }
-            if let limits = event.payload?.rateLimits,
-               let reading = makeCodexQuotaReading(limits, observedAt: newestDate, now: now) {
+            // The file may have received unrelated events since the quota was observed.
+            if let limits = event.payload?.rateLimits, let observedAt = event.observationTime(at: now),
+               let reading = makeCodexQuotaReading(limits, observedAt: observedAt, now: now) {
                 return reading
             }
         }

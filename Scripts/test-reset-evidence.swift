@@ -132,12 +132,16 @@ struct ResetEvidenceTests {
         let noCredentials = FetchPreferences(disableKeychainAccess: true)
         let reads = Reads()
 
-        func rollout(root: URL, primary: String, secondary: String, modified: Date = time) throws {
+        func rollout(root: URL, primary: String, secondary: String, timestamp: String? = time.ISO8601Format(),
+                     modified: Date = time, appendOtherEvent: Bool = false) throws {
             let folder = root.appendingPathComponent(relative)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appendingPathComponent("synthetic-rollout.jsonl")
-            let row = #"{"payload":{"rate_limits":{"primary":\#(primary),"secondary":\#(secondary)}}}"#
-            try Data(row.utf8).write(to: file)
+            let eventTime = timestamp.map { #""timestamp":"\#($0)","# } ?? ""
+            let quotaRow = #"{\#(eventTime)"payload":{"rate_limits":{"primary":\#(primary),"secondary":\#(secondary)}}}"#
+            let otherRow = #"{"timestamp":"\#(modified.ISO8601Format())","type":"session_meta"}"#
+            let text = appendOtherEvent ? quotaRow + "\n" + otherRow : quotaRow
+            try Data(text.utf8).write(to: file)
             try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
         }
 
@@ -216,12 +220,73 @@ struct ResetEvidenceTests {
                   && incomplete.codexPartialQuota?.weekly?.windowMinutes == 10080,
                   "A missing duration cannot fabricate a session or change the valid sibling")
 
-        try rollout(root: defaultRoot, primary: session, secondary: weekly, modified: t(-300))
+        try rollout(root: defaultRoot, primary: session, secondary: weekly, timestamp: t(-300).ISO8601Format(), modified: t(-300))
         let olderFull = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: allowed, now: time,
                                                                defaultCodexRoot: defaultRoot, readAppServer: invalidAppServer)
         try check(olderFull.source == .codexSessionLog && olderFull.quota?.updatedAt == t(-300)
                   && olderFull.codexPartialQuota?.observedAt == time && olderFull.codexPartialQuota?.source == .codexAppServer,
                   "A complete older rollout remains available while Studio receives the newer partial")
+
+        let oldTime = t(-3600)
+        try rollout(root: defaultRoot, primary: session, secondary: weekly, timestamp: oldTime.ISO8601Format(),
+                    appendOtherEvent: true)
+        let staleFull = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: noCredentials, now: time,
+                                                                defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsBeforeStaleFull = await reads.count
+        let refreshedFull = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: allowed, now: time,
+                                                                    defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterStaleFull = await reads.count
+        try check(staleFull.quota?.updatedAt == oldTime && staleFull.quota?.staleAge(at: time) != nil,
+                  "A complete old quota stays stale after a non-quota append")
+        try check(refreshedFull.source == .codexAppServer && refreshedFull.quota?.updatedAt == time
+                  && readsAfterStaleFull == readsBeforeStaleFull + 1,
+                  "A freshly touched old complete rollout cannot bypass the app-server")
+
+        try rollout(root: secondaryRoot, primary: "null", secondary: weekly, timestamp: oldTime.ISO8601Format(),
+                    appendOtherEvent: true)
+        let stalePartial = await StandaloneQuotaFetcher.fetchCodex(account: configured, preferences: noCredentials, now: time,
+                                                                  defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let refreshedPartial = await StandaloneQuotaFetcher.fetchCodex(account: configured, preferences: allowed, now: time,
+                                                                       defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterStalePartial = await reads.count
+        try check(stalePartial.quota == nil && stalePartial.codexPartialQuota?.observedAt == oldTime
+                  && stalePartial.codexPartialQuota?.weekly?.leftPercent == 100,
+                  "An old partial retains its real observation time and known window")
+        try check(refreshedPartial.source == .codexAppServer && refreshedPartial.codexPartialQuota == nil
+                  && readsAfterStalePartial == readsAfterStaleFull + 1,
+                  "The app-server is tried when a recent append follows an old partial quota")
+
+        let fractionalTime = t(-60).ISO8601Format().replacingOccurrences(of: "Z", with: ".125001Z")
+        let readsBeforeFractional = await reads.count
+        for primary in [session, "null"] {
+            try rollout(root: defaultRoot, primary: primary, secondary: weekly, timestamp: fractionalTime, modified: t(-300))
+            let preferences = primary == session ? allowed : noCredentials
+            let observed = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: preferences, now: time,
+                                                                   defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+            let observedAt = observed.quota?.updatedAt ?? observed.codexPartialQuota?.observedAt
+            try check(observed.source == .codexSessionLog
+                      && (observedAt.map { abs($0.timeIntervalSince(t(-59.874999))) < 0.000001 } ?? false),
+                      "A fresh quota preserves fractional event time independently of file modification time")
+        }
+        let readsAfterFractional = await reads.count
+        try check(readsAfterFractional == readsBeforeFractional, "A fresh complete quota keeps the 120-second fast path")
+
+        let nearFuture = time.ISO8601Format().replacingOccurrences(of: "Z", with: ".000100Z")
+        for timestamp in [nil, "invalid-time", "2026-02-31T12:00:00Z", t(60).ISO8601Format(), nearFuture] {
+            for primary in [session, "null"] {
+                try rollout(root: defaultRoot, primary: primary, secondary: weekly, timestamp: timestamp,
+                            appendOtherEvent: true)
+                let rejected = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: noCredentials, now: time,
+                                                                       defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+                try check(rejected.quota == nil && rejected.codexPartialQuota == nil && rejected.source == .unavailable,
+                          "Neither full nor partial quota can use a missing, invalid, or future event time")
+            }
+        }
+        let afterInvalid = await StandaloneQuotaFetcher.fetchCodex(account: codex, preferences: allowed, now: time,
+                                                                   defaultCodexRoot: defaultRoot, readAppServer: completeRead)
+        let readsAfterInvalid = await reads.count
+        try check(afterInvalid.source == .codexAppServer && readsAfterInvalid == readsAfterFractional + 1,
+                  "An invalid rollout timestamp leaves the provider fallback available")
     }
 
     private static func observeRefillsAndSafeRates(_ store: ResetHistoryStore) throws {
