@@ -92,6 +92,24 @@ extension StudioViewModel {
         return onboarding.status == .skipped || onboarding.status == .inProgress
     }
 
+    private static let onboardingResumeSettingsPath = "Settings › General › Setup guide"
+
+    var onboardingResumeInstructions: String {
+        let path = Self.onboardingResumeSettingsPath
+        if onboardingPrefs.hidesSidebarResumeCard {
+            return "Resume in \(path)."
+        }
+        return "Resume in the sidebar or \(path)."
+    }
+
+    var onboardingProviderResumeInstructions: String {
+        let settingsAction = "Resume Guide in \(Self.onboardingResumeSettingsPath)"
+        if onboardingPrefs.hidesSidebarResumeCard {
+            return "After opening a provider, choose \(settingsAction) to return here."
+        }
+        return "After opening a provider, choose Continue setup guide in the sidebar or \(settingsAction)."
+    }
+
     var onboardingStatusSummary: String {
         let location = "Step \(onboardingStepNumber) of \(onboardingTotalSteps): \(onboarding.step.title)"
         let hiddenNote = onboardingPrefs.hidesSidebarResumeCard ? " Hidden from sidebar." : ""
@@ -111,7 +129,7 @@ extension StudioViewModel {
     func hideOnboardingResumeCard() {
         onboardingPrefs.hidesSidebarResumeCard = true
         onboardingPrefs.saveToDefaults()
-        showToast("Setup guide hidden. Resume in Settings > General.")
+        showToast("Setup guide hidden. \(onboardingResumeInstructions)")
     }
 
     func showOnboardingResumeCard() {
@@ -377,7 +395,7 @@ private struct OnboardingStepRail: View {
 
             Spacer(minLength: 16)
 
-            Text("Resume in the sidebar or Settings › General.")
+            Text(model.onboardingResumeInstructions)
                 .font(.system(size: 11))
                 .foregroundStyle(OnboardingTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -547,7 +565,7 @@ private struct OnboardingStepContent: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Spacer()
-                OnboardingSkipButton {
+                OnboardingSkipButton(resumeInstructions: model.onboardingResumeInstructions) {
                     model.skipOnboarding()
                 }
             }
@@ -644,6 +662,7 @@ private struct OnboardingStepContent: View {
 }
 
 private struct OnboardingSkipButton: View {
+    let resumeInstructions: String
     let action: () -> Void
     @State private var hovering = false
 
@@ -667,7 +686,7 @@ private struct OnboardingSkipButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .keyboardShortcut(.cancelAction)
-        .help("Save this step and resume from the sidebar or Settings > General.")
+        .help("Save this step. \(resumeInstructions)")
         .accessibilityIdentifier("onboarding-skip")
     }
 }
@@ -1186,7 +1205,7 @@ private struct OnboardingProvidersStep: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(OnboardingTheme.muted)
                     .padding(.top, 1)
-                Text("If you open a provider, choose Continue setup guide in the sidebar to return here.")
+                Text(model.onboardingProviderResumeInstructions)
                     .font(.system(size: 11))
                     .foregroundStyle(OnboardingTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)

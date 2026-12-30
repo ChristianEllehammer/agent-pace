@@ -28,6 +28,7 @@ enum OnboardingTests {
 
         model.advanceOnboarding()
         check(model, .inProgress, .providers, presented: true)
+        checkResumeInstructions(model, sidebarHidden: false)
         model.leaveOnboarding(for: .provider(.codex), step: .providers)
         check(model, .inProgress, .providers, presented: false)
         precondition(model.selection == .provider(.codex) && model.showsOnboardingResume)
@@ -57,6 +58,18 @@ enum OnboardingTests {
         model.presentOnboarding()
         check(model, .inProgress, .menuBar, presented: true)
 
+        model.goBackOnboarding()
+        checkResumeInstructions(model, sidebarHidden: true)
+        model.leaveOnboarding(for: .provider(.codex), step: .providers)
+        check(model, .inProgress, .providers, presented: false)
+        precondition(model.selection == .provider(.codex) && !model.showsOnboardingResume)
+        model.presentOnboarding() // The Settings > General > Setup guide action calls this method.
+        check(model, .inProgress, .providers, presented: true)
+        checkResumeInstructions(model, sidebarHidden: true)
+        precondition(OnboardingPreferences.loadFromDefaults().hidesSidebarResumeCard)
+        model.advanceOnboarding()
+        check(model, .inProgress, .menuBar, presented: true)
+
         model.advanceOnboarding()
         check(model, .inProgress, .background, presented: true)
         model.advanceOnboarding()
@@ -79,7 +92,18 @@ enum OnboardingTests {
         precondition(model.menuBarPrefs == menuBar && model.generalPrefs == refresh)
         precondition(model.launchAtLogin == launchAtLogin && model.launchAgentInstalled == backgroundSync)
 
-        print("Onboarding passed: first launch, step navigation, provider handoff, restart, skip, hidden reminder, resume, Overview, replay, and Widgets")
+        print("Onboarding passed: first launch, step navigation, provider handoff, restart, skip, hidden reminder, visible and hidden resume guidance, Overview, replay, and Widgets")
+    }
+
+    private static func checkResumeInstructions(_ model: StudioViewModel, sidebarHidden: Bool) {
+        let settingsPath = "Settings › General › Setup guide"
+        let general = model.onboardingResumeInstructions
+        let provider = model.onboardingProviderResumeInstructions
+        precondition(general.contains(settingsPath))
+        precondition(provider.contains("Resume Guide in \(settingsPath)"))
+        precondition(general.contains("sidebar") == !sidebarHidden)
+        precondition(provider.contains("sidebar") == !sidebarHidden)
+        precondition(provider.contains("Continue setup guide") == !sidebarHidden)
     }
 
     private static func makeModel() -> StudioViewModel {
