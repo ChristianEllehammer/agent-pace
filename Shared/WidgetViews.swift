@@ -1968,10 +1968,22 @@ public struct LargeAllWidgetView: View {
                 header(account, plan: plan, style: style)
             }
 
-            HStack(spacing: 14) {
-                column(plan.windows[0], of: account, style: style)
-                column(plan.windows[1], of: account, style: style)
+            if plan.windows.contains(where: { $0.distinguishingName != nil }) {
+                ViewThatFits(in: .horizontal) {
+                    columns(plan, of: account, style: style)
+                    columns(plan, of: account, style: style, stackNames: true)
+                }
+            } else {
+                columns(plan, of: account, style: style)
             }
+        }
+    }
+
+    private func columns(_ plan: QuotaResetPlan, of account: ProviderQuota, style: AllAccountsStyle,
+                         stackNames: Bool = false) -> some View {
+        HStack(alignment: stackNames ? .bottom : .center, spacing: 14) {
+            column(plan.windows[0], of: account, style: style, stackName: stackNames)
+            column(plan.windows[1], of: account, style: style, stackName: stackNames)
         }
     }
 
@@ -1994,30 +2006,45 @@ public struct LargeAllWidgetView: View {
         .lineLimit(1)
     }
 
-    private func column(_ reading: QuotaResetPlan.Window, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
+    private func column(_ reading: QuotaResetPlan.Window, of account: ProviderQuota, style: AllAccountsStyle,
+                        stackName: Bool) -> some View {
         let s = style.settings
+        let heading = Text(reading.shortName)
+            .font(.system(size: 10))
+            .foregroundStyle(style.palette.muted)
         return VStack(spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                if s.showPercentageText && reading.hasPercentage {
-                    Text(reading.percent(showUsed: s.showUsedPercent))
-                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(style.percentColor(reading, provider: account.provider))
-                        .fixedSize()
+            if stackName {
+                VStack(alignment: .leading, spacing: 0) {
+                    heading.lineLimit(1)
+                    columnDetails(reading, of: account, style: style)
                 }
-                Text(reading.shortName)
-                    .font(.system(size: 10))
-                    .foregroundStyle(style.palette.muted)
-                Spacer(minLength: 0)
-                if s.showResetTime || reading.state != .current {
-                    style.resetLabel(reading, fontSize: 10)
-                }
+            } else {
+                columnDetails(reading, of: account, style: style, heading: heading)
             }
-            .lineLimit(1)
             style.bar(reading, of: account, height: 4)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(reading.matrixAccessibilityLabel(settings: s))
+    }
+
+    private func columnDetails(_ reading: QuotaResetPlan.Window, of account: ProviderQuota,
+                               style: AllAccountsStyle, heading: Text? = nil) -> some View {
+        let s = style.settings
+        return HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if s.showPercentageText && reading.hasPercentage {
+                Text(reading.percent(showUsed: s.showUsedPercent))
+                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(style.percentColor(reading, provider: account.provider))
+                    .fixedSize()
+            }
+            heading
+            Spacer(minLength: 0)
+            if s.showResetTime || reading.state != .current {
+                style.resetLabel(reading, fontSize: 10)
+            }
+        }
+        .lineLimit(1)
     }
 }
 
