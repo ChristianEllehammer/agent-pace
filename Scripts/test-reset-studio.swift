@@ -50,6 +50,7 @@ enum ResetStudioTests {
     static func main() async {
         do {
             try checkMissingAntigravityWindows()
+            try checkAntigravityAlertEligibility()
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("AgentPace-Studio-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -152,6 +153,52 @@ enum ResetStudioTests {
         let openRouter = ProviderQuota(provider: .openrouter, session: make(.session, left: 75, reset: t(3600)),
                                        weekly: noCap, updatedAt: now)
         try check(openRouter.isKnown(noCap, at: now), "OpenRouter genuinely reports undated uncapped usage")
+    }
+
+    private static func checkAntigravityAlertEligibility() throws {
+        let account = ProviderAccount.defaultAccount(for: .antigravity)
+        let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
+        model.accounts = [account]
+        model.clockNow = now
+        let settings = model.displaySettings
+
+        func reading(session: Double, sessionReset: Date?, weekly: Double, weeklyReset: Date?,
+                     provider: TrackedProvider = .antigravity) -> ProviderQuota {
+            ProviderQuota(
+                provider: provider,
+                session: .make(label: "Session", shortWindow: "5h", windowMinutes: 300,
+                               leftPercent: session, resetsAt: sessionReset, now: now),
+                weekly: .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                              leftPercent: weekly, resetsAt: weeklyReset, now: now),
+                updatedAt: now
+            )
+        }
+
+        func eligible(_ quota: ProviderQuota) -> Bool {
+            QuotaNotificationManager.canEvaluateReading(quota, settings: settings, at: now)
+        }
+
+        let reset = t(3600)
+        let weeklyReset = t(86_400)
+        let missingSession = reading(session: 100, sessionReset: nil, weekly: 35, weeklyReset: weeklyReset)
+        let missingWeekly = reading(session: 40, sessionReset: reset, weekly: 100, weeklyReset: nil)
+
+        for incomplete in [missingSession, missingWeekly] {
+            let live = model.studioLiveReadingsForAlerts(snapshot([incomplete]), at: now)
+            try check(live.providers[account.id] == incomplete,
+                      "Incomplete Antigravity readings remain live for the Studio provider count")
+            try check(!eligible(incomplete), "An incomplete Antigravity pair must skip alert comparison and history")
+        }
+
+        let depleted = reading(session: 0, sessionReset: reset, weekly: 35, weeklyReset: weeklyReset)
+        let refilled = reading(session: 100, sessionReset: reset, weekly: 100, weeklyReset: weeklyReset)
+        let undated = reading(session: 40, sessionReset: nil, weekly: 35, weeklyReset: weeklyReset)
+        let expired = reading(session: 40, sessionReset: now, weekly: 35, weeklyReset: weeklyReset)
+        try check(eligible(depleted) && eligible(refilled) && eligible(undated),
+                  "Known Antigravity pairs remain eligible, including real zero, dated full and undated partial")
+        try check(!eligible(expired), "A crossed reset makes the Antigravity pair ineligible")
+        let openRouter = reading(session: 40, sessionReset: reset, weekly: 100, weeklyReset: nil, provider: .openrouter)
+        try check(eligible(openRouter), "OpenRouter no-cap readings keep their existing alert eligibility")
     }
 
     nonisolated private static func t(_ seconds: TimeInterval) -> Date {

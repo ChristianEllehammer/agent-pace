@@ -502,6 +502,12 @@ final class QuotaNotificationManager: @unchecked Sendable {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
+    static func canEvaluateReading(_ quota: ProviderQuota, settings: WidgetDisplaySettings, at now: Date) -> Bool {
+        guard settings.isProviderEnabled(quota.provider) else { return false }
+        guard quota.provider == .antigravity else { return true }
+        return quota.isKnown(quota.session, at: now) && quota.isKnown(quota.weekly, at: now)
+    }
+
     func evaluate(
         snapshot: PaceSnapshot,
         notifPrefs: NotificationPreferences,
@@ -513,7 +519,7 @@ final class QuotaNotificationManager: @unchecked Sendable {
 
         for quota in snapshot.providers.values {
             let provider = quota.provider
-            guard displaySettings.isProviderEnabled(provider) else { continue }
+            guard Self.canEvaluateReading(quota, settings: displaySettings, at: now) else { continue }
 
             let sLeft = quota.session.roundedLeft
             let wLeft = quota.weekly.roundedLeft
