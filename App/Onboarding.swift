@@ -26,7 +26,7 @@ enum OnboardingStep: String, CaseIterable, Codable, Sendable, Identifiable {
         case .providers: return "Connect providers"
         case .menuBar: return "Menu bar"
         case .background: return "Keep quotas fresh"
-        case .finish: return "All set"
+        case .finish: return "Finish setup"
         }
     }
 
@@ -189,7 +189,7 @@ extension StudioViewModel {
         if index + 1 < steps.count {
             goToOnboardingStep(steps[index + 1])
         } else {
-            completeOnboarding()
+            completeOnboarding(destination: .overview)
         }
     }
 
@@ -247,10 +247,9 @@ private enum OnboardingTheme {
     )
 
     static let ink = StudioTheme.ink
-    static let muted = StudioTheme.muted
+    static let muted = StudioTheme.sub
     static let green = StudioTheme.accentGreen
     static let blue = StudioTheme.accentBlue
-    static let indigo = StudioTheme.accentIndigo
     static let amber = StudioTheme.accentAmber
 
     static let brandGradient = StudioTheme.brandGradient
@@ -262,12 +261,6 @@ private enum OnboardingTheme {
 
     static let actionGradient = LinearGradient(
         colors: [actionTeal, actionBlue],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
-
-    static let finishGradient = LinearGradient(
-        colors: [finishGreen, actionBlue],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -377,14 +370,17 @@ private struct OnboardingStepRail: View {
                 .padding(.bottom, 22)
 
             VStack(spacing: 6) {
-                ForEach(Array(OnboardingStep.allCases.enumerated()), id: \.element) { index, step in
-                    railStep(step, index: index)
+                ForEach(OnboardingStep.allCases) { step in
+                    railStep(step)
                 }
             }
 
             Spacer(minLength: 16)
 
-            savedCard
+            Text("Resume from the sidebar or Settings > General.")
+                .font(.system(size: 11))
+                .foregroundStyle(OnboardingTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(24)
         .frame(width: 252, alignment: .leading)
@@ -447,16 +443,9 @@ private struct OnboardingStepRail: View {
     }
 
     private var progressHeader: some View {
-        HStack(spacing: 8) {
-            Text("SETUP PROGRESS")
-                .font(.system(size: 9.5, weight: .bold))
-                .tracking(0.9)
-                .foregroundStyle(OnboardingTheme.muted)
-            Spacer(minLength: 4)
-            Text("\(model.onboardingStepNumber) of \(model.onboardingTotalSteps)")
-                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(OnboardingTheme.ink.opacity(0.72))
-        }
+        Text("Step \(model.onboardingStepNumber) of \(model.onboardingTotalSteps)")
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(OnboardingTheme.muted)
     }
 
     private var progressBar: some View {
@@ -481,9 +470,8 @@ private struct OnboardingStepRail: View {
         }
     }
 
-    private func railStep(_ step: OnboardingStep, index: Int) -> some View {
+    private func railStep(_ step: OnboardingStep) -> some View {
         let isCurrent = model.onboarding.step == step
-        let isDone = index < model.onboardingStepIndex
         let isHovered = hoveredStep == step
 
         return Button {
@@ -494,32 +482,27 @@ private struct OnboardingStepRail: View {
             HStack(spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(stepTileFill(isCurrent: isCurrent, isDone: isDone))
+                        .fill(isCurrent ? AnyShapeStyle(OnboardingTheme.actionGradient) : AnyShapeStyle(OnboardingTheme.inset))
                         .frame(width: 30, height: 30)
 
-                    Image(systemName: isDone && !isCurrent ? "checkmark" : step.icon)
-                        .font(.system(size: isDone && !isCurrent ? 11 : 12, weight: .semibold))
-                        .foregroundStyle(stepGlyphColor(isCurrent: isCurrent, isDone: isDone))
+                    Image(systemName: step.icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isCurrent ? .white : OnboardingTheme.muted)
+                        .accessibilityHidden(true)
                 }
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(
-                            isCurrent ? Color.white.opacity(0.18) : (isDone ? OnboardingTheme.green.opacity(0.22) : OnboardingTheme.border),
+                            isCurrent ? Color.white.opacity(0.18) : OnboardingTheme.border,
                             lineWidth: 0.8
                         )
                 )
                 .shadow(color: isCurrent ? OnboardingTheme.blue.opacity(0.28) : Color.clear, radius: 5, y: 2)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(step.title)
-                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
-                        .foregroundStyle(stepTitleColor(isCurrent: isCurrent, isDone: isDone))
-                        .lineLimit(1)
-
-                    Text(stepStatusText(index: index, isCurrent: isCurrent, isDone: isDone))
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(stepStatusColor(isCurrent: isCurrent, isDone: isDone))
-                }
+                Text(step.title)
+                    .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
+                    .foregroundStyle(isCurrent ? OnboardingTheme.ink : OnboardingTheme.muted)
+                    .lineLimit(1)
 
                 Spacer(minLength: 0)
 
@@ -550,70 +533,8 @@ private struct OnboardingStepRail: View {
         .onHover { hovering in
             hoveredStep = hovering ? step : (hoveredStep == step ? nil : hoveredStep)
         }
-        .help("Step \(index + 1): \(step.title)")
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .accessibilityIdentifier("onboarding-step-\(step.rawValue)")
-    }
-
-    private func stepTileFill(isCurrent: Bool, isDone: Bool) -> AnyShapeStyle {
-        if isCurrent { return AnyShapeStyle(OnboardingTheme.actionGradient) }
-        if isDone { return AnyShapeStyle(OnboardingTheme.green.opacity(0.14)) }
-        return AnyShapeStyle(OnboardingTheme.inset)
-    }
-
-    private func stepGlyphColor(isCurrent: Bool, isDone: Bool) -> Color {
-        if isCurrent { return .white }
-        if isDone { return OnboardingTheme.green }
-        return OnboardingTheme.muted.opacity(0.78)
-    }
-
-    private func stepTitleColor(isCurrent: Bool, isDone: Bool) -> Color {
-        if isCurrent { return OnboardingTheme.ink }
-        if isDone { return OnboardingTheme.ink.opacity(0.82) }
-        return OnboardingTheme.muted
-    }
-
-    private func stepStatusText(index: Int, isCurrent: Bool, isDone: Bool) -> String {
-        if isCurrent { return "In progress" }
-        if isDone { return "Done" }
-        return "Step \(index + 1)"
-    }
-
-    private func stepStatusColor(isCurrent: Bool, isDone: Bool) -> Color {
-        if isCurrent { return OnboardingTheme.blue }
-        if isDone { return OnboardingTheme.green.opacity(0.85) }
-        return OnboardingTheme.muted.opacity(0.7)
-    }
-
-    private var savedCard: some View {
-        HStack(spacing: 9) {
-            ZStack {
-                Circle()
-                    .fill(OnboardingTheme.green.opacity(0.14))
-                    .frame(width: 24, height: 24)
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(OnboardingTheme.green)
-            }
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Saved automatically")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(OnboardingTheme.ink.opacity(0.86))
-                Text("Skip and pick up anytime.")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(OnboardingTheme.muted)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(OnboardingTheme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(OnboardingTheme.border, lineWidth: 1)
-        )
     }
 }
 
@@ -624,8 +545,13 @@ private struct OnboardingStepContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            topBar
-                .padding(.bottom, 14)
+            HStack {
+                Spacer()
+                OnboardingSkipButton {
+                    model.skipOnboarding()
+                }
+            }
+            .padding(.bottom, 14)
 
             stepBody
                 .id(model.onboarding.step)
@@ -642,32 +568,6 @@ private struct OnboardingStepContent: View {
         .animation(.easeInOut(duration: 0.22), value: model.onboarding.step)
     }
 
-    private var topBar: some View {
-        HStack(alignment: .center, spacing: 12) {
-            HStack(spacing: 7) {
-                Text("STEP \(model.onboardingStepNumber) OF \(model.onboardingTotalSteps)")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(1.1)
-                    .foregroundStyle(OnboardingTheme.blue)
-
-                Circle()
-                    .fill(OnboardingTheme.muted.opacity(0.35))
-                    .frame(width: 3, height: 3)
-
-                Text(model.onboarding.step.title.uppercased())
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.8)
-                    .foregroundStyle(OnboardingTheme.muted)
-            }
-
-            Spacer(minLength: 8)
-
-            OnboardingSkipButton {
-                model.skipOnboarding()
-            }
-        }
-    }
-
     @ViewBuilder
     private var stepBody: some View {
         switch model.onboarding.step {
@@ -681,7 +581,6 @@ private struct OnboardingStepContent: View {
             OnboardingBackgroundStep(model: model)
         case .finish:
             OnboardingFinishStep(model: model)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
     }
 
@@ -702,23 +601,16 @@ private struct OnboardingStepContent: View {
                 .buttonStyle(OnboardingSecondaryButtonStyle())
                 .accessibilityIdentifier("onboarding-back")
             } else {
-                HStack(spacing: 6) {
-                    OnboardingKeycap(text: "return")
-                    Text("Enter to continue")
-                }
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(OnboardingTheme.muted)
+                Text("Press Return to continue")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(OnboardingTheme.muted)
             }
 
             Spacer(minLength: 8)
 
             Button {
                 withAnimation(.easeInOut(duration: 0.22)) {
-                    if model.onboarding.step == .finish {
-                        model.completeOnboarding()
-                    } else {
-                        model.advanceOnboarding()
-                    }
+                    model.advanceOnboarding()
                 }
             } label: {
                 HStack(spacing: 7) {
@@ -735,9 +627,11 @@ private struct OnboardingStepContent: View {
 
     private var primaryButtonTitle: String {
         switch model.onboarding.step {
-        case .welcome: return "Get started"
-        case .finish: return "Finish setup"
-        default: return "Continue"
+        case .welcome: return "Find providers"
+        case .providers: return "Menu bar options"
+        case .menuBar: return "Refresh options"
+        case .background: return "Review setup"
+        case .finish: return "Open Overview"
         }
     }
 
@@ -756,8 +650,9 @@ private struct OnboardingSkipButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Text("Skip for now")
+                Text("Finish later")
                 OnboardingKeycap(text: "esc")
+                    .accessibilityHidden(true)
             }
             .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(hovering ? OnboardingTheme.ink : OnboardingTheme.muted)
@@ -772,7 +667,7 @@ private struct OnboardingSkipButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .keyboardShortcut(.cancelAction)
-        .help("Skip for now. Your place is saved so you can resume later.")
+        .help("Save this step and resume from the sidebar or Settings > General.")
         .accessibilityIdentifier("onboarding-skip")
     }
 }
@@ -789,6 +684,7 @@ private struct OnboardingStepHeading: View {
                 .font(.system(size: 28, weight: .bold))
                 .tracking(-0.6)
                 .foregroundStyle(OnboardingTheme.ink)
+                .accessibilityAddTraits(.isHeader)
             Text(detail)
                 .font(.system(size: 13))
                 .foregroundStyle(OnboardingTheme.muted)
@@ -938,40 +834,13 @@ private struct OnboardingWelcomeStep: View {
             HStack(alignment: .center, spacing: 14) {
                 welcomeIcon
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to AgentPace")
-                        .font(.system(size: 28, weight: .bold))
-                        .tracking(-0.6)
-                        .foregroundStyle(OnboardingTheme.ink)
-                    Text("See how much AI quota you have left, when it resets, and whether your pace will last.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(OnboardingTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                OnboardingStepHeading(
+                    title: "Keep track of your AI quota",
+                    detail: "See what’s left for each account and when it refills. Start by finding the providers you already use."
+                )
             }
 
             OnboardingWelcomePreview(model: model)
-
-            HStack(spacing: 10) {
-                welcomeFeature(
-                    icon: "lock.shield.fill",
-                    tint: OnboardingTheme.green,
-                    title: "Local",
-                    detail: "Reads local CLI logins. No cookies or accounts."
-                )
-                welcomeFeature(
-                    icon: "menubar.rectangle",
-                    tint: OnboardingTheme.blue,
-                    title: "Menu bar & widgets",
-                    detail: "Menu bar readout and widgets stay in sync."
-                )
-                welcomeFeature(
-                    icon: "speedometer",
-                    tint: OnboardingTheme.indigo,
-                    title: "Reset forecasts",
-                    detail: "See if your quota lasts until reset."
-                )
-            }
         }
     }
 
@@ -997,39 +866,6 @@ private struct OnboardingWelcomeStep: View {
                     .frame(width: 58, height: 58)
             }
         }
-    }
-
-    private func welcomeFeature(icon: String, tint: Color, title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.14))
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(OnboardingTheme.ink)
-
-            Text(detail)
-                .font(.system(size: 10.5))
-                .foregroundStyle(OnboardingTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(1.5)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 98, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(OnboardingTheme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(OnboardingTheme.border, lineWidth: 1)
-        )
     }
 }
 
@@ -1088,26 +924,7 @@ private struct OnboardingWelcomePreview: View {
 
             VStack(spacing: 10) {
                 menuStrip(quota: illustration.quota, isSample: illustration.isSample)
-
-                HStack(alignment: .top, spacing: 10) {
-                    widgetCard(quota: illustration.quota, palette: palette)
-
-                    VStack(spacing: 8) {
-                        sideTile(
-                            icon: "lock.shield.fill",
-                            tint: OnboardingTheme.green,
-                            title: "Local",
-                            detail: "No cookies"
-                        )
-                        sideTile(
-                            icon: "clock.arrow.2.circlepath",
-                            tint: OnboardingTheme.amber,
-                            title: "Auto-sync",
-                            detail: "Every 3 min"
-                        )
-                    }
-                    .frame(width: 130)
-                }
+                widgetCard(quota: illustration.quota, palette: palette)
             }
             .padding(13)
         }
@@ -1295,38 +1112,6 @@ private struct OnboardingWelcomePreview: View {
         }
         return ("In reserve", Color(red: 0.42, green: 0.86, blue: 0.63))
     }
-
-    private func sideTile(icon: String, tint: Color, title: String, detail: String) -> some View {
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.2))
-                    .frame(width: 26, height: 26)
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(detail)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color.white.opacity(0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
-        )
-    }
 }
 
 // MARK: - Step 2: Providers
@@ -1340,7 +1125,7 @@ private struct OnboardingProvidersStep: View {
         VStack(alignment: .leading, spacing: 14) {
             OnboardingStepHeading(
                 title: "Connect your providers",
-                detail: "AgentPace reads quota from tools you already use. Start with Codex, Claude, or Antigravity."
+                detail: "Connect a provider now or continue and set it up later in Providers."
             )
 
             HStack(spacing: 10) {
@@ -1348,7 +1133,7 @@ private struct OnboardingProvidersStep: View {
                     Circle()
                         .fill(liveCount > 0 ? OnboardingTheme.green : OnboardingTheme.amber)
                         .frame(width: 7, height: 7)
-                    Text("\(liveCount) of 3 connected")
+                    Text("\(liveCount) of 3 with quota readings")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(OnboardingTheme.ink.opacity(0.8))
                 }
@@ -1366,11 +1151,17 @@ private struct OnboardingProvidersStep: View {
                         if model.isSyncing {
                             ProgressView()
                                 .controlSize(.mini)
+                                .frame(width: 14)
                         } else {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 10.5, weight: .semibold))
+                                .frame(width: 14)
                         }
-                        Text(model.isSyncing ? "Checking..." : "Check again")
+                        Text("Check for quotas")
+                            .opacity(model.isSyncing ? 0 : 1)
+                            .overlay {
+                                if model.isSyncing { Text("Checking…") }
+                            }
                     }
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(OnboardingTheme.blue)
@@ -1380,6 +1171,7 @@ private struct OnboardingProvidersStep: View {
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(OnboardingTheme.border, lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(model.isSyncing ? "Checking for quotas" : "Check for quotas")
                 .disabled(model.isSyncing)
             }
 
@@ -1389,14 +1181,12 @@ private struct OnboardingProvidersStep: View {
                 }
             }
 
-            OnboardingMoreProvidersBar(providers: model.allProviders)
-
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: "pause.circle")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(OnboardingTheme.muted)
                     .padding(.top, 1)
-                Text("Opening provider setup pauses the guide. Pick it up again from the sidebar.")
+                Text("If you open a provider, choose Continue setup guide in the sidebar to return here.")
                     .font(.system(size: 11))
                     .foregroundStyle(OnboardingTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1480,6 +1270,7 @@ private struct OnboardingProviderCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(live ? "View \(provider.displayName) details" : "\(actionTitle) \(provider.displayName)")
             .accessibilityIdentifier("onboarding-provider-\(provider.rawValue)")
         }
         .padding(13)
@@ -1528,49 +1319,6 @@ private struct OnboardingProviderCard: View {
     }
 }
 
-private struct OnboardingMoreProvidersBar: View {
-    let providers: [TrackedProvider]
-
-    private var extras: [TrackedProvider] {
-        providers.filter { !TrackedProvider.primaryThree.contains($0) }
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: -4) {
-                ForEach(extras) { provider in
-                    ZStack {
-                        Circle()
-                            .fill(OnboardingTheme.card)
-                            .frame(width: 24, height: 24)
-                        Circle()
-                            .strokeBorder(OnboardingTheme.border, lineWidth: 0.8)
-                            .frame(width: 24, height: 24)
-                        ProviderIconView(provider: provider, size: 14)
-                    }
-                }
-            }
-
-            Text("Gemini, Copilot, Cursor, Windsurf, OpenRouter, and custom drop-in providers are also under Providers.")
-                .font(.system(size: 11))
-                .foregroundStyle(OnboardingTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(OnboardingTheme.inset)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(OnboardingTheme.border, lineWidth: 0.8)
-        )
-    }
-}
-
 // MARK: - Step 3: Menu Bar
 
 private struct OnboardingMenuBarStep: View {
@@ -1579,8 +1327,8 @@ private struct OnboardingMenuBarStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             OnboardingStepHeading(
-                title: "Pin quotas to the menu bar",
-                detail: "Show session and weekly quotas in the macOS menu bar."
+                title: "Choose your menu bar view",
+                detail: "Choose a style or turn off the menu bar item."
             )
 
             menuBarPreview
@@ -1592,7 +1340,7 @@ private struct OnboardingMenuBarStep: View {
                     title: "Show AgentPace in the menu bar",
                     detail: "Click the item to open the quota popover."
                 ) {
-                    Toggle("", isOn: menuBarEnabledBinding)
+                    Toggle("Show AgentPace in the menu bar", isOn: menuBarEnabledBinding)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -1644,16 +1392,6 @@ private struct OnboardingMenuBarStep: View {
             )
             .shadow(color: Color.black.opacity(0.04), radius: 8, y: 2)
 
-            HStack(alignment: .top, spacing: 7) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(OnboardingTheme.muted)
-                    .padding(.top, 1)
-                Text("Pace signs, colors, and pinned accounts can be changed later in Menu Bar settings.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(OnboardingTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 
@@ -1848,8 +1586,8 @@ private struct OnboardingBackgroundStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             OnboardingStepHeading(
-                title: "Keep quotas fresh",
-                detail: "Let AgentPace update in the background so widgets and the menu bar stay current when the window is closed."
+                title: "Choose when quotas refresh",
+                detail: "Background sync can refresh quotas even when you quit AgentPace."
             )
 
             VStack(spacing: 0) {
@@ -1858,10 +1596,10 @@ private struct OnboardingBackgroundStep: View {
                     tint: OnboardingTheme.amber,
                     title: "Background auto-sync",
                     detail: model.launchAgentInstalled
-                        ? "Launch agent runs every \(model.generalPrefs.refreshInterval.label)."
+                        ? "Can refresh quotas while the app is closed."
                         : "Off. Quotas refresh only while AgentPace is open."
                 ) {
-                    Toggle("", isOn: autoSyncBinding)
+                    Toggle("Background auto-sync", isOn: autoSyncBinding)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -1888,7 +1626,7 @@ private struct OnboardingBackgroundStep: View {
                     title: "Start AgentPace at login",
                     detail: "Open automatically when you sign in to your Mac."
                 ) {
-                    Toggle("", isOn: launchAtLoginBinding)
+                    Toggle("Start AgentPace at login", isOn: launchAtLoginBinding)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -1981,20 +1719,13 @@ private struct OnboardingBackgroundStep: View {
                 Text("Low Power Mode")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(OnboardingTheme.ink)
-                Text("Slows background syncs to once every 30 minutes when Low Power Mode is on.")
+                Text("With throttling on, automatic checks wait at least 30 minutes between updates in Low Power Mode.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(OnboardingTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 8)
-
-            Text("Default")
-                .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(OnboardingTheme.blue)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(OnboardingTheme.blue.opacity(0.12)))
         }
         .padding(12)
         .background(
@@ -2014,119 +1745,35 @@ private struct OnboardingFinishStep: View {
     @ObservedObject var model: StudioViewModel
 
     var body: some View {
-        let liveCount = model.allProviders.filter { model.isProviderLive($0) }.count
-        let enabledCount = model.enabledProviderCount
+        VStack(alignment: .leading, spacing: 16) {
+            OnboardingStepHeading(
+                title: "Find reset credits and history",
+                detail: "Open Overview to see quota and reset times for connected accounts."
+            )
 
-        VStack(spacing: 14) {
-            VStack(spacing: 8) {
-                OnboardingCelebrationBadge()
-
-                Text("You're all set")
-                    .font(.system(size: 28, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(OnboardingTheme.ink)
-
-                Text("AgentPace is ready. You can change any of these settings later.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(OnboardingTheme.muted)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack(spacing: 10) {
-                summaryCard(
-                    icon: "antenna.radiowaves.left.and.right",
+            VStack(spacing: 0) {
+                OnboardingSettingRow(
+                    icon: "ticket",
                     tint: OnboardingTheme.green,
-                    label: "Providers",
-                    value: providerValue(liveCount: liveCount, enabledCount: enabledCount),
-                    detail: providerDetail(liveCount: liveCount, enabledCount: enabledCount)
-                )
-                summaryCard(
-                    icon: "menubar.rectangle",
+                    title: "Reset credits in Providers",
+                    detail: "Choose a Codex or Claude account. Codex balances can be missing or stale. Record Claude grants manually. Confirm availability and redeem at the provider."
+                ) { EmptyView() }
+
+                Divider().overlay(OnboardingTheme.border)
+
+                OnboardingSettingRow(
+                    icon: "chart.xyaxis.line",
                     tint: OnboardingTheme.blue,
-                    label: "Menu bar",
-                    value: model.menuBarPrefs.enabled ? "On" : "Off",
-                    detail: model.menuBarPrefs.enabled
-                        ? onboardingMenuBarStyleTitle(model.menuBarPrefs.style)
-                        : "Hidden"
-                )
-                summaryCard(
-                    icon: "clock.arrow.2.circlepath",
-                    tint: OnboardingTheme.amber,
-                    label: "Background",
-                    value: model.launchAgentInstalled ? model.generalPrefs.refreshInterval.label : "Off",
-                    detail: model.launchAgentInstalled ? "Auto-sync" : "Refreshes while open"
-                )
+                    title: "Reset history in Pacing",
+                    detail: "Open Pacing from Overview and select your Codex or Claude account and quota window. History starts with eligible local readings and can have gaps."
+                ) { EmptyView() }
             }
+            .padding(.horizontal, 14)
+            .background(OnboardingTheme.card, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(OnboardingTheme.border, lineWidth: 1))
 
             widgetCallout
-
-            Text("Open this guide again in Settings > General.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(OnboardingTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: 570)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func providerValue(liveCount: Int, enabledCount: Int) -> String {
-        if liveCount > 0 { return "\(liveCount) live" }
-        if enabledCount > 0 { return "\(enabledCount) enabled" }
-        return "None"
-    }
-
-    private func providerDetail(liveCount: Int, enabledCount: Int) -> String {
-        if liveCount > 0 { return "\(enabledCount) enabled" }
-        return "Connect anytime"
-    }
-
-    private func summaryCard(
-        icon: String,
-        tint: Color,
-        label: String,
-        value: String,
-        detail: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.14))
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-
-            Text(label.uppercased())
-                .font(.system(size: 9.5, weight: .bold))
-                .tracking(0.7)
-                .foregroundStyle(OnboardingTheme.muted)
-                .padding(.top, 2)
-
-            Text(value)
-                .font(.system(size: 17, weight: .bold).monospacedDigit())
-                .foregroundStyle(OnboardingTheme.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-
-            Text(detail)
-                .font(.system(size: 10.5))
-                .foregroundStyle(OnboardingTheme.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 110, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(OnboardingTheme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(OnboardingTheme.border, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
     }
 
     private var widgetCallout: some View {
@@ -2166,83 +1813,6 @@ private struct OnboardingFinishStep: View {
                 .strokeBorder(OnboardingTheme.border, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
-    }
-}
-
-private struct OnboardingParticle {
-    let angle: Double
-    let distance: CGFloat
-    let size: CGFloat
-    let color: Color
-
-    static let defaults: [OnboardingParticle] = [
-        OnboardingParticle(angle: 202, distance: 42, size: 6, color: OnboardingTheme.green),
-        OnboardingParticle(angle: 218, distance: 50, size: 4, color: OnboardingTheme.blue),
-        OnboardingParticle(angle: 234, distance: 38, size: 5, color: OnboardingTheme.amber),
-        OnboardingParticle(angle: 248, distance: 48, size: 7, color: OnboardingTheme.indigo),
-        OnboardingParticle(angle: 262, distance: 40, size: 4, color: OnboardingTheme.green),
-        OnboardingParticle(angle: 278, distance: 50, size: 6, color: OnboardingTheme.blue),
-        OnboardingParticle(angle: 294, distance: 38, size: 5, color: OnboardingTheme.amber),
-        OnboardingParticle(angle: 310, distance: 48, size: 4, color: OnboardingTheme.indigo),
-        OnboardingParticle(angle: 326, distance: 42, size: 6, color: OnboardingTheme.green),
-        OnboardingParticle(angle: 340, distance: 50, size: 4, color: OnboardingTheme.blue),
-        OnboardingParticle(angle: 15, distance: 46, size: 5, color: OnboardingTheme.amber),
-        OnboardingParticle(angle: 165, distance: 46, size: 5, color: OnboardingTheme.indigo),
-    ]
-}
-
-private struct OnboardingCelebrationBadge: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var burst = false
-    @State private var particlesVisible = false
-
-    var body: some View {
-        ZStack {
-            ForEach(OnboardingParticle.defaults.indices, id: \.self) { index in
-                let particle = OnboardingParticle.defaults[index]
-                let radians = particle.angle * .pi / 180
-
-                Capsule()
-                    .fill(particle.color)
-                    .frame(width: particle.size * 0.46, height: particle.size)
-                    .rotationEffect(.degrees(particle.angle + 90))
-                    .offset(
-                        x: CGFloat(cos(radians)) * (burst ? particle.distance : 0),
-                        y: CGFloat(sin(radians)) * (burst ? particle.distance : 0)
-                    )
-                    .opacity(particlesVisible ? 0.95 : 0)
-                    .scaleEffect(particlesVisible ? 1 : 0.2)
-            }
-
-            Circle()
-                .fill(OnboardingTheme.finishGradient)
-                .frame(width: 56, height: 56)
-                .shadow(color: OnboardingTheme.actionBlue.opacity(0.38), radius: 18, y: 8)
-
-            Image(systemName: "checkmark")
-                .font(.system(size: 23, weight: .bold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 124, height: 78)
-        .onAppear {
-            if reduceMotion {
-                burst = true
-                particlesVisible = true
-                return
-            }
-
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.68)) {
-                burst = true
-                particlesVisible = true
-            }
-
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_300_000_000)
-                withAnimation(.easeOut(duration: 0.5)) {
-                    particlesVisible = false
-                }
-            }
-        }
     }
 }
 
