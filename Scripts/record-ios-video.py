@@ -55,13 +55,13 @@ def record(udid, bundle_id, seconds, output, log_path):
             recorder = subprocess.Popen(
                 ["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264",
                  "--mask=ignored", "--force", str(staged)],
-                stderr=log, close_fds=False, preexec_fn=reset_interrupt,
+                stderr=log, pass_fds=(8, 9), preexec_fn=reset_interrupt,
             )
         try:
             wait_until_recording(recorder, log_path)
             subprocess.run(
                 ["xcrun", "simctl", "launch", udid, bundle_id],
-                stdout=subprocess.DEVNULL, check=True, close_fds=False,
+                stdout=subprocess.DEVNULL, check=True, pass_fds=(8, 9),
             )
             time.sleep(seconds)
         finally:

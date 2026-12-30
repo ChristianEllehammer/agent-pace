@@ -25,11 +25,17 @@ tool = Path(sys.argv[0]).name
 args = sys.argv[1:]
 
 
-def hold(name):
+def hold(name, announce_parent=False):
     gate = os.environ.get(name)
     if gate:
         gate = Path(gate)
-        gate.with_suffix(".started").touch()
+        marker = gate.with_suffix(".started")
+        if announce_parent:
+            ready = gate.with_suffix(".ready")
+            ready.write_text(str(os.getppid()))
+            ready.replace(marker)
+        else:
+            marker.touch()
         deadline = time.monotonic() + 15
         while not gate.exists():
             if time.monotonic() > deadline:
@@ -52,6 +58,10 @@ if tool == "xcodebuild":
     hold("MOCK_BUILD_GATE")
     sys.exit(int(os.environ.get("MOCK_BUILD_RESULT", "0")))
 
+if tool == "xcrun" and args[0] == "simctl":
+    for descriptor in (8, 9):
+        os.fstat(descriptor)
+
 if tool == "AgentPace Headless":
     hold("MOCK_RENDER_GATE")
     print("synthetic-surface")
@@ -73,9 +83,17 @@ elif tool == "xcrun" and args[0] == "swiftc":
     binary.chmod(0o755)
     hold("MOCK_BUILD_GATE")
 elif tool == "xcrun" and args[:3] == ["simctl", "list", "devices"]:
-    print(json.dumps({"devices": {"fixture": [
+    devices = [] if "MOCK_CREATE_GATE" in os.environ else [
         {"isAvailable": True, "name": "AgentPace Headless", "udid": "fixture-device"}
-    ]}}))
+    ]
+    print(json.dumps({"devices": {"fixture": devices}}))
+elif tool == "xcrun" and args[:3] == ["simctl", "list", "runtimes"]:
+    print(json.dumps({"runtimes": [{"identifier": "fixture-runtime", "supportedDeviceTypes": [
+        {"productFamily": "iPhone", "identifier": "fixture-type"}
+    ]}]}))
+elif tool == "xcrun" and args[:2] == ["simctl", "create"]:
+    hold("MOCK_CREATE_GATE", announce_parent=True)
+    print("fixture-device")
 elif tool == "xcrun" and args[:3] == ["simctl", "io", "fixture-device"]:
     output = Path(args[-1])
     if args[3] == "recordVideo":
@@ -123,6 +141,7 @@ class BuildFolders(unittest.TestCase):
             "TMPDIR": str(self.root / "tmp"),
             "MOCK_USER_TEMP": str(self.root / "tmp"),
         }
+        self.env.pop("XCODE_XCCONFIG_FILE", None)
         self.worktree = self.fixture("review checkout")
 
     def fixture(self, name):
@@ -229,6 +248,26 @@ class BuildFolders(unittest.TestCase):
         self.run_helper("dev-headless.sh", "surfaces")
         self.assertEqual((self.worktree / "build/headless/calls").read_text(), "build\nbuild\n")
 
+    def test_external_config_builds_do_not_reuse_or_publish_stamps(self):
+        override = self.root / "external.xcconfig"
+        for folder, args in (
+            ("headless", ("surfaces",)),
+            ("headless-ios", ("ios-screenshot", "fixture.png")),
+        ):
+            with self.subTest(platform=folder):
+                build_dir = self.worktree / "build" / folder
+                stamp = build_dir / ".build-ready"
+                self.run_helper("dev-headless.sh", *args)
+                self.assertTrue(stamp.is_file())
+                for value in (1, 2):
+                    override.write_text(f"EXAMPLE_SETTING = {value}\n")
+                    self.run_helper("dev-headless.sh", *args, XCODE_XCCONFIG_FILE=str(override))
+                    self.assertFalse(stamp.exists())
+                    self.assertFalse((build_dir / ".build-started").exists())
+                self.run_helper("dev-headless.sh", *args)
+                self.assertTrue(stamp.is_file())
+                self.assertEqual((build_dir / "calls").read_text(), "build\n" * 4)
+
     def test_interruption_keeps_lock_until_writer_exits(self):
         process, gate = self.start_held(
             "dev-headless.sh", "build", gate_var="MOCK_BUILD_GATE", gate_name="build",
@@ -276,6 +315,31 @@ class BuildFolders(unittest.TestCase):
         self.assertTrue((self.worktree / "first.png").is_file())
         self.run_helper("dev-headless.sh", "ios-screenshot", "second.png", cwd=baseline)
         self.assertEqual((baseline / "build/headless-ios/calls").read_text(), "build\n")
+
+    def test_simulator_create_keeps_both_locks_after_supervisor_dies(self):
+        process, gate = self.start_held(
+            "dev-headless.sh", "ios-screenshot", "first.png",
+            gate_var="MOCK_CREATE_GATE", gate_name="create",
+        )
+        supervisor = int(gate.with_suffix(".started").read_text())
+        os.kill(supervisor, signal.SIGKILL)
+        self.assertNotEqual(process.wait(timeout=5), 0)
+        self.assert_busy("dev-headless.sh", "build-ios")
+        baseline = self.fixture("baseline")
+        self.assert_busy("dev-headless.sh", "ios-screenshot", "second.png", cwd=baseline)
+        gate.touch()
+        deadline = time.monotonic() + 5
+        while True:
+            result = subprocess.run(
+                self.command("dev-headless.sh", "ios-screenshot", "second.png", cwd=baseline),
+                env=self.env, text=True, capture_output=True, timeout=5,
+            )
+            if result.returncode == 0:
+                break
+            self.assertIn("Build folder is busy", result.stderr)
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+        self.assertTrue((baseline / "second.png").is_file())
 
     def test_video_stops_recording_when_launch_fails(self):
         self.run_helper("dev-headless.sh", "ios-video", "fixture.mp4",

@@ -91,10 +91,12 @@ PY
 }
 
 cmd_build() {
-  local dev_version fingerprint build_num
+  local dev_version fingerprint="" build_num
   dev_version="$(resolve_version)"
   [[ -n "$dev_version" ]] || die "could not resolve developer build version"
-  fingerprint="$(build_fingerprint "$dev_version" App Scripts/release_version.py)"
+  if [[ -z "${XCODE_XCCONFIG_FILE+x}" ]]; then
+    fingerprint="$(build_fingerprint "$dev_version" App Scripts/release_version.py)"
+  fi
   if [[ "${1:-}" == "if-needed" && -x "$EXE" ]] && build_is_current "$DERIVED" "$fingerprint"; then
     return
   fi
@@ -126,21 +128,30 @@ cmd_build() {
     exit 1
   fi
   [[ -x "$EXE" ]] || die "build finished but $EXE is missing"
-  mv -f "$DERIVED/.build-started" "$DERIVED/.build-ready"
+  finish_build "$DERIVED" "$fingerprint"
   echo "Built $APP"
 }
 
 build_is_current() {
   local stamp="$1/.build-ready"
-  [[ -f "$stamp" && ! -L "$stamp" && "$(< "$stamp")" == "$2" ]]
+  [[ -n "$2" && -f "$stamp" && ! -L "$stamp" && "$(< "$stamp")" == "$2" ]]
 }
 
 invalidate_build() {
   local dir="$1" fingerprint="$2"
   mkdir -p "$dir/logs"
+  # Override builds can replace the product without creating a reusable stamp.
   rm -f "$dir/.build-ready"
-  [[ ! -L "$dir/.build-started" ]] || die "refusing a symlinked build stamp"
-  printf '%s\n' "$fingerprint" > "$dir/.build-started"
+  if [[ -n "$fingerprint" ]]; then
+    [[ ! -L "$dir/.build-started" ]] || die "refusing a symlinked build stamp"
+    printf '%s\n' "$fingerprint" > "$dir/.build-started"
+  fi
+}
+
+finish_build() {
+  if [[ -n "$2" ]]; then
+    mv -f "$1/.build-started" "$1/.build-ready"
+  fi
 }
 
 cmd_snapshot() {
@@ -238,8 +249,10 @@ PY
 }
 
 cmd_build_ios() {
-  local fingerprint
-  fingerprint="$(build_fingerprint "" iOSApp iOSWidget)"
+  local fingerprint=""
+  if [[ -z "${XCODE_XCCONFIG_FILE+x}" ]]; then
+    fingerprint="$(build_fingerprint "" iOSApp iOSWidget)"
+  fi
   if [[ "${1:-}" == "if-needed" && -f "$IOS_APP/Info.plist" ]] && build_is_current "$IOS_DERIVED" "$fingerprint"; then
     return
   fi
@@ -262,7 +275,7 @@ cmd_build_ios() {
     exit 1
   fi
   [[ -f "$IOS_APP/Info.plist" ]] || die "build finished but $IOS_APP/Info.plist is missing"
-  mv -f "$IOS_DERIVED/.build-started" "$IOS_DERIVED/.build-ready"
+  finish_build "$IOS_DERIVED" "$fingerprint"
   echo "Built $IOS_APP"
 }
 
@@ -271,7 +284,7 @@ headless_ios_device() {
 import json, subprocess, sys
 
 def simctl(*args):
-    return subprocess.check_output(["xcrun", "simctl", *args], text=True)
+    return subprocess.check_output(["xcrun", "simctl", *args], text=True, pass_fds=(8, 9))
 
 devices = json.loads(simctl("list", "devices", "available", "-j")).get("devices", {})
 for _runtime, items in devices.items():
