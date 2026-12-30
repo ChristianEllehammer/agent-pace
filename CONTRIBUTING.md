@@ -21,16 +21,21 @@ cd agent-pace
 open AgentPace.xcodeproj
 ```
 
-Build without signing from the command line:
+Build from the command line with the headless helpers:
 
 ```bash
-# macOS app + widget extension
-xcodebuild -project AgentPace.xcodeproj -scheme AgentPace -configuration Release \
-  -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+Scripts/dev-headless.sh build       # macOS app and widgets (ad hoc signing)
+Scripts/dev-headless.sh build-ios   # iOS Simulator app and widgets (unsigned)
+```
 
-# iPhone app + widgets (Simulator)
+For ordinary unsigned builds of both schemes, use these separate Derived Data folders. Run only one command at a time per folder.
+
+```bash
+xcodebuild -project AgentPace.xcodeproj -scheme AgentPace -configuration Release \
+  -derivedDataPath build/unsigned-macos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
 xcodebuild -project AgentPace.xcodeproj -scheme AgentPaceiOS -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/unsigned-ios \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 ```
 
@@ -63,7 +68,7 @@ Each profile gets its own name (`AgentPace DEV feature-x`), bundle id, storage, 
 
 Agents and contributors doing UI/screenshot verification should keep builds and captures off the host desktop and out of `/Applications` by using `Scripts/dev-headless.sh`. It builds `AgentPace Headless.app` into `build/headless/` and renders real SwiftUI/AppKit views in a never-ordered offscreen window with demo data, so nothing appears on screen, the host's running `/Applications/AgentPace.app` (and widgets) is untouched, and no widget/LaunchAgent registration happens.
 
-No extra tooling or large downloads are needed beyond Xcode. `snapshot` and `showcase` auto-rebuild when sources are newer than the built binary:
+The helpers use Xcode and Python 3. Capture commands compare the source and build inputs with a fingerprint saved by the last successful build:
 
 ```bash
 Scripts/dev-headless.sh build
@@ -87,6 +92,18 @@ Scripts/dev-headless.sh ios-video build/screenshots/ios-flow.mp4 --seconds 5
 
 Offscreen rendering covers SwiftUI/AppKit screens, Settings, onboarding, popovers, and widgets. It does not exercise real mouse interaction, Notification Center widget rendering, or menu-bar popover runtime; for those rare checks use CI or a separate machine rather than launching the app on the user's desktop.
 
+### Reusing build folders during reviews
+
+Run these helpers from trusted local worktrees. Reuse each worktree's `build/headless/` for macOS and `build/headless-ios/` for iOS. Each contains its own Xcode products, caches, and latest logs under `logs/`. Keep screenshots in `build/screenshots/`. Labelled local profiles keep their separate build and storage paths. Use the same profile storage root whenever building the same profile in a checkout.
+
+Use the change's existing worktree for regular builds. For before captures, reuse one dedicated local baseline worktree for the review series. Check out the current comparison commit there while it is idle, verify its revision, and run the relevant build command there before capturing. Coordinate access with other reviewers and keep a baseline on one commit until its captures finish. Save the commit IDs with the evidence. Avoid per-run Derived Data, copying build folders between worktrees, and symlinking build folders or module caches. Older baseline revisions may lack locks, so coordinate exclusive access before running their helpers.
+
+Headless builds and captures hold one lock per platform for the entire command. Simulator captures also lock the shared headless device across worktrees. Reset tests have their own lock. If a folder is busy, retry once the active job and its children exit. Leave the lock file in place, even after an interruption. Keep raw Xcode invocations out of these managed folders. The helpers retain build folders between runs.
+
+When `XCODE_XCCONFIG_FILE` is set or `Config/Local.xcconfig` exists, including as a symlink, every headless capture invokes Xcode. Xcode reads the override and its includes directly.
+
+Run `python3 Scripts/test-build-folders.py` to exercise the folder and lock behavior with synthetic tools, without compiling or opening the app.
+
 ## Reset Planning Checks
 
 Keep reset evidence scoped by account, provider, plan, and quota window. Exercise missing and partial Codex credit lists, Claude manual records, identity changes, stale checks, and gaps using synthetic provider replies and temporary ledgers. Keep advice based on observed usage and scheduled refills. Evaluate the weekly automatic-refill experiment on later observations, using only eligible coverage and keeping grants, redemptions, and ambiguous refills out of its positive examples. Keep all writes local and all redemption in the provider.
@@ -96,6 +113,8 @@ Run the evidence, advice, and forecast fixtures together from the repository roo
 ```bash
 Scripts/test-resets.sh
 ```
+
+The runner recompiles the selected suites into a temporary directory, keeps fixture data separate from binaries, and reuses the worktree's Swift module cache at `build/reset-tests/modules/`.
 
 For offscreen Studio captures, use `Scripts/dev-headless.sh snapshot studio build/screenshots/studio-resets-light.png --light --demo-reset-evidence`. Repeat in dark mode and at narrow widths with the same demo data. Use `--demo-reset-evidence-stale` for a stale Codex credit check. Check account separation with different remaining amounts, stale or missing readings, and unknown credit counts. Headless captures have no live provider connection or writable reset ledger.
 
