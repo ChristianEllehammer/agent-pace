@@ -168,10 +168,21 @@ private enum WidgetTimelineSupport {
     }
 
     static func resolveQuota(accountID: String?, provider: TrackedProvider, in snap: PaceSnapshot) -> ProviderQuota? {
-        if let accountID, let exact = snap.quota(forAccountID: accountID) {
-            return exact
-        }
+        if let accountID { return snap.quota(forAccountID: accountID) }
         return snap.quota(for: provider)
+    }
+
+    static func entryDates(now: Date, quotas: [ProviderQuota]) -> [Date] {
+        let intervals = (0..<15).map { now.addingTimeInterval(Double($0) * 120) }
+        let end = now.addingTimeInterval(28 * 60)
+        let changes = quotas.flatMap { quota in
+            [
+                quota.session.resetsAt,
+                quota.weekly.resetsAt,
+                quota.updatedAt?.addingTimeInterval(QuotaResetPlan.freshness + 1),
+            ].compactMap { $0 }
+        }
+        return Set(intervals + changes.filter { $0 > now && $0 <= end }).sorted()
     }
 
     static func timelineSnapshot(now: Date) async -> PaceSnapshot {
@@ -204,9 +215,9 @@ struct SingleProviderTimelineProvider<Intent: SingleProviderWidgetIntent>: AppIn
         )
         let tracked = baseQuota?.provider ?? selected
         let settings = configuration.timeFormat.apply(to: baseSnap.settings)
-        let entries = (0..<15).map { step -> SingleProviderEntry in
-            let entryDate = now.addingTimeInterval(Double(step) * 120)
-            let projected = step == 0 ? baseQuota : baseQuota?.projected(at: entryDate)
+        let dates = WidgetTimelineSupport.entryDates(now: now, quotas: [baseQuota].compactMap { $0 })
+        let entries = dates.map { entryDate in
+            let projected = entryDate == now ? baseQuota : baseQuota?.projected(at: entryDate)
             return SingleProviderEntry(date: entryDate, provider: tracked, quota: projected, settings: settings)
         }
         return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
@@ -228,9 +239,9 @@ struct AllProvidersTimelineProvider<Intent: AllProvidersWidgetIntent>: AppIntent
         let now = Date()
         let rawSnap = await WidgetTimelineSupport.timelineSnapshot(now: now)
         let baseSnap = rawSnap.withSettings(configuration.timeFormat.apply(to: rawSnap.settings))
-        let entries = (0..<15).map { step -> AllProvidersEntry in
-            let entryDate = now.addingTimeInterval(Double(step) * 120)
-            let projected = step == 0 ? baseSnap : baseSnap.projected(at: entryDate)
+        let dates = WidgetTimelineSupport.entryDates(now: now, quotas: Array(baseSnap.orderedProviders.prefix(5)))
+        let entries = dates.map { entryDate in
+            let projected = entryDate == now ? baseSnap : baseSnap.projected(at: entryDate)
             return AllProvidersEntry(date: entryDate, snapshot: projected)
         }
         return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
