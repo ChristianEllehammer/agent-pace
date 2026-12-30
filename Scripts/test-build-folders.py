@@ -71,6 +71,19 @@ elif tool.startswith("test-reset-"):
         binary = Path(sys.argv[0])
         binary.unlink()
         binary.symlink_to(os.environ["MOCK_LINK_BINARY"])
+elif tool.startswith("agentpace-onboarding-tests-"):
+    configured_home = os.environ["CFFIXED_USER_HOME"]
+    home = Path(configured_home).resolve()
+    fixtures = Path(os.environ["TMPDIR"]).resolve()
+    expected_home = str(home)
+    if expected_home.startswith(("/private/var/", "/private/tmp/")):
+        expected_home = expected_home.removeprefix("/private")
+    if configured_home != expected_home:
+        sys.exit("onboarding home is not a normalized path")
+    if not home.is_dir() or home.parent != fixtures.parent or home == fixtures or any(home.iterdir()):
+        sys.exit("onboarding home is not a fresh sibling of the fixtures folder")
+    (home / "preferences").touch()
+    print(f"{tool} {home}")
 elif tool == "getconf" and args == ["DARWIN_USER_TEMP_DIR"]:
     print(os.environ["MOCK_USER_TEMP"])
 elif tool == "xcrun" and args[0] == "swiftc":
@@ -450,6 +463,21 @@ class BuildFolders(unittest.TestCase):
         result = self.run_helper("dev-headless.sh", "build", expect=1)
         self.assertIn("Refusing a symlinked build directory", result.stderr)
         self.assertEqual(list(other.iterdir()), [])
+
+    def test_reset_tests_include_widget_and_onboarding_with_fresh_homes(self):
+        run = self.run_helper("test-resets.sh", TMPDIR=f"{self.env['TMPDIR']}/").stdout.splitlines()
+        self.assertEqual(len(run), 6)
+        self.assertTrue(run[-1].startswith("agentpace-onboarding-tests-"))
+        widget = self.run_helper("test-resets.sh", "widget").stdout.splitlines()
+        self.assertEqual(len(widget), 1)
+        self.assertEqual(Path(widget[0]).name, "fixtures")
+        repeated = self.run_helper("test-resets.sh", "onboarding", "onboarding").stdout.splitlines()
+        self.assertEqual(len(repeated), 2)
+        names, homes = zip(*(line.split(" ", 1) for line in repeated))
+        self.assertNotEqual(*names)
+        self.assertNotEqual(*homes)
+        for home in homes:
+            self.assertFalse(Path(home).exists())
 
     def test_reset_tests_refuse_to_write_through_binary_symlink(self):
         target = self.root / "other-binary"
