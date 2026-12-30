@@ -93,10 +93,61 @@ struct WidgetResetPlanTests {
         }
         testDelayedWidgetTimeline()
         testObservedDepletionForecast()
+        testPaceTickBadge()
         testMobileUsageParsing()
         testAntigravityBucketClassification()
 
         print("PASS widget reset planning")
+    }
+
+    private static func testPaceTickBadge() {
+        let observedAt = parseAgentPaceISO8601Date("2026-12-30T12:00:00Z")!
+        var detailed = WidgetDisplaySettings().applyingPreset(.detailedPreset)
+        detailed.paceSchedule = .calendar7
+        detailed.showForecastText = true
+        let boundary = window(left: 75, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let reviewed = QuotaResetPlan.Window(boundary, observedAt: observedAt, now: observedAt)
+        let badge = reviewed.paceTickBadge(settings: detailed)
+        expect(reviewed.depletionForecast(schedule: .calendar7) == "5% deficit · Runs out in 3h 0m",
+               "the reviewed reading still has the same forecast")
+        expect(boundary.status(at: observedAt) == .pace && badge.text == "At risk" && badge.status == .hot,
+               "only the visible badge overrides the neutral threshold when the forecast warns")
+
+        let withinTolerance = window(left: 77, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let slightDeficit = QuotaResetPlan.Window(withinTolerance, observedAt: observedAt, now: observedAt)
+        expect(slightDeficit.depletionForecast(schedule: .calendar7)?.hasPrefix("Runs out in ") == true
+               && slightDeficit.paceTickBadge(settings: detailed).text == "At risk",
+               "a forecast can warn even when there is no explicit deficit text")
+
+        var hidden = detailed
+        hidden.showForecastText = false
+        let hiddenBadge = reviewed.paceTickBadge(settings: hidden)
+        expect(hiddenBadge.text == "On pace" && hiddenBadge.status == .pace, "hidden forecasts preserve the normal badge")
+
+        let onTarget = window(left: 80, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let normal = QuotaResetPlan.Window(onTarget, observedAt: observedAt, now: observedAt).paceTickBadge(settings: detailed)
+        expect(normal.text == "On pace" && normal.status == .pace, "a projection to the reset is on target")
+
+        let overPace = window(left: 74, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let over = QuotaResetPlan.Window(overPace, observedAt: observedAt, now: observedAt).paceTickBadge(settings: detailed)
+        expect(over.text == "−6% over" && over.status == .hot, "the existing over-pace label remains beyond the threshold")
+        let smallReserve = window(left: 85, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let reserve = QuotaResetPlan.Window(smallReserve, observedAt: observedAt, now: observedAt).paceTickBadge(settings: detailed)
+        expect(reserve.text == "On pace" && reserve.status == .pace, "a five-point reserve stays within the threshold")
+        let underPace = window(left: 86, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let under = QuotaResetPlan.Window(underPace, observedAt: observedAt, now: observedAt).paceTickBadge(settings: detailed)
+        expect(under.text == "Under pace" && under.status == .good, "the existing under-pace label remains beyond the threshold")
+
+        // 96 points used in 280 minutes puts the estimated depletion 700 seconds away.
+        // The scheduled reset is 1200 seconds away, so the reading remains current then.
+        let soon = window(left: 4, minutes: 300, seconds: 1200, at: observedAt)
+        let active = QuotaResetPlan.Window(soon, observedAt: observedAt, now: observedAt.addingTimeInterval(699))
+        let expired = QuotaResetPlan.Window(soon, observedAt: observedAt, now: observedAt.addingTimeInterval(700))
+        expect(active.paceTickBadge(settings: detailed).text == "At risk", "the warning stays until forecast expiry")
+        let expiredBadge = expired.paceTickBadge(settings: detailed)
+        expect(expired.state == .current && expired.depletionForecast(schedule: .calendar7) == nil
+               && expiredBadge.text == "On pace" && expiredBadge.status == .pace,
+               "an expired forecast cannot leave behind a warning badge")
     }
 
     private static func testDelayedWidgetTimeline() {

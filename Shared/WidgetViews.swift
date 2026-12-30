@@ -760,6 +760,16 @@ struct QuotaResetPlan {
             return observedForecast(schedule: schedule)?.summary(at: now)
         }
 
+        func paceTickBadge(settings: WidgetDisplaySettings) -> (text: String, status: PaceStatus) {
+            let schedule = settings.paceSchedule
+            let status = metrics.status(at: paceReferenceDate, schedule: schedule)
+            if status == .pace, settings.showForecastText,
+               let depletionAt = observedForecast(schedule: schedule)?.depletionAt, now < depletionAt {
+                return ("At risk", .hot)
+            }
+            return (metrics.paceBadgeShort(at: paceReferenceDate, schedule: schedule), status)
+        }
+
         func resetTime(settings: WidgetDisplaySettings, compact: Bool = false) -> String {
             if compact {
                 if settings.resetTimeStyle == .countdownOnly {
@@ -1110,7 +1120,7 @@ public struct PaceTickBarsWidgetView: View {
                 }
                 Spacer(minLength: WidgetLayout.microGap)
                 if settings.showPaceLabels {
-                    PacePillView(text: w.paceBadgeShort(at: paceAt, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                    pacePill(reading, palette: p)
                 } else if settings.showResetTime {
                     Text(w.formattedReset(from: now, settings: settings))
                         .font(.system(size: 9.8, weight: .medium, design: .monospaced))
@@ -1158,7 +1168,7 @@ public struct PaceTickBarsWidgetView: View {
                     }
                     Spacer(minLength: WidgetLayout.microGap)
                     if settings.showPaceLabels {
-                        PacePillView(text: w.paceBadgeShort(at: paceAt, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                        pacePill(reading, palette: p)
                     } else if settings.showResetTime {
                         Text(w.formattedReset(from: now, settings: settings))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -1172,6 +1182,11 @@ public struct PaceTickBarsWidgetView: View {
 
             detail(reading, palette: p)
         }
+    }
+
+    private func pacePill(_ reading: QuotaResetPlan.Window, palette: PacePalette) -> some View {
+        let badge = reading.paceTickBadge(settings: settings)
+        return PacePillView(text: badge.text, status: badge.status, provider: quota.provider, palette: palette)
     }
 
     @ViewBuilder
