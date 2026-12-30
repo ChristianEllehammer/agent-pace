@@ -940,6 +940,7 @@ public struct PaceTickBarsWidgetView: View {
     private func widgetFace(palette p: PacePalette) -> some View {
         let sub = settings.showUsedPercent ? "Used" : "Remaining"
         let inlineIcon = usesInlineIconOnlyHeader(settings)
+        let showsBothDetailLabels = settings.showPaceLabels && settings.showResetTime && settings.showForecastText
 
         if inlineIcon && settings.useSculptedIconNotch {
             // Unified split card with top-left icon cutout and horizontal divider
@@ -976,20 +977,20 @@ public struct PaceTickBarsWidgetView: View {
 
                 Spacer(minLength: inlineIcon ? 0 : WidgetLayout.microGap)
 
-                VStack(spacing: inlineIcon ? 10 : 8) {
-                    row(quota.session, showInlineIcon: inlineIcon, palette: p)
+                VStack(spacing: (inlineIcon ? 10 : 8) - (showsBothDetailLabels ? 2 : 0)) {
+                    row(quota.session, showInlineIcon: inlineIcon, compact: showsBothDetailLabels, palette: p)
                     if inlineIcon {
                         Rectangle()
                             .fill(p.tileBorder)
                             .frame(height: 1)
                     }
-                    row(quota.weekly, showInlineIcon: false, palette: p)
+                    row(quota.weekly, showInlineIcon: false, compact: showsBothDetailLabels, palette: p)
                 }
 
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, WidgetLayout.outerPadding)
-            .padding(.vertical, 8)
+            .padding(.vertical, showsBothDetailLabels ? 6 : 8)
         }
     }
 
@@ -1028,11 +1029,11 @@ public struct PaceTickBarsWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func row(_ w: QuotaWindowMetrics, showInlineIcon: Bool, palette p: PacePalette) -> some View {
+    private func row(_ w: QuotaWindowMetrics, showInlineIcon: Bool, compact: Bool, palette p: PacePalette) -> some View {
         let showLabel = settings.showColumnHeaders && settings.windowLabelStyle != .hidden
         let hasTopLine = showInlineIcon || showLabel || settings.showPercentageText || settings.showPaceLabels || settings.showResetTime
         let status = w.status(at: now, schedule: settings.paceSchedule)
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: compact ? 2 : 3) {
             if hasTopLine {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if showInlineIcon {
@@ -1041,7 +1042,7 @@ public struct PaceTickBarsWidgetView: View {
                     }
                     if settings.showPercentageText {
                         Text(QuotaResetPlan.displayPercent(w.displayedPercent(showUsed: settings.showUsedPercent)))
-                            .font(.system(size: 20, weight: .semibold).monospacedDigit())
+                            .font(.system(size: compact ? 18 : 20, weight: .semibold).monospacedDigit())
                             .tracking(-0.5)
                             .foregroundStyle(p.numeralColor(for: status, provider: quota.provider))
                     }
@@ -1064,7 +1065,7 @@ public struct PaceTickBarsWidgetView: View {
                 }
             }
 
-            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 4.5)
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: compact ? 3.5 : 4.5)
 
             if (settings.showPaceLabels && settings.showResetTime) || settings.showForecastText {
                 HStack(spacing: WidgetLayout.microGap) {
