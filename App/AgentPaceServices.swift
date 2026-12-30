@@ -530,8 +530,8 @@ final class QuotaNotificationManager: @unchecked Sendable {
     ) -> ProviderAlertState? {
         let provider = quota.provider
         guard displaySettings.isProviderEnabled(provider) else { return previous }
-        let sessionKnown = provider != .antigravity || quota.isKnown(quota.session, at: now)
-        let weeklyKnown = provider != .antigravity || quota.isKnown(quota.weekly, at: now)
+        let sessionKnown = !quota.session.isUnknown && (provider != .antigravity || quota.isKnown(quota.session, at: now))
+        let weeklyKnown = !quota.weekly.isUnknown && (provider != .antigravity || quota.isKnown(quota.weekly, at: now))
         let session = sessionKnown ? quota.session : nil
         let weekly = weeklyKnown ? quota.weekly : nil
         guard session != nil || weekly != nil else { return previous }

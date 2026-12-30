@@ -56,6 +56,7 @@ enum ResetStudioTests {
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
             let run = Fixture(root: root)
+            try checkImportedAlertWindows(in: run)
             try checkAntigravityAlertWindows(in: Fixture(root: run.makeDirectory("antigravity-alerts")))
             try await supersededCodexQuota(in: Fixture(root: run.makeDirectory("go")), plan: .go,
                                            window: .monthly, duration: 43_200)
@@ -245,6 +246,83 @@ enum ResetStudioTests {
         let openRouter = reading(40, nil, provider: .openrouter)
         let uncapped = step(openRouter, original)
         try check(uncapped.state?.weeklyLeft == 100, "OpenRouter no-cap keeps its existing evaluation")
+    }
+
+    private static func checkImportedAlertWindows(in run: Fixture) throws {
+        let account = ProviderAccount.defaultAccount(for: .copilot)
+        let model = run.model(accounts: [account])
+        let preferences = NotificationPreferences(resetNotifications: true)
+        let epoch = Int(now.timeIntervalSince1970)
+        var matches = true
+
+        for missing in [ResetWindow.session, .weekly] {
+            let sessionMissing = missing == .session
+            let raw = """
+            {
+                "schemaVersion": 1, "generatedAtEpoch": \(epoch),
+                "providers": [{
+                    "provider": "copilot",
+                    "session": {"leftPercent": \(sessionMissing ? -1 : 0), "windowMinutes": 300, "resetsAtEpoch": \(epoch + 120)},
+                    "weekly": {"leftPercent": \(sessionMissing ? 75 : 101), "windowMinutes": 10080, "resetsAtEpoch": \(epoch + 120)}
+                }]
+            }
+            """
+            guard let imported = SnapshotStore.decodeNormalized(data: Data(raw.utf8), now: now),
+                  let quota = imported.quota(for: .copilot) else {
+                throw Failure(description: "Malformed Copilot input lost its valid sibling")
+            }
+            let initial = QuotaNotificationManager.ProviderAlertState(
+                sessionLeft: sessionMissing ? 0 : 40, weeklyLeft: sessionMissing ? 8 : 0,
+                sessionPaceAlerted: sessionMissing, weeklyPaceAlerted: !sessionMissing
+            )
+            let fixture = Fixture(root: try run.makeDirectory("imported-\(missing.rawValue)"))
+            let studio = model.studioLiveReadingsForAlerts(imported, at: now)
+            let results = [result(account, quota, source: .cached)]
+            let helper = try StandaloneQuotaFetcher.publishHelperSnapshot(
+                imported, results: results, previous: nil,
+                accounts: [account], at: now, to: fixture.snapshotURL, forceWrite: true
+            )
+            for (path, alertSnapshot) in [("Studio", studio), ("Helper", helper.alertSnapshot)] {
+                var notices: [String] = []
+                let state = alertSnapshot.quota(for: .copilot).flatMap {
+                    QuotaNotificationManager.evaluateReading(
+                        $0, previous: initial, notifPrefs: preferences,
+                        displaySettings: model.displaySettings, now: now
+                    ) { title, _ in notices.append(title) }
+                }
+                let session = state?.sessionLeft.map(String.init) ?? "none"
+                let weekly = state?.weeklyLeft.map(String.init) ?? "none"
+                let sessionPace = state?.sessionPaceAlerted == true
+                let weeklyPace = state?.weeklyPaceAlerted == true
+                let decisions = notices.isEmpty ? "none" : notices.joined(separator: ", ")
+                print("Imported \(missing.rawValue) | \(path) | \(decisions) | session \(session) | weekly \(weekly) | pace \(sessionPace)/\(weeklyPace)")
+                if sessionMissing {
+                    matches = matches && notices == ["Copilot Weekly Reset"] && state?.sessionLeft == 0
+                        && state?.sessionPaceAlerted == true && state?.weeklyLeft == 75
+                } else {
+                    matches = matches && notices.contains("Copilot Session Depleted")
+                        && notices.allSatisfy { $0 == "Copilot Session Depleted" || $0 == "Copilot Session Over Pace" }
+                        && state?.sessionLeft == 0 && state?.weeklyLeft == 0 && state?.weeklyPaceAlerted == true
+                }
+            }
+
+            let reset = now.addingTimeInterval(120)
+            let expiredFixture = Fixture(root: try run.makeDirectory("expired-imported-\(missing.rawValue)"))
+            let expired = try StandaloneQuotaFetcher.publishHelperSnapshot(
+                imported, results: results, previous: nil,
+                accounts: [account], at: reset, to: expiredFixture.snapshotURL, forceWrite: true
+            )
+            try check(expired.alertSnapshot.providers.isEmpty, "A crossed reset must not become helper alert evidence")
+
+            let later = now.addingTimeInterval(901)
+            let staleFixture = Fixture(root: try run.makeDirectory("stale-imported-\(missing.rawValue)"))
+            let stale = try StandaloneQuotaFetcher.publishHelperSnapshot(
+                imported, results: results, previous: nil,
+                accounts: [account], at: later, to: staleFixture.snapshotURL, forceWrite: true
+            )
+            try check(stale.alertSnapshot.providers.isEmpty, "A stale imported sibling must not become helper alert evidence")
+        }
+        try check(matches, "Malformed imported Copilot windows must leave alert history and pace flags intact in Studio and the helper")
     }
 
     nonisolated private static func t(_ seconds: TimeInterval) -> Date {

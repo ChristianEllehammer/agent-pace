@@ -563,10 +563,19 @@ public enum StandaloneQuotaFetcher {
     static func canEvaluateAlerts(_ quota: ProviderQuota, results: [ProviderFetchResult], at now: Date) -> Bool {
         guard quota.provider == .claude else { return true }
         guard let observedAt = quota.updatedAt, (0..<claudeUsageInterval).contains(now.timeIntervalSince(observedAt)),
-              quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
+              hasAlertWindows(quota, at: now),
               let result = results.first(where: { $0.accountID == quota.id && $0.provider == .claude }),
               result.source.isStandalone, result.quota?.updatedAt == observedAt else { return false }
         return true
+    }
+
+    private static func hasAlertWindows(_ quota: ProviderQuota, at now: Date) -> Bool {
+        let sessionKnown = quota.isKnown(quota.session, at: now)
+        let weeklyKnown = quota.isKnown(quota.weekly, at: now)
+        if quota.provider == .antigravity || quota.session.isUnknown || quota.weekly.isUnknown {
+            return sessionKnown || weeklyKnown
+        }
+        return sessionKnown && weeklyKnown
     }
 
     static func publishHelperSnapshot(
@@ -664,11 +673,8 @@ public enum StandaloneQuotaFetcher {
             guard publishedSettings.isProviderEnabled(quota.provider),
                   let observed = quota.updatedAt, observed <= now,
                   canRetainReading(quota, snapshotDate: nil, at: now),
-                  canEvaluateAlerts(quota, results: results, at: now) else { return false }
-            let sessionKnown = quota.isKnown(quota.session, at: now)
-            let weeklyKnown = quota.isKnown(quota.weekly, at: now)
-            guard quota.provider == .antigravity ? (sessionKnown || weeklyKnown) : (sessionKnown && weeklyKnown)
-            else { return false }
+                  canEvaluateAlerts(quota, results: results, at: now),
+                  hasAlertWindows(quota, at: now) else { return false }
             return results.contains { result in
                 result.accountID == id && (result.source.isStandalone || result.source == .cached)
                     && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true
