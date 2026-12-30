@@ -1263,10 +1263,24 @@ public enum StandaloneQuotaFetcher {
     // MARK: 4b. In-App Usage (Gemini, Cursor, Windsurf)
 
     private static func fetchInAppUsage(account: ProviderAccount, now: Date) -> ProviderFetchResult? {
-        guard let entry = InAppUsageStore.entry(for: account.id) else { return nil }
+        InAppUsageStore.entry(for: account.id).flatMap { makeInAppUsageResult($0, account: account, now: now) }
+    }
+
+    static func makeInAppUsageResult(_ entry: InAppUsageEntry, account: ProviderAccount, now: Date) -> ProviderFetchResult? {
+        guard QuotaWindowMetrics.hasValidTiming(
+            windowMinutes: 300, resetEpoch: entry.sessionResetsAt.timeIntervalSince1970, at: now
+        ), QuotaWindowMetrics.hasValidTiming(
+            windowMinutes: 10080, resetEpoch: entry.weeklyResetsAt.timeIntervalSince1970, at: now
+        ) else { return nil }
 
         func window(label: String, short: String, mins: Int, left: Double, resetsAt: Date) -> QuotaWindowMetrics {
-            QuotaWindowMetrics.make(
+            guard (0...100).contains(left) else {
+                return QuotaWindowMetrics.make(
+                    label: label, shortWindow: short, windowMinutes: mins,
+                    leftPercent: 100, resetsAt: nil, now: now
+                ).markingUnknown()
+            }
+            return QuotaWindowMetrics.make(
                 label: label,
                 shortWindow: short,
                 windowMinutes: mins,
@@ -1278,18 +1292,6 @@ public enum StandaloneQuotaFetcher {
 
         let session = window(label: "Session", short: "5h", mins: 300, left: entry.sessionLeft, resetsAt: entry.sessionResetsAt)
         let weekly = window(label: "Weekly", short: "7d", mins: 10080, left: entry.weeklyLeft, resetsAt: entry.weeklyResetsAt)
-        guard QuotaWindowMetrics.hasValidTiming(
-            windowMinutes: 300,
-            resetEpoch: session.resetsAt?.timeIntervalSince1970,
-            at: now
-        ), QuotaWindowMetrics.hasValidTiming(
-            windowMinutes: 10080,
-            resetEpoch: weekly.resetsAt?.timeIntervalSince1970,
-            at: now
-        ) else {
-            return nil
-        }
-
         let quota = ProviderQuota(
             provider: account.provider,
             accountID: account.id,
@@ -1359,9 +1361,26 @@ public enum StandaloneQuotaFetcher {
     }
 
     private struct OpenRouterFreeDaily: Decodable {
-        let used: Int?
-        let limit: Int?
-        let remaining: Int?
+        let leftPercent: Double?
+
+        private enum CodingKeys: String, CodingKey { case used, limit, remaining }
+
+        init(from decoder: Decoder) {
+            // A malformed daily response does not invalidate the independent monetary fields.
+            do {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                let limit = try values.decode(Int.self, forKey: .limit)
+                let remaining = try values.decode(Int.self, forKey: .remaining)
+                let used = try values.decodeIfPresent(Int.self, forKey: .used)
+                guard limit > 0, (0...limit).contains(remaining), used.map({ $0 == limit - remaining }) ?? true else {
+                    leftPercent = nil
+                    return
+                }
+                leftPercent = Double(remaining) / Double(limit) * 100
+            } catch {
+                leftPercent = nil
+            }
+        }
     }
 
     private struct OpenRouterCreditsResponse: Decodable {
@@ -1451,14 +1470,27 @@ public enum StandaloneQuotaFetcher {
             }
             return failure("OpenRouter returned HTTP \(keyResponse.statusCode). Try again shortly.")
         }
-        guard let keyData = (try? JSONDecoder().decode(OpenRouterKeyResponse.self, from: keyResponse.data))?.data else {
+        let creditsBody = creditsResponse.flatMap { $0.statusCode == 200 ? $0.data : nil }
+        guard let reading = parseOpenRouterUsage(keyResponse.data, creditsBody: creditsBody, account: account, now: now) else {
             return failure("OpenRouter returned an unexpected response.")
         }
+        return ProviderFetchResult(
+            provider: .openrouter,
+            accountID: account.id,
+            accountLabel: accountLabel,
+            quota: reading.quota,
+            source: .openRouterAPI,
+            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+            note: reading.note
+        )
+    }
 
-        let creditsData: OpenRouterCredits? = {
-            guard let creditsResponse, creditsResponse.statusCode == 200 else { return nil }
-            return (try? JSONDecoder().decode(OpenRouterCreditsResponse.self, from: creditsResponse.data))?.data
-        }()
+    static func parseOpenRouterUsage(
+        _ keyBody: Data, creditsBody: Data? = nil, account: ProviderAccount, now: Date
+    ) -> (quota: ProviderQuota, note: String?)? {
+        guard let keyData = (try? JSONDecoder().decode(OpenRouterKeyResponse.self, from: keyBody))?.data else { return nil }
+        let creditsData = creditsBody.flatMap { (try? JSONDecoder().decode(OpenRouterCreditsResponse.self, from: $0))?.data }
+        let accountLabel = account.isDefault ? nil : account.displayName
 
         func timeLeft(resetsAt: Date?, minutes: Int, left: Double) -> Double {
             guard let resetsAt else { return left }
@@ -1467,19 +1499,15 @@ public enum StandaloneQuotaFetcher {
         }
 
         // Session window: free-model daily request allowance, resetting at UTC midnight.
-        let midnight = nextOpenRouterReset(after: now, interval: "daily")
-        let free = keyData.freeModelDailyRequests
-        let freeLimit = max(0, free?.limit ?? 0)
-        let freeRemaining = max(0, min(freeLimit, free?.remaining ?? freeLimit))
-        let freeLeft = freeLimit > 0 ? (Double(freeRemaining) / Double(freeLimit)) * 100.0 : 100.0
-        let session = QuotaWindowMetrics(
-            label: "Today",
-            shortWindow: "24h",
-            leftPercent: freeLeft,
-            timeLeftPercent: timeLeft(resetsAt: midnight, minutes: 1440, left: freeLeft),
-            resetsAt: midnight,
-            windowMinutes: 1440
-        )
+        let session: QuotaWindowMetrics
+        if let freeLeft = keyData.freeModelDailyRequests?.leftPercent {
+            let midnight = nextOpenRouterReset(after: now, interval: "daily")
+            session = .make(label: "Today", shortWindow: "24h", windowMinutes: 1440,
+                            leftPercent: freeLeft, resetsAt: midnight, now: now)
+        } else {
+            session = QuotaWindowMetrics.make(label: "Today", shortWindow: "24h", windowMinutes: 1440,
+                                              leftPercent: 100, resetsAt: nil, now: now).markingUnknown()
+        }
 
         // Weekly-style window: enforced budget first, then account credits, then a key cap.
         let budget = keyData.effectiveBudget ?? keyData.budgets?.first
@@ -1564,15 +1592,7 @@ public enum StandaloneQuotaFetcher {
         let note: String? = (budget == nil && creditsData == nil && keyData.limit == nil)
             ? "No spend cap on this key. Set a key limit in OpenRouter to track a percentage."
             : nil
-        return ProviderFetchResult(
-            provider: .openrouter,
-            accountID: account.id,
-            accountLabel: accountLabel,
-            quota: quota,
-            source: .openRouterAPI,
-            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
-            note: note
-        )
+        return (quota, note)
     }
 
     private static func nextOpenRouterReset(after now: Date, interval: String) -> Date? {

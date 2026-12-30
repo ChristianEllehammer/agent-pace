@@ -51,6 +51,8 @@ enum ResetStudioTests {
         do {
             try checkMissingAntigravityWindows()
             try checkLiveCopilotWindows()
+            try checkStoredProviderInputs()
+            try checkOpenRouterDailyCounts()
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("AgentPace-Studio-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -354,6 +356,157 @@ enum ResetStudioTests {
                   && undated.weekly.leftPercent == 75 && !undated.weekly.isUnknown,
                   "A valid percentage survives absent timing and an invalid unlimited field")
         print("Live Copilot quota decoding, circular advice and per-window alerts passed")
+    }
+
+    private static func checkStoredProviderInputs() throws {
+        let sessionReset = t(2 * 3600)
+        let weeklyReset = t(4 * 86_400)
+        let previous = QuotaNotificationManager.ProviderAlertState(
+            sessionLeft: 40, weeklyLeft: 40, sessionPaceAlerted: true, weeklyPaceAlerted: true
+        )
+        let settings = WidgetDisplaySettings()
+        var hidden = settings
+        hidden.showPercentageText = false
+        hidden.showResetTime = false
+        for provider in [TrackedProvider.gemini, .cursor, .windsurf] {
+            let account = ProviderAccount.defaultAccount(for: provider)
+            for bad in [-1, 101] {
+                for missingSession in [true, false] {
+                    // JSON decoding bypasses InAppUsageEntry's public clamping initializer.
+                    let raw = """
+                    {"sessionLeft":\(missingSession ? bad : 75),"weeklyLeft":\(missingSession ? 75 : bad),
+                    "sessionResetsAt":\(sessionReset.timeIntervalSinceReferenceDate),
+                    "weeklyResetsAt":\(weeklyReset.timeIntervalSinceReferenceDate),"updatedAt":\(now.timeIntervalSinceReferenceDate)}
+                    """
+                    let entry = try JSONDecoder().decode(InAppUsageEntry.self, from: Data(raw.utf8))
+                    guard let result = StandaloneQuotaFetcher.makeInAppUsageResult(entry, account: account, now: now),
+                          let quota = result.quota else {
+                        throw Failure(description: "Invalid stored usage must preserve its independent sibling")
+                    }
+                    let data = try SnapshotStore.encodeNormalized(snapshot([quota]))
+                    let loaded = SnapshotStore.decodeNormalized(data: data, now: now)?.quota(for: provider)
+                    let plan = QuotaResetPlan(quota: loaded, now: now)
+                    let badWindow = missingSession ? quota.session : quota.weekly
+                    let goodWindow = missingSession ? quota.weekly : quota.session
+                    let name = missingSession ? "Weekly" : "Session"
+                    let summary = plan.circularAccessibilityLabel(settings: settings)
+                    print("Stored \(provider.displayName) \(badWindow.label) \(bad)% | \(summary)")
+                    try check(badWindow.isUnknown && badWindow.resetsAt == nil && goodWindow.leftPercent == 75
+                              && goodWindow.resetsAt == (missingSession ? weeklyReset : sessionReset)
+                              && quota.updatedAt == now && result.source == .manualEntry,
+                              "Invalid stored remaining percentages must stay unknown")
+                    try check(plan.windows[missingSession ? 0 : 1].state == .unknown && plan.limitingWindow?.metrics.leftPercent == 75
+                              && !summary.contains("Wait")
+                              && !plan.circularAccessibilityLabel(settings: hidden).contains("\(name), 75% left"),
+                              "Cold reload retains the good budget, with measurement text subject to visibility settings")
+                    var notices: [String] = []
+                    let state = QuotaNotificationManager.evaluateReading(
+                        quota, previous: previous, notifPrefs: .init(resetNotifications: true),
+                        displaySettings: settings, now: now
+                    ) { title, _ in notices.append(title) }
+                    try check(notices == ["\(quota.displayTitle) \(name) Reset"]
+                              && (missingSession ? state?.sessionLeft : state?.weeklyLeft) == 40
+                              && (missingSession ? state?.sessionPaceAlerted : state?.weeklyPaceAlerted) == true,
+                              "Only the measured stored window may affect alerts")
+                }
+            }
+            let exhausted = InAppUsageEntry(sessionLeft: 0, sessionResetsAt: sessionReset,
+                                            weeklyLeft: 75, weeklyResetsAt: weeklyReset, updatedAt: now)
+            let quota = StandaloneQuotaFetcher.makeInAppUsageResult(exhausted, account: account, now: now)?.quota
+            let data = try SnapshotStore.encodeNormalized(snapshot([quota].compactMap { $0 }))
+            let loaded = SnapshotStore.decodeNormalized(data: data, now: now)?.quota(for: provider)
+            try check(loaded?.session.leftPercent == 0 && loaded?.session.resetsAt == sessionReset
+                      && QuotaResetPlan(quota: loaded, now: now).guidance(settings: settings).contains("Wait"),
+                      "Verified stored zero retains dated depletion and wait guidance")
+            var invalidTiming = exhausted
+            invalidTiming.sessionLeft = -1
+            invalidTiming.sessionResetsAt = Date(timeIntervalSince1970: 0)
+            try check(StandaloneQuotaFetcher.makeInAppUsageResult(invalidTiming, account: account, now: now) == nil,
+                      "Invalid percentages do not bypass stored reset-time validation")
+        }
+    }
+
+    private static func checkOpenRouterDailyCounts() throws {
+        let account = ProviderAccount.defaultAccount(for: .openrouter)
+        let budget = #""effective_budget":{"limit_usd":20,"remaining_usd":15,"reset_interval":"weekly"}"#
+
+        func decode(_ daily: String?, monetary: String? = nil) throws -> ProviderQuota {
+            let fields = [daily.map { "\"free_model_daily_requests\":\($0)" }, monetary]
+                .compactMap { $0 }.joined(separator: ",")
+            let raw = Data("{\"data\":{\(fields)}}".utf8)
+            guard let reading = StandaloneQuotaFetcher.parseOpenRouterUsage(raw, account: account, now: now) else {
+                throw Failure(description: "Invalid daily counts must preserve independent OpenRouter monetary data")
+            }
+            return reading.quota
+        }
+
+        let invalid: [String?] = [
+            #"{"limit":10,"remaining":-1}"#,
+            nil, "null", "{}", "false", #"{"limit":10}"#, #"{"remaining":5}"#,
+            #"{"limit":0,"remaining":0}"#, #"{"limit":-1,"remaining":0}"#,
+            #"{"limit":10,"remaining":11}"#,
+            #"{"limit":10,"remaining":5,"used":4}"#, #"{"limit":10,"remaining":0,"used":-1}"#,
+            #"{"limit":10,"remaining":0,"used":11}"#, #"{"limit":10,"remaining":"5"}"#,
+            #"{"limit":10,"remaining":0,"used":true}"#
+        ]
+        let settings = WidgetDisplaySettings()
+        for daily in invalid {
+            let quota = try decode(daily, monetary: budget)
+            let data = try SnapshotStore.encodeNormalized(snapshot([quota]))
+            let cold = SnapshotStore.decodeNormalized(data: data, now: now)?.quota(for: .openrouter)
+            let plan = QuotaResetPlan(quota: cold, now: now)
+            print("OpenRouter daily \(daily ?? "omitted") | \(plan.circularAccessibilityLabel(settings: settings))")
+            try check(quota.session.isUnknown && quota.session.resetsAt == nil && quota.weekly.leftPercent == 75
+                      && quota.weekly.resetsAt != nil && quota.updatedAt == now
+                      && plan.windows[0].state == .unknown && plan.limitingWindow?.metrics.leftPercent == 75
+                      && !plan.guidance(settings: settings).contains("Wait"),
+                      "Invalid daily counts are unknown and do not replace the real monetary budget")
+            let previous = QuotaNotificationManager.ProviderAlertState(
+                sessionLeft: 40, weeklyLeft: 40, sessionPaceAlerted: true, weeklyPaceAlerted: true
+            )
+            var notices: [String] = []
+            let state = QuotaNotificationManager.evaluateReading(
+                quota, previous: previous, notifPrefs: .init(resetNotifications: true),
+                displaySettings: settings, now: now
+            ) { title, _ in notices.append(title) }
+            try check(notices == ["OpenRouter Weekly Reset"] && state?.sessionLeft == 40
+                      && state?.sessionPaceAlerted == true && state?.weeklyLeft == 75,
+                      "Unknown daily counts leave alert history intact while the monetary sibling can reset")
+        }
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = utc.date(byAdding: .day, value: 1, to: utc.startOfDay(for: now))
+        for daily in [#"{"limit":10,"remaining":5,"used":5}"#, #"{"limit":10,"remaining":5}"#,
+                      #"{"limit":10,"remaining":5,"used":null}"#] {
+            let partial = try decode(daily, monetary: budget)
+            try check(partial.session.leftPercent == 50 && partial.session.resetsAt == midnight && !partial.session.isUnknown,
+                      "A measured remaining count stays valid when the matching used count is present, absent or null")
+        }
+        for daily in [#"{"limit":10,"remaining":0}"#, #"{"limit":10,"remaining":0,"used":10}"#] {
+            let exhausted = try decode(daily, monetary: budget)
+            try check(!exhausted.session.isUnknown && exhausted.session.leftPercent == 0 && exhausted.session.resetsAt == midnight
+                      && QuotaResetPlan(quota: exhausted, now: now).limitingWindow?.exhausted == true,
+                      "A measured zero remaining, including a fully consumed count, is genuine exhaustion")
+        }
+        let capped = [#""effective_budget":{"limit_usd":20,"remaining_usd":-3,"reset_interval":"weekly"}"#,
+                      #""limit":20,"limit_remaining":-3,"limit_reset":"weekly""#]
+        for monetary in capped {
+            let overdrawn = try decode(nil, monetary: monetary)
+            try check(overdrawn.session.isUnknown && !overdrawn.weekly.isUnknown && overdrawn.weekly.leftPercent == 0
+                      && overdrawn.weekly.resetsAt != nil && QuotaResetPlan(quota: overdrawn, now: now).limitingWindow?.exhausted == true,
+                      "The monetary budget remains exhausted on a real overdraw")
+        }
+        let uncapped = try decode(nil)
+        try check(uncapped.session.isUnknown && uncapped.weekly.label == "No cap" && uncapped.weekly.leftPercent == 100
+                  && uncapped.weekly.resetsAt == nil && uncapped.isKnown(uncapped.weekly, at: now),
+                  "Absent daily counts do not interfere with live monetary no-cap")
+        let credits = StandaloneQuotaFetcher.parseOpenRouterUsage(
+            Data(#"{"data":{"free_model_daily_requests":{"limit":10,"remaining":"invalid"}}}"#.utf8),
+            creditsBody: Data(#"{"data":{"total_credits":20,"total_usage":5}}"#.utf8), account: account, now: now
+        )?.quota
+        try check(credits?.session.isUnknown == true && credits?.weekly.label == "Credits" && credits?.weekly.leftPercent == 75,
+                  "Malformed typed counts do not discard an independently measured credit balance")
     }
 
     private static func checkLocalJSONWindows(in fixture: Fixture) throws {
