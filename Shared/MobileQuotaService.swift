@@ -801,19 +801,40 @@ public enum MobileQuotaService {
         return parseAntigravityUsage(buckets, now: now)
     }
 
+    private enum AntigravityWindow: String {
+        case session = "5h"
+        case weekly = "weekly"
+
+        static func classify(_ bucket: [String: Any]) -> Self? {
+            var claims = Set<Self>()
+            if let rawWindow = bucket["window"] as? String {
+                let window = rawWindow.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !window.isEmpty {
+                    guard let explicit = Self(rawValue: window) else { return nil }
+                    claims.insert(explicit)
+                }
+            }
+            for key in ["bucketId", "bucket_id"] {
+                guard let identifier = bucket[key] as? String else { continue }
+                let tokens = identifier.lowercased().split { !$0.isLetter && !$0.isNumber }
+                claims.formUnion(tokens.compactMap { Self(rawValue: String($0)) })
+            }
+            return claims.count == 1 ? claims.first : nil
+        }
+    }
+
     static func parseAntigravityUsage(_ buckets: [[String: Any]], now: Date) -> ProviderQuota {
-        let sessionBucket = buckets.first(where: {
-            let window = (stringValue($0["window"]) ?? "").lowercased()
-            let id = (stringValue($0["bucketId"]) ?? stringValue($0["bucket_id"]) ?? "").lowercased()
-            return window == "5h" || id.contains("5h")
-        })
-        let weeklyBucket = buckets.first(where: {
-            let window = (stringValue($0["window"]) ?? "").lowercased()
-            let id = (stringValue($0["bucketId"]) ?? stringValue($0["bucket_id"]) ?? "").lowercased()
-            return window == "weekly" || id.contains("weekly")
-        })
-        let session = makeAntigravityWindow(label: "Session", shortWindow: "5h", mins: 300, bucket: sessionBucket, now: now)
-        let weekly = makeAntigravityWindow(label: "Weekly", shortWindow: "7d", mins: 10_080, bucket: weeklyBucket, now: now)
+        var candidates: [AntigravityWindow: [[String: Any]]] = [:]
+        for bucket in buckets {
+            guard let window = AntigravityWindow.classify(bucket) else { continue }
+            candidates[window, default: []].append(bucket)
+        }
+        func uniqueBucket(_ window: AntigravityWindow) -> [String: Any]? {
+            guard let matches = candidates[window], matches.count == 1 else { return nil }
+            return matches.first
+        }
+        let session = makeAntigravityWindow(label: "Session", shortWindow: "5h", mins: 300, bucket: uniqueBucket(.session), now: now)
+        let weekly = makeAntigravityWindow(label: "Weekly", shortWindow: "7d", mins: 10_080, bucket: uniqueBucket(.weekly), now: now)
         return ProviderQuota(
             provider: .antigravity,
             accountID: TrackedProvider.antigravity.rawValue,

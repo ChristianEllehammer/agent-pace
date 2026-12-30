@@ -1172,6 +1172,69 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         paceDelta(at: now, schedule: schedule) < -10 && leftPercent < 60
     }
 
+    struct ObservedDepletionForecast {
+        let depletionAt: Date?
+        let paceDelta: Int
+
+        func summary(at displayDate: Date) -> String? {
+            if let depletionAt {
+                let remaining = depletionAt.timeIntervalSince(displayDate)
+                guard remaining > 0 else { return nil }
+                let countdown = remaining < 60 ? "under 1m" : QuotaWindowMetrics.formatDuration(remaining)
+                if paceDelta < -3 {
+                    return "\(-paceDelta)% deficit · Runs out in \(countdown)"
+                }
+                return "Runs out in \(countdown)"
+            }
+            return paceDelta > 3 ? "\(paceDelta)% reserve · Lasts until reset" : "On pace · Lasts until reset"
+        }
+    }
+
+    /// Projects from the one cumulative reading at its observation time. Rendering
+    /// it later changes the countdown, without incorporating any unobserved usage.
+    func observedDepletionForecast(at observedAt: Date, schedule: PaceScheduleMode) -> ObservedDepletionForecast? {
+        guard let reset = resetsAt,
+              Self.hasValidTiming(windowMinutes: windowMinutes, resetEpoch: reset.timeIntervalSince1970, at: observedAt),
+              leftPercent > 0.5, leftPercent < 100 else { return nil }
+        let duration = Double(windowMinutes) * 60
+        let start = reset.addingTimeInterval(-duration)
+        guard observedAt > start, observedAt < reset else { return nil }
+
+        let workdaysOnly = schedule == .workdays5 && isWeeklyWindow
+        // The schedule helper is bounded to 40 day segments. Do not extrapolate
+        // a workday rate from an incomplete duration.
+        if workdaysOnly && duration > 39 * 86_400 { return nil }
+        let total = workdaysOnly ? Self.workdaySeconds(from: start, to: reset) : duration
+        let elapsed = workdaysOnly ? Self.workdaySeconds(from: start, to: observedAt) : observedAt.timeIntervalSince(start)
+        guard total > 60, elapsed >= 60, elapsed > total * 0.015 else { return nil }
+        let delta = Int((leftPercent - (1 - elapsed / total) * 100).rounded())
+        let usagePerSecond = (100 - leftPercent) / elapsed
+        let secondsToDeplete = leftPercent / usagePerSecond
+        guard secondsToDeplete < total - elapsed else {
+            return ObservedDepletionForecast(depletionAt: nil, paceDelta: delta)
+        }
+        let depletion = workdaysOnly
+            ? Self.workdayDeadline(from: observedAt, through: reset, afterWorkSeconds: secondsToDeplete)
+            : observedAt.addingTimeInterval(secondsToDeplete)
+        return ObservedDepletionForecast(depletionAt: depletion, paceDelta: delta)
+    }
+
+    private static func workdayDeadline(from start: Date, through end: Date, afterWorkSeconds seconds: TimeInterval) -> Date {
+        // Work time is monotonic. Find the first wall-clock instant that reaches
+        // the projected consumption, skipping weekends without altering the rate.
+        var lower = start
+        var upper = end
+        while upper.timeIntervalSince(lower) > 0.25 {
+            let middle = lower.addingTimeInterval(upper.timeIntervalSince(lower) / 2)
+            if workdaySeconds(from: start, to: middle) < seconds {
+                lower = middle
+            } else {
+                upper = middle
+            }
+        }
+        return upper
+    }
+
     private static func formatDuration(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite,
               let totalMinutes = Int(exactly: (max(60, seconds) / 60).rounded(.down)) else { return "--" }

@@ -10,8 +10,8 @@ struct WidgetResetPlanTests {
         let normal = plan(session, weekly)
         expect(normal.hasCurrentPair, "dated fresh windows are current")
         expect(normal.limitingWindow?.metrics == weekly, "least relative headroom wins")
-        expect(normal.compactGuidance(settings: .init()) == "7d budget · ≤3%/d", "calendar-day budget")
-        expect(normal.guidance(settings: .init()).contains("3% per calendar day"), "units describe the limit's share")
+        expect(normal.compactGuidance(settings: .init()) == "7d budget · ≤3%/24h", "24-hour budget")
+        expect(normal.guidance(settings: .init()).contains("3% per 24 hours"), "units describe an elapsed 24-hour average")
 
         let equalWeekly = window(left: 30, minutes: 10_080, seconds: 6_048 * 60)
         expect(plan(session, equalWeekly).headline == "Both limits have equal headroom", "equal headroom is a tie")
@@ -32,8 +32,6 @@ struct WidgetResetPlanTests {
         expect(tinyPlan.windows[0].percent(showUsed: true) == ">99%", "partial use displays distinctly")
         expect(tinyPlan.compactGuidance(settings: .init()).contains("<\(0.1.formatted(.number))%/h"), "small budget does not round to zero")
         expect(tinyPlan.windows[0].depletionForecast(schedule: .calendar7) == nil, "the legacy forecast must not call a positive remainder depleted")
-        expect(normal.windows[1].depletionForecast(schedule: .workdays5) ==
-               weekly.forecastSummary(from: now, schedule: .workdays5, compact: true), "current forecasts honor the selected schedule")
 
         let exhaustedSession = window(left: 0, minutes: 300, seconds: 3600)
         let exhaustedWeekly = window(left: 0, minutes: 10_080, seconds: 86_400)
@@ -93,9 +91,104 @@ struct WidgetResetPlanTests {
             expect(ambiguous.windows[0].depletionForecast(schedule: .calendar7) == nil, "ambiguous full readings cannot yield a forecast")
             expect(ambiguous.windows[0].shortName != ambiguous.windows[1].shortName, "matching durations still identify different limits")
         }
+        testDelayedWidgetTimeline()
+        testObservedDepletionForecast()
         testMobileUsageParsing()
+        testAntigravityBucketClassification()
 
         print("PASS widget reset planning")
+    }
+
+    private static func testDelayedWidgetTimeline() {
+        let observedAt = parseAgentPaceISO8601Date("2026-12-30T12:00:00Z")!
+        let reset = observedAt.addingTimeInterval(35 * 60)
+        let stale = observedAt.addingTimeInterval(45 * 60 + 1)
+        let weekly = window(left: 12, minutes: 10_080, seconds: 4 * 86_400, at: observedAt)
+        let session = window(left: 25, minutes: 300, seconds: 35 * 60, at: observedAt)
+        let quota = ProviderQuota(provider: .codex, session: session, weekly: weekly, updatedAt: observedAt)
+        let dates = QuotaResetPlan.timelineDates(now: observedAt, quotas: [quota], settings: .init())
+        expect(dates.contains(reset) && dates.contains(stale) && dates.contains(weekly.resetsAt!),
+               "both reset dates and freshness transitions remain scheduled beyond minute 28")
+
+        func displayedPlan(at date: Date) -> QuotaResetPlan {
+            let entry = dates.last { $0 <= date }!
+            return QuotaResetPlan(quota: quota.projected(at: entry), now: entry)
+        }
+        expect(displayedPlan(at: reset.addingTimeInterval(-1)).windows[0].state == .current,
+               "just before reset the last entry still has a current session")
+        expect(displayedPlan(at: reset).windows[0].state == .crossedReset, "the exact reset no longer shows a session budget")
+        let delayed = displayedPlan(at: reset.addingTimeInterval(2 * 60))
+        expect(delayed.windows[0].state == .crossedReset && delayed.limitingWindow?.metrics.resetsAt == weekly.resetsAt,
+               "a delayed reload retains only the unaffected weekly budget")
+        expect(displayedPlan(at: stale.addingTimeInterval(-1)).limitingWindow != nil, "the weekly budget stays through 45 minutes")
+        expect(displayedPlan(at: stale).limitingWindow == nil && displayedPlan(at: stale).windows[1].state == .stale,
+               "the fallback entry removes the remaining budget when the reading goes stale")
+
+        let nearby = ProviderQuota(provider: .codex,
+            session: window(left: 25, minutes: 300, seconds: 28 * 60 - 1, at: observedAt),
+            weekly: window(left: 12, minutes: 10_080, seconds: 28 * 60 + 1, at: observedAt), updatedAt: observedAt)
+        let exact = ProviderQuota(provider: .claude,
+            session: window(left: 25, minutes: 300, seconds: 28 * 60, at: observedAt), weekly: weekly, updatedAt: observedAt)
+        let merged = QuotaResetPlan.timelineDates(now: observedAt, quotas: [nearby, exact, quota], settings: .init())
+        let lastRegular = observedAt.addingTimeInterval(28 * 60)
+        expect(merged.filter { $0 == lastRegular }.count == 1, "an exact reset and a regular entry share one date")
+        expect(merged.contains(lastRegular.addingTimeInterval(-1)) && merged.contains(lastRegular.addingTimeInterval(1)),
+               "nearby transitions on either side of a regular entry are kept")
+        expect(merged == Set(merged).sorted(), "merged entries are ordered and unique across accounts")
+        expect(merged.filter { $0 == stale }.count == 1, "shared freshness transitions are deduplicated")
+
+        // 75 points used in 90 minutes leaves 30 minutes at the same rate.
+        let shortForecast = ProviderQuota(provider: .claude,
+            session: window(left: 25, minutes: 300, seconds: 210 * 60, at: observedAt), weekly: weekly, updatedAt: observedAt)
+        let expiry = observedAt.addingTimeInterval(30 * 60)
+        var detailed = WidgetDisplaySettings()
+        detailed.showForecastText = true
+        let forecastDates = QuotaResetPlan.timelineDates(now: observedAt, quotas: [shortForecast], settings: detailed)
+        expect(forecastDates.contains(expiry), "fallback entries remove a forecast expiring after minute 28")
+        expect(!QuotaResetPlan.timelineDates(now: observedAt, quotas: [shortForecast], settings: .init()).contains(expiry),
+               "hidden forecasts need no separate expiry entry")
+        let beforeExpiry = QuotaResetPlan(quota: shortForecast, now: expiry.addingTimeInterval(-1))
+        let atExpiry = QuotaResetPlan(quota: shortForecast, now: expiry)
+        expect(beforeExpiry.windows[0].depletionForecast(schedule: .calendar7)?.contains("under 1m") == true,
+               "a forecast under one minute stays available without overstating the countdown")
+        expect(atExpiry.windows[0].depletionForecast(schedule: .calendar7) == nil && !atExpiry.windows[0].exhausted,
+               "a passed projection disappears without confirming exhaustion")
+    }
+
+    private static func testObservedDepletionForecast() {
+        let observedAt = parseAgentPaceISO8601Date("2026-12-30T12:00:00Z")!
+        let session = window(left: 75, minutes: 300, seconds: 4 * 3600, at: observedAt)
+        let weekly = window(left: 25, minutes: 10_080, seconds: 4 * 86_400, at: observedAt)
+        let quota = ProviderQuota(provider: .codex, session: session, weekly: weekly, updatedAt: observedAt)
+        let observed = QuotaResetPlan(quota: quota, now: observedAt)
+        let aged = QuotaResetPlan(quota: quota, now: observedAt.addingTimeInterval(44 * 60))
+        // The window began at 11:00. Spending 25 points in one hour leaves
+        // three hours at that rate, or two hours and sixteen minutes at 12:44.
+        expect(observed.windows[0].depletionForecast(schedule: .calendar7) == "5% deficit · Runs out in 3h 0m",
+               "infer the depletion time from the 12:00 reading")
+        expect(aged.windows[0].depletionForecast(schedule: .calendar7) == "5% deficit · Runs out in 2h 16m",
+               "aging to 12:44 shortens the countdown without improving the measured rate")
+
+        let early = window(left: 75, minutes: 300, seconds: 5 * 3600 - 20, at: observedAt)
+        let unsupported = ProviderQuota(provider: .codex, session: early, weekly: weekly, updatedAt: observedAt)
+        expect(QuotaResetPlan(quota: unsupported, now: observedAt.addingTimeInterval(44 * 60))
+            .windows[0].depletionForecast(schedule: .calendar7) == nil, "elapsed display time cannot create an observed rate")
+
+        // A seven-day window ending Sunday at noon has five working days;
+        // at Wednesday noon 2.5 have elapsed. 25/75 of 2.5 days is 20 hours.
+        let wednesday = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 12))!
+        let scheduled = window(left: 25, minutes: 10_080, seconds: 4 * 86_400, at: wednesday)
+        let rec = QuotaResetPlan.Window(scheduled, observedAt: wednesday, now: wednesday)
+        expect(rec.depletionForecast(schedule: .workdays5)?.contains("Runs out in 20h 0m") == true,
+               "the selected workday schedule counts consumption against work time")
+        expect(rec.depletionForecast(schedule: .calendar7)?.contains("Runs out in 1d 0h") == true,
+               "the calendar schedule instead uses the three elapsed calendar days")
+        let friday = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 18))!
+        let weekend = window(left: 20, minutes: 10_080, seconds: 90 * 3600, at: friday)
+        let monday = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 4, hour: 13, minute: 30))!
+        let deadline = weekend.observedDepletionForecast(at: friday, schedule: .workdays5)?.depletionAt
+        expect(deadline.map { abs($0.timeIntervalSince(monday)) <= 0.25 } == true,
+               "19.5 hours of projected work spans Friday evening and Monday, skipping the weekend")
     }
 
     private static func testMobileUsageParsing() {
@@ -163,6 +256,38 @@ struct WidgetResetPlanTests {
         return SnapshotStore.decodeNormalized(data: data, now: now)!.quota(for: quota.provider)!
     }
 
+    private static func testAntigravityBucketClassification() {
+        let reset = ISO8601DateFormatter().string(from: now.addingTimeInterval(7200))
+        let conflict: [String: Any] = ["window": "5h", "bucketId": "weekly", "remainingFraction": 0.25, "resetTime": reset]
+        let weekly: [String: Any] = ["bucket_id": "gemini-weekly", "remaining_fraction": 0.4, "reset_time": reset]
+        let session: [String: Any] = ["window": "5h", "bucketId": "gemini_5h", "remainingFraction": 0.75, "resetTime": reset]
+
+        let bad = roundTrip(MobileQuotaService.parseAntigravityUsage([conflict], now: now))
+        let empty = QuotaResetPlan(quota: bad, now: now)
+        expect(empty.windows.allSatisfy { $0.state == .unknown } && empty.limitingWindow == nil,
+               "one contradictory bucket cannot become two current windows")
+        assertPartial(MobileQuotaService.parseAntigravityUsage([conflict, weekly], now: now))
+
+        var conflictingAliases = session
+        conflictingAliases["bucket_id"] = "gemini-weekly"
+        assertPartial(MobileQuotaService.parseAntigravityUsage([conflictingAliases, weekly], now: now))
+        var twoMarkers = session
+        twoMarkers["bucketId"] = "gemini-5h-weekly"
+        assertPartial(MobileQuotaService.parseAntigravityUsage([twoMarkers, weekly], now: now))
+
+        var duplicate = session
+        duplicate["remainingFraction"] = 0.15
+        assertPartial(MobileQuotaService.parseAntigravityUsage([session, duplicate, weekly], now: now))
+        assertPartial(MobileQuotaService.parseAntigravityUsage([duplicate, weekly, session], now: now))
+        let duplicatedWeekly = MobileQuotaService.parseAntigravityUsage([weekly, weekly, session], now: now)
+        let partial = QuotaResetPlan(quota: roundTrip(duplicatedWeekly), now: now)
+        expect(partial.windows[1].state == .unknown && partial.limitingWindow?.metrics.leftPercent == 75,
+               "duplicate weekly claims do not discard a unique valid session")
+
+        let paired = QuotaResetPlan(quota: roundTrip(MobileQuotaService.parseAntigravityUsage([weekly, session], now: now)), now: now)
+        expect(paired.hasCurrentPair, "agreeing explicit and ID markers and a unique legacy identifier still supply two readings")
+    }
+
     private static func assertPartial(_ quota: ProviderQuota) {
         expect(quota.session.resetsAt == nil, "an invalid usage field cannot carry a real reset into planning")
         let partial = QuotaResetPlan(quota: roundTrip(quota), now: now)
@@ -178,12 +303,12 @@ struct WidgetResetPlanTests {
         expect(QuotaResetPlan(quota: decoded, now: now).limitingWindow?.exhausted == true, "confirmed zero still takes priority")
     }
 
-    private static func window(left: Double, minutes: Int, seconds: TimeInterval?) -> QuotaWindowMetrics {
+    private static func window(left: Double, minutes: Int, seconds: TimeInterval?, at observedAt: Date = now) -> QuotaWindowMetrics {
         let weekly = minutes >= 7_200
         return QuotaWindowMetrics.make(
             label: weekly ? "Weekly" : "Session", shortWindow: weekly ? "7d" : "5h",
             windowMinutes: minutes, leftPercent: left,
-            resetsAt: seconds.map { now.addingTimeInterval($0) }, now: now
+            resetsAt: seconds.map { observedAt.addingTimeInterval($0) }, now: observedAt
         )
     }
 

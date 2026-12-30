@@ -172,19 +172,6 @@ private enum WidgetTimelineSupport {
         return snap.quota(for: provider)
     }
 
-    static func entryDates(now: Date, quotas: [ProviderQuota]) -> [Date] {
-        let intervals = (0..<15).map { now.addingTimeInterval(Double($0) * 120) }
-        let end = now.addingTimeInterval(28 * 60)
-        let changes = quotas.flatMap { quota in
-            [
-                quota.session.resetsAt,
-                quota.weekly.resetsAt,
-                quota.updatedAt?.addingTimeInterval(QuotaResetPlan.freshness + 1),
-            ].compactMap { $0 }
-        }
-        return Set(intervals + changes.filter { $0 > now && $0 <= end }).sorted()
-    }
-
     static func timelineSnapshot(now: Date) async -> PaceSnapshot {
         #if os(iOS)
         return await MobileQuotaService.snapshotForWidget(now: now)
@@ -215,7 +202,7 @@ struct SingleProviderTimelineProvider<Intent: SingleProviderWidgetIntent>: AppIn
         )
         let tracked = baseQuota?.provider ?? selected
         let settings = configuration.timeFormat.apply(to: baseSnap.settings)
-        let dates = WidgetTimelineSupport.entryDates(now: now, quotas: [baseQuota].compactMap { $0 })
+        let dates = QuotaResetPlan.timelineDates(now: now, quotas: [baseQuota].compactMap { $0 }, settings: settings)
         let entries = dates.map { entryDate in
             let projected = entryDate == now ? baseQuota : baseQuota?.projected(at: entryDate)
             return SingleProviderEntry(date: entryDate, provider: tracked, quota: projected, settings: settings)
@@ -239,7 +226,9 @@ struct AllProvidersTimelineProvider<Intent: AllProvidersWidgetIntent>: AppIntent
         let now = Date()
         let rawSnap = await WidgetTimelineSupport.timelineSnapshot(now: now)
         let baseSnap = rawSnap.withSettings(configuration.timeFormat.apply(to: rawSnap.settings))
-        let dates = WidgetTimelineSupport.entryDates(now: now, quotas: Array(baseSnap.orderedProviders.prefix(5)))
+        let dates = QuotaResetPlan.timelineDates(
+            now: now, quotas: Array(baseSnap.orderedProviders.prefix(5)), settings: baseSnap.settings
+        )
         let entries = dates.map { entryDate in
             let projected = entryDate == now ? baseSnap : baseSnap.projected(at: entryDate)
             return AllProvidersEntry(date: entryDate, snapshot: projected)

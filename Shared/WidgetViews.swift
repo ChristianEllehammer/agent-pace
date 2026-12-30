@@ -636,11 +636,13 @@ struct QuotaResetPlan {
         let state: State
         let now: Date
         let distinguishingName: String?
+        private let observedAt: Date?
 
         init(_ metrics: QuotaWindowMetrics, observedAt: Date?, now: Date, distinguishingName: String? = nil) {
             self.metrics = metrics
             self.now = now
             self.distinguishingName = distinguishingName
+            self.observedAt = observedAt
             guard let observedAt, observedAt <= now,
                   QuotaWindowMetrics.isValidEpoch(observedAt.timeIntervalSince1970, at: now) else {
                 state = .unavailable
@@ -666,6 +668,9 @@ struct QuotaResetPlan {
 
         var exhausted: Bool { state == .current && metrics.leftPercent == 0 }
         var hasPercentage: Bool { state == .current || state == .unscheduled }
+
+        /// Pace styling describes the reading. Time to reset still counts down from now.
+        fileprivate var paceReferenceDate: Date { observedAt ?? now }
 
         func percent(showUsed: Bool) -> String {
             guard hasPercentage else { return "—" }
@@ -735,7 +740,7 @@ struct QuotaResetPlan {
             let amount = (floor(raw * 10) / 10).formatted(.number.precision(.fractionLength(0...1))) + "%"
             let display = raw < 0.1 ? "<\(0.1.formatted(.number))%" : amount
             if secondsToReset < hour { return (display, " until reset", "") }
-            return interval == day ? (display, " per calendar day", "/d") : (display, " per hour", "/h")
+            return interval == day ? (display, " per 24 hours", "/24h") : (display, " per hour", "/h")
         }
 
         var budgetDescription: String {
@@ -745,11 +750,14 @@ struct QuotaResetPlan {
             return "\(budget.amount)\(unit) even-use budget"
         }
 
+        fileprivate func observedForecast(schedule: PaceScheduleMode) -> QuotaWindowMetrics.ObservedDepletionForecast? {
+            guard state == .current, let observedAt else { return nil }
+            return metrics.observedDepletionForecast(at: observedAt, schedule: schedule)
+        }
+
         func depletionForecast(schedule: PaceScheduleMode) -> String? {
-            // The existing forecast treats up to 0.5% as zero. Hide that projection
-            // for a positive reading instead of rounding it into depletion.
-            guard state == .current, exhausted || metrics.leftPercent > 0.5 else { return nil }
-            return metrics.forecastSummary(from: now, schedule: schedule, compact: true)
+            if exhausted { return "Depleted" }
+            return observedForecast(schedule: schedule)?.summary(at: now)
         }
 
         func resetTime(settings: WidgetDisplaySettings, compact: Bool = false) -> String {
@@ -764,6 +772,35 @@ struct QuotaResetPlan {
     }
 
     static let freshness: TimeInterval = 45 * 60
+
+    static func timelineDates(now: Date, quotas: [ProviderQuota], settings: WidgetDisplaySettings) -> [Date] {
+        var dates = Set((0..<15).map { now.addingTimeInterval(Double($0) * 120) })
+        for quota in quotas {
+            for metrics in [quota.session, quota.weekly] {
+                if let reset = metrics.resetsAt, reset > now,
+                   QuotaWindowMetrics.hasValidTiming(windowMinutes: metrics.windowMinutes, resetEpoch: reset.timeIntervalSince1970, at: now) {
+                    dates.insert(reset)
+                }
+            }
+            guard let observedAt = quota.updatedAt, observedAt <= now,
+                  QuotaWindowMetrics.isValidEpoch(observedAt.timeIntervalSince1970, at: now) else { continue }
+            // Freshness includes the exact 45-minute boundary. Add an entry at
+            // the next whole second even if WidgetKit has delayed the reload.
+            let staleDate = observedAt.addingTimeInterval(freshness + 1)
+            guard staleDate > now else { continue }
+            dates.insert(staleDate)
+
+            if settings.showForecastText {
+                for window in Self(quota: quota, now: now).windows {
+                    if let expiry = window.observedForecast(schedule: settings.paceSchedule)?.depletionAt,
+                       now < expiry, expiry < staleDate {
+                        dates.insert(expiry)
+                    }
+                }
+            }
+        }
+        return dates.sorted()
+    }
 
     static func displayPercent(_ value: Double) -> String {
         if value > 0 && value < 1 { return "<1%" }
@@ -1061,7 +1098,8 @@ public struct PaceTickBarsWidgetView: View {
 
     private func sculptedRow(_ reading: QuotaResetPlan.Window, indentLeading: Bool, palette p: PacePalette) -> some View {
         let w = reading.displayMetrics
-        let status = w.status(at: now, schedule: settings.paceSchedule)
+        let paceAt = reading.paceReferenceDate
+        let status = w.status(at: paceAt, schedule: settings.paceSchedule)
         return VStack(alignment: .leading, spacing: WidgetLayout.microGap) {
             HStack(alignment: .center, spacing: 6) {
                 WindowLabelView(metrics: w, settings: settings, palette: p)
@@ -1072,7 +1110,7 @@ public struct PaceTickBarsWidgetView: View {
                 }
                 Spacer(minLength: WidgetLayout.microGap)
                 if settings.showPaceLabels {
-                    PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                    PacePillView(text: w.paceBadgeShort(at: paceAt, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
                 } else if settings.showResetTime {
                     Text(w.formattedReset(from: now, settings: settings))
                         .font(.system(size: 9.8, weight: .medium, design: .monospaced))
@@ -1081,7 +1119,7 @@ public struct PaceTickBarsWidgetView: View {
                 }
             }
 
-            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: 4.5)
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: paceAt, height: 4.5)
 
             detail(reading, palette: p)
         }
@@ -1092,9 +1130,10 @@ public struct PaceTickBarsWidgetView: View {
 
     private func row(_ reading: QuotaResetPlan.Window, showInlineIcon: Bool, compact: Bool, palette p: PacePalette) -> some View {
         let w = reading.displayMetrics
+        let paceAt = reading.paceReferenceDate
         let showLabel = settings.showColumnHeaders && settings.windowLabelStyle != .hidden
         let hasTopLine = showInlineIcon || showLabel || settings.showPercentageText || settings.showPaceLabels || settings.showResetTime
-        let status = w.status(at: now, schedule: settings.paceSchedule)
+        let status = w.status(at: paceAt, schedule: settings.paceSchedule)
         return VStack(alignment: .leading, spacing: compact ? 2 : 3) {
             if hasTopLine {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -1119,7 +1158,7 @@ public struct PaceTickBarsWidgetView: View {
                     }
                     Spacer(minLength: WidgetLayout.microGap)
                     if settings.showPaceLabels {
-                        PacePillView(text: w.paceBadgeShort(at: now, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
+                        PacePillView(text: w.paceBadgeShort(at: paceAt, schedule: settings.paceSchedule), status: status, provider: quota.provider, palette: p)
                     } else if settings.showResetTime {
                         Text(w.formattedReset(from: now, settings: settings))
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -1129,7 +1168,7 @@ public struct PaceTickBarsWidgetView: View {
                 }
             }
 
-            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: now, height: compact ? 3.5 : 4.5)
+            PaceTickBarView(metrics: w, provider: quota.provider, settings: settings, palette: p, now: paceAt, height: compact ? 3.5 : 4.5)
 
             detail(reading, palette: p)
         }
