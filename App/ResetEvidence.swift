@@ -276,6 +276,10 @@ struct ResetHistory: Codable, Equatable, Sendable {
     // Include a spare day for local calendar boundaries in the 28-day advice lookback.
     private static let archiveRetention: TimeInterval = 29 * 86_400
 
+    init(scope: ResetScope) {
+        self.scope = scope
+    }
+
     func weeklyBonusForecast(at now: Date) -> ResetForecast.Result {
         let forecastScope = ResetForecast.Scope(
             providerID: scope.provider.rawValue,
