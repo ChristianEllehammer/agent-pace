@@ -2,7 +2,7 @@
   "name": "AgentPace",
   "summary": { "en": "Tracks your AI coding quota in Studio, in the Mac menu bar, and in widgets on Mac and iPhone.", "da": "Viser din AI-kodekvote i Studio, i Mac-menulinjen og i widgets på Mac og iPhone." },
   "stage": "live",
-  "highlight": { "en": "See how much quota you can use at an even pace until reset on iPhone and in widgets. Record Claude reset offers in Mac Studio.", "da": "Se på iPhone og i widgets, hvor meget kvote du kan bruge frem til næste nulstilling. Registrér tilbud om nulstilling fra Claude i Studio på Mac." },
+  "highlight": { "en": "See how much quota you can use at an even pace until reset on iPhone and in widgets. Record Claude reset offers in Studio on Mac.", "da": "Se på iPhone og i widgets, hvor meget kvote du kan bruge frem til næste nulstilling. Registrér tilbud om nulstilling fra Claude i Studio på Mac." },
   "updated": "2026-12-30",
   "url": "https://christianellehammer.github.io/agent-pace/",
   "code": "https://github.com/ChristianEllehammer/agent-pace"
