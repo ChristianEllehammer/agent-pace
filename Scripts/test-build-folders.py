@@ -12,6 +12,9 @@ import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parent
+GIT_LOCAL_ENV_VARS = subprocess.check_output(
+    ["git", "rev-parse", "--local-env-vars"], text=True,
+).split()
 MOCK_TOOL = """#!/usr/bin/env python3
 import json
 import os
@@ -153,7 +156,11 @@ class BuildFolders(unittest.TestCase):
             "PATH": f"{mock_bin}:{os.environ['PATH']}",
             "TMPDIR": str(self.root / "tmp"),
             "MOCK_USER_TEMP": str(self.root / "tmp"),
+            # Scratch checkouts can live under the real repository when TMPDIR is local.
+            "GIT_CEILING_DIRECTORIES": str(self.root.resolve()),
         }
+        for name in GIT_LOCAL_ENV_VARS:
+            self.env.pop(name, None)
         self.env.pop("XCODE_XCCONFIG_FILE", None)
         self.worktree = self.fixture("review checkout")
 
