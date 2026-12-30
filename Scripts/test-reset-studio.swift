@@ -57,6 +57,7 @@ enum ResetStudioTests {
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
             let run = Fixture(root: root)
+            try checkLocalJSONWindows(in: Fixture(root: run.makeDirectory("local-json-windows")))
             try await checkCopilotDropIn(in: Fixture(root: run.makeDirectory("copilot-drop-in")))
             try checkImportedAlertWindows(in: run)
             try checkAntigravityAlertWindows(in: Fixture(root: run.makeDirectory("antigravity-alerts")))
@@ -352,6 +353,101 @@ enum ResetStudioTests {
                   && undated.weekly.leftPercent == 75 && !undated.weekly.isUnknown,
                   "A valid percentage survives absent timing and an invalid unlimited field")
         print("Live Copilot quota decoding, circular advice and per-window alerts passed")
+    }
+
+    private static func checkLocalJSONWindows(in fixture: Fixture) throws {
+        let definition = CustomProviderDefinition(id: "synthetic-hook", name: "Synthetic Hook")!
+        let custom = TrackedProvider(definition: definition)!
+        let sessionReset = t(2 * 3600)
+        let weeklyReset = t(4 * 86_400)
+        let preferences = NotificationPreferences(resetNotifications: true)
+        let settings = WidgetDisplaySettings()
+        let previous = QuotaNotificationManager.ProviderAlertState(
+            sessionLeft: 40, weeklyLeft: 40, sessionPaceAlerted: true, weeklyPaceAlerted: true
+        )
+        var matches = true
+
+        for provider in [custom, .gemini] {
+            let file = fixture.root.appendingPathComponent("\(provider.rawValue).json")
+            let account = ProviderAccount(id: provider.rawValue, provider: provider, customDropInPath: file.path)
+            let fixturePath = fixture.root.path.hasSuffix("/") ? fixture.root.path : fixture.root.path + "/"
+            guard account.customDropInPath != nil, account.expandedDropInURL.path.hasPrefix(fixturePath) else {
+                throw Failure(description: "The local quota hook must be inside the disposable fixture")
+            }
+
+            func read(_ session: Any?, _ weekly: Any?) throws -> ProviderQuota? {
+                var payload: [String: Any] = [
+                    "sessionResetsAt": sessionReset.ISO8601Format(), "sessionWindowMinutes": 300, "sessionLabel": "Custom Session",
+                    "weeklyResetsAt": weeklyReset.ISO8601Format(), "weeklyWindowMinutes": 10_080, "weeklyLabel": "Custom Weekly"
+                ]
+                payload["sessionLeft"] = session
+                payload["weeklyLeft"] = weekly
+                try JSONSerialization.data(withJSONObject: payload).write(to: file)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: now], ofItemAtPath: file.path)
+                return StandaloneQuotaFetcher.DropInPolicy.allowed.read(account: account, at: now)
+            }
+
+            func storedPlan(_ quota: ProviderQuota) throws -> QuotaResetPlan {
+                let snapshot = PaceSnapshot(generatedAt: now, providerQuotas: [quota],
+                                            customProviders: provider.isCustom ? [definition] : [])
+                let data = try SnapshotStore.encodeNormalized(snapshot)
+                guard let restored = SnapshotStore.decodeNormalized(data: data, now: now)?.quota(for: provider) else {
+                    throw Failure(description: "The local quota account was lost during cold reload")
+                }
+                return QuotaResetPlan(quota: restored, now: now)
+            }
+
+            for value in [-1, 101, NSNull(), nil] as [Any?] {
+                for missingSession in [true, false] {
+                    guard let quota = try read(missingSession ? value : 75, missingSession ? 75 : value) else {
+                        throw Failure(description: "The local quota hook must keep an independent valid limit")
+                    }
+                    let unknown = missingSession ? quota.session : quota.weekly
+                    let valid = missingSession ? quota.weekly : quota.session
+                    let name = missingSession ? "Weekly" : "Session"
+                    let plan = try storedPlan(quota)
+                    let guidance = plan.circularAccessibilityLabel(settings: settings)
+                    var notices: [String] = []
+                    let state = QuotaNotificationManager.evaluateReading(
+                        quota, previous: previous, notifPrefs: preferences, displaySettings: settings, now: now
+                    ) { title, _ in notices.append(title) }
+                    if value as? Int == -1 {
+                        print("Local JSON \(provider.displayName) \(unknown.label) −1% | \(guidance) | \(notices.joined(separator: ", "))")
+                    }
+                    matches = matches && unknown.isUnknown && unknown.resetsAt == nil
+                        && valid.leftPercent == 75 && valid.label == "Custom \(name)"
+                        && valid.resetsAt == (missingSession ? weeklyReset : sessionReset) && quota.updatedAt == now
+                        && plan.windows[missingSession ? 0 : 1].state == .unknown
+                        && plan.limitingWindow?.metrics.leftPercent == 75 && !guidance.contains("Wait")
+                        && notices == ["\(quota.displayTitle) \(name) Reset"]
+                        && (missingSession ? state?.sessionLeft : state?.weeklyLeft) == 40
+                        && (missingSession ? state?.sessionPaceAlerted : state?.weeklyPaceAlerted) == true
+                        && (missingSession ? state?.weeklyLeft : state?.sessionLeft) == 75
+                }
+            }
+
+            guard let zero = try read(0, 75), let bothInvalid = try read(-1, 101) else {
+                throw Failure(description: "The shared hook dropped a typed numeric fixture")
+            }
+            let zeroPlan = try storedPlan(zero)
+            let unknownPlan = try storedPlan(bothInvalid)
+            try check(!zero.session.isUnknown && zeroPlan.limitingWindow?.exhausted == true
+                      && zeroPlan.guidance(settings: settings).contains("Wait"),
+                      "A genuine zero retains dated depletion and wait guidance")
+            matches = matches && bothInvalid.session.isUnknown && bothInvalid.weekly.isUnknown
+                && unknownPlan.limitingWindow == nil && !unknownPlan.guidance(settings: settings).contains("Wait")
+            var unknownNotices: [String] = []
+            let newState = QuotaNotificationManager.evaluateReading(
+                bothInvalid, previous: nil, notifPrefs: preferences, displaySettings: settings, now: now
+            ) { title, _ in unknownNotices.append(title) }
+            matches = matches && newState == nil && unknownNotices.isEmpty
+            let bothMissing = try read(nil, NSNull())
+            let malformed = try read("75", 75)
+            try check(bothMissing == nil && malformed == nil,
+                      "A wholly missing file and a mistyped percentage still fail the typed file check")
+        }
+
+        try check(matches, "The shared local JSON hook must preserve valid limits without false Wait advice or alerts")
     }
 
     private static func checkCopilotDropIn(in fixture: Fixture) async throws {

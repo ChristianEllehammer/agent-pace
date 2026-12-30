@@ -1718,18 +1718,17 @@ public enum StandaloneQuotaFetcher {
                 return nil
             }
             let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
-            if provider == .copilot, left.map({ !(0...100).contains($0) }) ?? true {
+            guard let left, (0...100).contains(left) else {
                 return QuotaWindowMetrics.make(
                     label: label, shortWindow: short, windowMinutes: m,
                     leftPercent: 100, resetsAt: nil, now: now
                 ).markingUnknown()
             }
-            let l = max(0, min(100, left ?? 100))
             let tl: Double = {
-                guard let r else { return l }
+                guard let r else { return left }
                 return max(0, min(100, (max(0, r.timeIntervalSince(now)) / (Double(m) * 60.0)) * 100.0))
             }()
-            return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: l, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
+            return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: left, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
         }
 
         let updatedAtEpoch = file.modificationDate.timeIntervalSince1970
