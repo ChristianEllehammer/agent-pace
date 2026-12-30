@@ -100,6 +100,7 @@ struct WidgetResetPlanTests {
         testImportedPercentageRange()
         testWidgetStatusSettings()
         testMatrixResetAccessibility()
+        testMediumMatrixHeaderVisibility()
         testRectangularLockScreenHeaders()
         testWeeklyPaceBadge()
         testCircularAccessibilityLabel()
@@ -416,6 +417,47 @@ struct WidgetResetPlanTests {
         expect(alternate.map { $0.matrixAccessibilityLabel(settings: settings) }
                == ["Chat, Current, 2h 0m", "Premium, Current, 4d 0h"],
                "Matrix can speak reset times while keeping percentages hidden")
+    }
+
+    private static func testMediumMatrixHeaderVisibility() {
+        let chat = window(left: 25, minutes: 43_200, seconds: 7200)
+        let premium = window(left: 70, minutes: 43_200, seconds: 4 * 86_400)
+        let copilot = ProviderQuota(provider: .copilot, session: chat, weekly: premium, updatedAt: now)
+        let windows = QuotaResetPlan(quota: copilot, now: now).windows
+        let unavailable = QuotaResetPlan.Window(chat, observedAt: nil, now: now, distinguishingName: "Chat")
+        let ordinary = plan(window(left: 25, minutes: 300, seconds: 7200), premium).windows[0]
+        for showHeaders in [true, false] {
+            for labelStyle in WindowLabelStyle.allCases {
+                for showResetTime in [true, false] {
+                    for showPercentage in [true, false] {
+                        var settings = WidgetDisplaySettings()
+                        settings.showColumnHeaders = showHeaders
+                        settings.windowLabelStyle = labelStyle
+                        settings.showResetTime = showResetTime
+                        settings.showPercentageText = showPercentage
+                        settings.resetTimeStyle = .countdownOnly
+                        let showsHeadings = showHeaders && labelStyle != .hidden
+                        let showsDetails = showResetTime || showPercentage
+                        let cells = windows.map { CompactAllWidgetView.cellPresentation($0, settings: settings) }
+                        expect(CompactAllWidgetView.showsWindowHeadings(settings: settings) == showsHeadings,
+                               "the Medium header row honors both heading settings")
+                        expect(cells.map(\.heading) == (showsHeadings ? ["Chat", "Premium"] : [nil, nil]),
+                               "the Medium cell headings follow the header row settings")
+                        expect(cells.allSatisfy { $0.showsDetails == showsDetails },
+                               "current cells retain selected values or show only a bar and any enabled heading")
+                        expect(CompactAllWidgetView.cellPresentation(ordinary, settings: settings).heading == nil,
+                               "ordinary windows use the column headings only")
+                        expect(CompactAllWidgetView.cellPresentation(unavailable, settings: settings).showsDetails,
+                               "unavailable cells keep their status even when percentages and clocks are hidden")
+                        let amounts = showPercentage ? ["25% left", "70% left"] : ["Current", "Current"]
+                        let times = showResetTime ? [", 2h 0m", ", 4d 0h"] : ["", ""]
+                        expect(windows.map { $0.matrixAccessibilityLabel(settings: settings) }
+                               == ["Chat, \(amounts[0])\(times[0])", "Premium, \(amounts[1])\(times[1])"],
+                               "spoken labels retain both window names independently of visual headings")
+                    }
+                }
+            }
+        }
     }
 
     private static func testWeeklyPaceBadge() {

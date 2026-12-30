@@ -1799,6 +1799,17 @@ public struct CompactAllWidgetView: View {
         self.now = now
     }
 
+    nonisolated static func showsWindowHeadings(settings: WidgetDisplaySettings) -> Bool {
+        settings.showColumnHeaders && settings.windowLabelStyle != .hidden
+    }
+
+    nonisolated static func cellPresentation(_ reading: QuotaResetPlan.Window,
+                                             settings: WidgetDisplaySettings) -> (heading: String?, showsDetails: Bool) {
+        let heading = showsWindowHeadings(settings: settings) ? reading.distinguishingName : nil
+        let showsDetails = settings.showPercentageText || settings.showResetTime || reading.state != .current
+        return (heading, showsDetails)
+    }
+
     public var body: some View {
         let style = AllAccountsStyle(snapshot: snapshot, now: now, colorScheme: colorScheme, limit: 4)
         let nameWidth: CGFloat = 110
@@ -1830,8 +1841,7 @@ public struct CompactAllWidgetView: View {
 
     @ViewBuilder
     private func header(_ style: AllAccountsStyle, nameWidth: CGFloat) -> some View {
-        let showsLabels = style.settings.showColumnHeaders && style.settings.windowLabelStyle != .hidden
-        if let first = style.accounts.first, showsLabels {
+        if let first = style.accounts.first, Self.showsWindowHeadings(settings: style.settings) {
             HStack(spacing: 10) {
                 Text(style.summary ?? "")
                     .font(.system(size: 9.5, weight: .medium))
@@ -1874,8 +1884,9 @@ public struct CompactAllWidgetView: View {
 
     private func cell(_ reading: QuotaResetPlan.Window, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
         let s = style.settings
+        let presentation = Self.cellPresentation(reading, settings: s)
         return VStack(spacing: 0) {
-            if let name = reading.distinguishingName {
+            if let name = presentation.heading {
                 let heading = Text(name)
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(style.palette.muted)
@@ -1887,7 +1898,7 @@ public struct CompactAllWidgetView: View {
                 } else {
                     cellDetails(reading, of: account, style: style, heading: heading)
                 }
-            } else if s.showPercentageText || s.showResetTime || reading.state != .current {
+            } else if presentation.showsDetails {
                 cellDetails(reading, of: account, style: style)
             }
             style.bar(reading, of: account, height: 3)
