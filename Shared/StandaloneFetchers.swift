@@ -2003,12 +2003,44 @@ public enum StandaloneQuotaFetcher {
             let buckets: [Bucket]?
         }
 
+        enum Window: String {
+            case session = "5h"
+            case weekly = "weekly"
+
+            static func classify(window: String?, id: String?) -> Self? {
+                var claims = Set<Self>()
+                if let explicit = window?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !explicit.isEmpty {
+                    guard let identified = Self(rawValue: explicit) else { return nil }
+                    claims.insert(identified)
+                }
+                let tokens = (id ?? "").lowercased().split { !$0.isLetter && !$0.isNumber }
+                claims.formUnion(tokens.compactMap { Self(rawValue: String($0)) })
+                return claims.count == 1 ? claims.first : nil
+            }
+        }
+
         struct Bucket: Decodable {
-            let id: String?
-            let name: String?
-            let window: String?
-            let remaining_fraction: Double?
-            let reset_time: String?
+            let window: Window?
+            let remainingFraction: Double?
+            let resetTime: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, window
+                case remainingFraction = "remaining_fraction"
+                case resetTime = "reset_time"
+            }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                window = try? Window.classify(
+                    window: fields.decodeIfPresent(String.self, forKey: .window),
+                    id: fields.decodeIfPresent(String.self, forKey: .id)
+                )
+                // A malformed metric still counts toward this window's row total.
+                remainingFraction = try? fields.decode(Double.self, forKey: .remainingFraction)
+                resetTime = try? fields.decode(String.self, forKey: .resetTime)
+            }
         }
     }
 
@@ -2042,34 +2074,17 @@ public enum StandaloneQuotaFetcher {
                 arguments: ["usage", "--json"],
                 timeoutSeconds: 8.0
             ),
-               let decoded = try? JSONDecoder().decode(AgyUsageResponse.self, from: data),
-               let groups = decoded.command?.data?.groups {
-                // Prefer Gemini Models group (primary Antigravity quota), fallback to first group with buckets
-                let group = groups.first(where: { ($0.name ?? "").lowercased().contains("gemini") }) ?? groups.first
-                if let buckets = group?.buckets {
-                    let b5h = buckets.first(where: { $0.window == "5h" || ($0.id ?? "").contains("5h") })
-                    let bWk = buckets.first(where: { $0.window == "weekly" || ($0.id ?? "").contains("weekly") })
-
-                    let session = makeAgyWindow(label: "Session", shortWindow: "5h", defaultMins: 300, bucket: b5h, now: now)
-                    let weekly = makeAgyWindow(label: "Weekly", shortWindow: "7d", defaultMins: 10080, bucket: bWk, now: now)
-                    let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                    return ProviderFetchResult(
-                        provider: .antigravity,
-                        accountID: accountID,
-                        accountLabel: accountLabel,
-                        quota: ProviderQuota(
-                            provider: .antigravity,
-                            accountID: accountID,
-                            accountLabel: accountLabel,
-                            session: session,
-                            weekly: weekly,
-                            updatedAt: now
-                        ),
-                        source: .antigravityCLI,
-                        elapsedMs: ms,
-                        note: nil
-                    )
-                }
+               let quota = parseAntigravityCLIUsage(data, account: account, now: now) {
+                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+                return ProviderFetchResult(
+                    provider: .antigravity,
+                    accountID: accountID,
+                    accountLabel: accountLabel,
+                    quota: quota,
+                    source: .antigravityCLI,
+                    elapsedMs: ms,
+                    note: nil
+                )
             }
 
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
@@ -2085,6 +2100,34 @@ public enum StandaloneQuotaFetcher {
         }.value
     }
 
+    static func parseAntigravityCLIUsage(_ data: Data, account: ProviderAccount, now: Date) -> ProviderQuota? {
+        guard let decoded = try? JSONDecoder().decode(AgyUsageResponse.self, from: data),
+              let groups = decoded.command?.data?.groups else { return nil }
+
+        // Prefer Gemini Models group (primary Antigravity quota).
+        let group = groups.first(where: { ($0.name ?? "").lowercased().contains("gemini") }) ?? groups.first
+        guard let buckets = group?.buckets else { return nil }
+        var candidates: [AgyUsageResponse.Window: [AgyUsageResponse.Bucket]] = [:]
+        for bucket in buckets {
+            guard let window = bucket.window else { continue }
+            candidates[window, default: []].append(bucket)
+        }
+        func uniqueBucket(_ window: AgyUsageResponse.Window) -> AgyUsageResponse.Bucket? {
+            guard let matches = candidates[window], matches.count == 1 else { return nil }
+            return matches.first
+        }
+        let session = makeAgyWindow(label: "Session", shortWindow: "5h", defaultMins: 300, bucket: uniqueBucket(.session), now: now)
+        let weekly = makeAgyWindow(label: "Weekly", shortWindow: "7d", defaultMins: 10080, bucket: uniqueBucket(.weekly), now: now)
+        return ProviderQuota(
+            provider: .antigravity,
+            accountID: account.id,
+            accountLabel: account.isDefault ? nil : account.displayName,
+            session: session,
+            weekly: weekly,
+            updatedAt: now
+        )
+    }
+
     private static func makeAgyWindow(
         label: String,
         shortWindow: String,
@@ -2092,13 +2135,18 @@ public enum StandaloneQuotaFetcher {
         bucket: AgyUsageResponse.Bucket?,
         now: Date
     ) -> QuotaWindowMetrics {
-        let left = max(0, min(100, (bucket?.remaining_fraction ?? 1.0) * 100.0))
+        let fraction = bucket?.remainingFraction.flatMap { value in
+            value.isFinite && (0...1).contains(value) ? value : nil
+        }
+        let reset = bucket?.resetTime.flatMap(parseISO8601Date).flatMap {
+            QuotaWindowMetrics.isValidEpoch($0.timeIntervalSince1970, at: now) ? $0 : nil
+        }
         return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
             windowMinutes: defaultMins,
-            leftPercent: left,
-            resetsAt: bucket?.reset_time.flatMap(parseISO8601Date),
+            leftPercent: fraction.map { $0 * 100 } ?? 100,
+            resetsAt: fraction == nil ? nil : reset,
             now: now
         )
     }

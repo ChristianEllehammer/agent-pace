@@ -36,6 +36,7 @@ struct ResetEvidenceTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         try parseProviderEvidence()
+        try checkAntigravityCLIWindows()
         try await fetchPartialCodex(root)
         try await checkLedgerFailuresDuringCollection(root)
         try observeRefillsAndSafeRates(store(root, "refills"))
@@ -61,6 +62,92 @@ struct ResetEvidenceTests {
 
     private static func check(_ condition: Bool, _ message: String, line: Int = #line) throws {
         guard condition else { throw Failure(description: "Line \(line): \(message)") }
+    }
+
+    private static func checkAntigravityCLIWindows() throws {
+        let account = ProviderAccount.defaultAccount(for: .antigravity)
+        let now = t(0)
+        let sessionDue = now.addingTimeInterval(2 * 3600)
+        let weeklyDue = now.addingTimeInterval(3 * 86_400)
+        let sessionDate = ISO8601DateFormatter().string(from: sessionDue)
+        let weeklyDate = ISO8601DateFormatter().string(from: weeklyDue)
+        let session = #"{"window":"5h","remaining_fraction":0.25,"reset_time":"\#(sessionDate)"}"#
+        let weekly = #"{"id":"gemini-weekly","remaining_fraction":0.4,"reset_time":"\#(weeklyDate)"}"#
+
+        func group(_ name: String, _ rows: [String]) -> String {
+            #"{"name":"\#(name)","buckets":[\#(rows.joined(separator: ","))]}"#
+        }
+
+        func quota(_ groups: [String]) throws -> ProviderQuota {
+            let json = #"{"status":"ok","command":{"data":{"groups":[\#(groups.joined(separator: ","))]}}}"#
+            guard let reading = StandaloneQuotaFetcher.parseAntigravityCLIUsage(Data(json.utf8), account: account, now: now)
+            else { throw Failure(description: "A CLI read should survive with unknown windows") }
+            let snapshot = PaceSnapshot(generatedAt: now, providers: [account.id: reading])
+            let encoded = try SnapshotStore.encodeNormalized(snapshot)
+            guard let decoded = SnapshotStore.decodeNormalized(data: encoded, now: now)?.providers[account.id]
+            else { throw Failure(description: "Antigravity reading is missing from the normalized snapshot") }
+            try check(decoded == reading, "Normalization must preserve Antigravity windows and timing")
+            return decoded
+        }
+
+        func unknown(_ window: QuotaWindowMetrics) -> Bool {
+            window.leftPercent == 100 && window.resetsAt == nil
+        }
+
+        let ambiguous = [
+            #"{"window":"5h","id":"gemini-weekly","remaining_fraction":0.25,"reset_time":"\#(sessionDate)"}"#,
+            #"{"window":"weekly","id":"gemini-5h","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#,
+            #"{"id":"gemini-5h-weekly","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#,
+            #"{"window":"monthly","id":"gemini-5h","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#,
+            #"{"id":"gemini-15h-biweekly-5hour","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#
+        ]
+        for row in ambiguous {
+            let alone = try quota([group("Gemini Models", [row])])
+            try check(unknown(alone.session) && unknown(alone.weekly), "No window may use an ambiguous or unmatched identity")
+            let independent = try quota([group("Gemini Models", [row, weekly])])
+            try check(unknown(independent.session) && independent.weekly.leftPercent == 40
+                      && independent.weekly.resetsAt == weeklyDue, "A distinct valid weekly row must survive")
+        }
+
+        let badFractions = ["", #","remaining_fraction":null"#, #","remaining_fraction":-0.1"#,
+                            #","remaining_fraction":1.1"#, #","remaining_fraction":"0.25""#,
+                            #","remaining_fraction":false"#, #","remaining_fraction":"NaN""#]
+        for field in badFractions {
+            let invalid = #"{"window":"5h","reset_time":"\#(sessionDate)"\#(field)}"#
+            let reading = try quota([group("Gemini Models", [invalid, weekly])])
+            try check(unknown(reading.session) && reading.weekly.resetsAt == weeklyDue,
+                      "Missing or invalid fractions must lose their dates without erasing weekly usage")
+        }
+
+        let zero = #"{"window":" 5H ","id":"gemini_5h","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#
+        let malformed = #"{"window":"5h","remaining_fraction":"invalid","reset_time":"\#(sessionDate)"}"#
+        for second in [zero, malformed] {
+            for rows in [[session, second], [second, session]] {
+                let duplicate = try quota([group("Gemini Models", rows + [weekly])])
+                try check(unknown(duplicate.session) && duplicate.weekly.resetsAt == weeklyDue,
+                          "Duplicate session rows suppress that window regardless of row order or metric validity")
+            }
+        }
+        let anotherWeekly = #"{"window":"weekly","remaining_fraction":0,"reset_time":"\#(weeklyDate)"}"#
+        for rows in [[weekly, anotherWeekly], [anotherWeekly, weekly]] {
+            let duplicate = try quota([group("Gemini Models", rows + [session])])
+            try check(unknown(duplicate.weekly) && duplicate.session.resetsAt == sessionDue,
+                      "Duplicate weekly rows suppress only weekly regardless of row order")
+        }
+
+        let confirmed = try quota([group("Other Models", [session]), group("Gemini Models", [zero, weekly])])
+        try check(confirmed.session.leftPercent == 0 && confirmed.session.resetsAt == sessionDue
+                  && confirmed.weekly.leftPercent == 40 && confirmed.weekly.resetsAt == weeklyDue,
+                  "Agreeing markers preserve a real zero in the preferred Gemini group and an ID-only weekly row")
+        let undated = #"{"id":"gemini/5h","remaining_fraction":0.25,"reset_time":false}"#
+        let fallback = try quota([group("Other Models", [undated]), group("Another Group", [weekly])])
+        try check(fallback.session.leftPercent == 25 && fallback.session.resetsAt == nil && unknown(fallback.weekly),
+                  "Without Gemini, use the first group and preserve an ID-only valid fraction when its date is invalid")
+        let full = #"{"window":"weekly","remaining_fraction":1,"reset_time":"\#(weeklyDate)"}"#
+        let fullReading = try quota([group("Gemini Models", [session, full])])
+        try check(fullReading.session.leftPercent == 25 && fullReading.session.resetsAt == sessionDue
+                  && fullReading.weekly.leftPercent == 100 && fullReading.weekly.resetsAt == weeklyDue,
+                  "Preserve explicit windows and a valid full fraction with its date")
     }
 
     private static func store(_ root: URL, _ name: String) -> ResetHistoryStore {
