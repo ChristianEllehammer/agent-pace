@@ -1171,24 +1171,23 @@ public enum SnapshotStore {
               QuotaWindowMetrics.hasValidTiming(windowMinutes: dto.windowMinutes, resetEpoch: dto.resetsAtEpoch, at: now) else {
             return nil
         }
-        let resetsAt = dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) }
-        let clampedLeft = max(0, min(100, dto.leftPercent))
-        let clampedWindow = max(1, min(525_600, dto.windowMinutes))
-        let timeLeftPct: Double
-        if let resetsAt {
-            let total = Double(clampedWindow) * 60.0
-            let raw = (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0
-            timeLeftPct = raw.isFinite ? max(0, min(100, raw)) : 0
-        } else {
-            timeLeftPct = clampedLeft
+        let windowMinutes = min(525_600, dto.windowMinutes)
+        // Schema 1 cannot distinguish an undated full allowance from a reading
+        // that an older decoder normalized after seeing an invalid percentage.
+        let ambiguousFull = dto.leftPercent == 100 && dto.resetsAtEpoch == nil
+        if ambiguousFull || !(0...100).contains(dto.leftPercent) {
+            return QuotaWindowMetrics.make(
+                label: label, shortWindow: shortWindow, windowMinutes: windowMinutes,
+                leftPercent: 100, resetsAt: nil, now: now
+            ).markingUnknown()
         }
-        return QuotaWindowMetrics(
+        return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
-            leftPercent: clampedLeft,
-            timeLeftPercent: timeLeftPct,
-            resetsAt: resetsAt,
-            windowMinutes: clampedWindow
+            windowMinutes: windowMinutes,
+            leftPercent: dto.leftPercent,
+            resetsAt: dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) },
+            now: now
         )
     }
 

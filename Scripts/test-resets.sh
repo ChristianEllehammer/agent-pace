@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+CDPATH= cd -- "$(dirname "$0")/.."
 source Scripts/build-lock.sh
 
 for suite in "$@"; do
     case "$suite" in
-        evidence|forecast|advice|studio) ;;
+        evidence|forecast|advice|studio|widget|onboarding) ;;
         *)
-            printf 'Usage: %s [evidence|forecast|advice|studio ...]\n' "$0" >&2
+            printf 'Usage: %s [evidence|forecast|advice|studio|widget|onboarding ...]\n' "$0" >&2
             exit 2
             ;;
     esac
@@ -36,26 +36,48 @@ sources=(
     App/ResetAdvice.swift
 )
 
+compiler=(xcrun swiftc -j 2 -parse-as-library -enable-bare-slash-regex -module-cache-path "$build_dir/modules")
+
 if [[ $# -eq 0 ]]; then
-    set -- evidence forecast advice studio
+    set -- evidence forecast advice studio widget onboarding
 fi
 
 for suite in "$@"; do
     binary="$temp_dir/bin/test-reset-$suite"
+    if [[ "$suite" == onboarding ]]; then
+        onboarding_home="$(mktemp -d "$temp_dir/onboarding.XXXXXX")"
+        # Match Foundation's spelling for temporary paths under /var and /tmp.
+        onboarding_home="$(cd -P -- "$onboarding_home" && pwd -P)"
+        if [[ "$onboarding_home" == /private/* && "${onboarding_home#/private}" -ef "$onboarding_home" ]]; then
+            onboarding_home="${onboarding_home#/private}"
+        fi
+        binary="$temp_dir/bin/agentpace-onboarding-tests-${onboarding_home##*.}"
+    fi
     if [[ -L "$binary" ]]; then
         printf 'Refusing a symlinked test binary: %s\n' "$binary" >&2
         exit 1
     fi
     case "$suite" in
         evidence|forecast|advice)
-            xcrun swiftc -parse-as-library -enable-bare-slash-regex -module-cache-path "$build_dir/modules" \
-                "${sources[@]}" "Scripts/test-reset-$suite.swift" -o "$binary"
+            "${compiler[@]}" "${sources[@]}" "Scripts/test-reset-$suite.swift" -o "$binary"
             ;;
-        studio)
-            xcrun swiftc -j 6 -parse-as-library -enable-bare-slash-regex -D AGENTPACE_STUDIO_TESTS \
-                -module-cache-path "$build_dir/modules" Shared/{SnapshotModel,SnapshotStore,StandaloneFetchers,WidgetViews}.swift \
-                App/*.swift Scripts/test-reset-studio.swift -o "$binary"
+        widget)
+            "${compiler[@]}" Shared/{SnapshotModel,SnapshotStore,MobileQuotaService,WidgetViews}.swift \
+                Scripts/test-widget-reset-plan.swift -o "$binary"
+            ;;
+        studio|onboarding)
+            test_source="Scripts/test-reset-studio.swift"
+            if [[ "$suite" == onboarding ]]; then
+                test_source="Scripts/test-onboarding.swift"
+            fi
+            "${compiler[@]}" -D AGENTPACE_STUDIO_TESTS \
+                Shared/{SnapshotModel,SnapshotStore,StandaloneFetchers,WidgetViews}.swift \
+                App/*.swift "$test_source" -o "$binary"
             ;;
     esac
-    TMPDIR="$temp_dir/fixtures" "$binary"
+    if [[ "$suite" == onboarding ]]; then
+        TMPDIR="$temp_dir/fixtures" CFFIXED_USER_HOME="$onboarding_home" "$binary"
+    else
+        TMPDIR="$temp_dir/fixtures" "$binary"
+    fi
 done

@@ -941,6 +941,8 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     public let timeLeftPercent: Double    // 0...100
     public let resetsAt: Date?
     public let windowMinutes: Int
+    /// The window has no reliable percentage, independently of its sibling.
+    private(set) var isUnknown = false
 
     static func isValidEpoch(_ epoch: Double, at now: Date) -> Bool {
         let latest = min(Double(Int32.max), now.timeIntervalSince1970 + 5 * 366 * 86_400)
@@ -967,6 +969,12 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         self.timeLeftPercent = timeLeftPercent.isFinite ? max(0, min(100, timeLeftPercent)) : 0
         self.resetsAt = resetsAt
         self.windowMinutes = windowMinutes
+    }
+
+    func markingUnknown() -> QuotaWindowMetrics {
+        var metrics = self
+        metrics.isUnknown = true
+        return metrics
     }
 
     /// Builds window metrics with even-burn time-left derived from the reset date.
@@ -1172,6 +1180,69 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         paceDelta(at: now, schedule: schedule) < -10 && leftPercent < 60
     }
 
+    struct ObservedDepletionForecast {
+        let depletionAt: Date?
+        let paceDelta: Int
+
+        func summary(at displayDate: Date) -> String? {
+            if let depletionAt {
+                let remaining = depletionAt.timeIntervalSince(displayDate)
+                guard remaining > 0 else { return nil }
+                let countdown = remaining < 60 ? "under 1m" : QuotaWindowMetrics.formatDuration(remaining)
+                if paceDelta < -3 {
+                    return "\(-paceDelta)% deficit · Runs out in \(countdown)"
+                }
+                return "Runs out in \(countdown)"
+            }
+            return paceDelta > 3 ? "\(paceDelta)% reserve · Lasts until reset" : "On pace · Lasts until reset"
+        }
+    }
+
+    /// Projects from the one cumulative reading at its observation time. Rendering
+    /// it later changes the countdown, without incorporating any unobserved usage.
+    func observedDepletionForecast(at observedAt: Date, schedule: PaceScheduleMode) -> ObservedDepletionForecast? {
+        guard let reset = resetsAt,
+              Self.hasValidTiming(windowMinutes: windowMinutes, resetEpoch: reset.timeIntervalSince1970, at: observedAt),
+              leftPercent > 0.5, leftPercent < 100 else { return nil }
+        let duration = Double(windowMinutes) * 60
+        let start = reset.addingTimeInterval(-duration)
+        guard observedAt > start, observedAt < reset else { return nil }
+
+        let workdaysOnly = schedule == .workdays5 && isWeeklyWindow
+        // The schedule helper is bounded to 40 day segments. Do not extrapolate
+        // a workday rate from an incomplete duration.
+        if workdaysOnly && duration > 39 * 86_400 { return nil }
+        let total = workdaysOnly ? Self.workdaySeconds(from: start, to: reset) : duration
+        let elapsed = workdaysOnly ? Self.workdaySeconds(from: start, to: observedAt) : observedAt.timeIntervalSince(start)
+        guard total > 60, elapsed >= 60, elapsed > total * 0.015 else { return nil }
+        let delta = Int((leftPercent - (1 - elapsed / total) * 100).rounded())
+        let usagePerSecond = (100 - leftPercent) / elapsed
+        let secondsToDeplete = leftPercent / usagePerSecond
+        guard secondsToDeplete < total - elapsed else {
+            return ObservedDepletionForecast(depletionAt: nil, paceDelta: delta)
+        }
+        let depletion = workdaysOnly
+            ? Self.workdayDeadline(from: observedAt, through: reset, afterWorkSeconds: secondsToDeplete)
+            : observedAt.addingTimeInterval(secondsToDeplete)
+        return ObservedDepletionForecast(depletionAt: depletion, paceDelta: delta)
+    }
+
+    private static func workdayDeadline(from start: Date, through end: Date, afterWorkSeconds seconds: TimeInterval) -> Date {
+        // Work time is monotonic. Find the first wall-clock instant that reaches
+        // the projected consumption, skipping weekends without altering the rate.
+        var lower = start
+        var upper = end
+        while upper.timeIntervalSince(lower) > 0.25 {
+            let middle = lower.addingTimeInterval(upper.timeIntervalSince(lower) / 2)
+            if workdaySeconds(from: start, to: middle) < seconds {
+                lower = middle
+            } else {
+                upper = middle
+            }
+        }
+        return upper
+    }
+
     private static func formatDuration(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite,
               let totalMinutes = Int(exactly: (max(60, seconds) / 60).rounded(.down)) else { return "--" }
@@ -1248,8 +1319,13 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         self.accountID = accountID ?? provider.rawValue
         let trimmedLabel = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.accountLabel = (trimmedLabel?.isEmpty ?? true) ? nil : trimmedLabel
-        self.session = session
-        self.weekly = weekly
+        // Live Antigravity uses the same undated 100% placeholder as saved snapshots.
+        func normalized(_ window: QuotaWindowMetrics) -> QuotaWindowMetrics {
+            guard provider == .antigravity, window.leftPercent == 100, window.resetsAt == nil else { return window }
+            return window.markingUnknown()
+        }
+        self.session = normalized(session)
+        self.weekly = normalized(weekly)
         self.updatedAt = updatedAt
     }
 
@@ -1288,9 +1364,12 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         return hours < 48 ? "\(hours)h old" : "\(hours / 24)d old"
     }
 
-    /// A window that has reset since the reading was taken has an unknown level, not a full one.
+    /// Whether a window has a usable quota level at the given date.
     public func isKnown(_ window: QuotaWindowMetrics, at now: Date) -> Bool {
+        guard !window.isUnknown else { return false }
         if let resetsAt = window.resetsAt { return resetsAt > now }
+        // Antigravity uses an undated 100% as the missing bucket marker.
+        if provider == .antigravity && window.leftPercent == 100 { return false }
         return staleAge(at: now) == nil
     }
 

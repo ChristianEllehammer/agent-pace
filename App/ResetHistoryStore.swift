@@ -152,7 +152,7 @@ struct ResetHistoryStore: Sendable {
     }
 
     func recordManualGrant(in scope: ResetScope, id: UUID, coverage: ResetCoverage, expiry: ResetExpiry,
-                           grantedAt: Date, now: Date = Date()) throws -> ResetCredit {
+                           grantedAt: Date, now: Date = Date(), confirmedDuplicateID: String? = nil) throws -> ResetCredit {
         guard grantedAt <= now, expiry.date.map({ $0 > grantedAt }) ?? true else {
             throw ResetHistoryError.invalidEvidence
         }
@@ -160,8 +160,17 @@ struct ResetHistoryStore: Sendable {
             try Self.validateActive(scope: scope, in: profile)
             let knownAt = max(now, profile.touchedAt)
             return try profile.editHistory(scope) {
-                try $0.recordGrant(id: id, coverage: coverage, expiry: expiry, grantedAt: grantedAt, recordedAt: knownAt)
+                try $0.recordGrant(id: id, coverage: coverage, expiry: expiry, grantedAt: grantedAt, recordedAt: knownAt,
+                                   confirmedDuplicateID: confirmedDuplicateID)
             }
+        }
+    }
+
+    func correctClaudeGrantExpiry(in scope: ResetScope, credit: ResetCredit, to expiry: ResetExpiry,
+                                  now: Date = Date()) throws {
+        try update(scope.profile, at: now) { profile in
+            try Self.validateActive(scope: scope, in: profile)
+            try profile.editHistory(scope) { try $0.correctClaudeGrantExpiry(credit, to: expiry) }
         }
     }
 

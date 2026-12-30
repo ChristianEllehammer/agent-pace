@@ -1,3 +1,4 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 import Security
@@ -443,29 +444,21 @@ public enum MobileQuotaService {
         guard let rateLimit = json["rate_limit"] as? [String: Any] else {
             throw MobileQuotaError.invalidResponse
         }
-        let primary = rateLimit["primary_window"] as? [String: Any]
-        let secondary = rateLimit["secondary_window"] as? [String: Any]
-        guard let session = makeCodexWindow(
-            label: "Session",
-            shortWindow: "5h",
-            defaultMins: 300,
-            window: primary,
-            now: now
-        ),
-        let weekly = makeCodexWindow(
-            label: "Weekly",
-            shortWindow: "7d",
-            defaultMins: 10_080,
-            window: secondary,
-            now: now
-        ) else {
+        guard let quota = parseCodexUsage(rateLimit, now: now) else {
             throw MobileQuotaError.invalidResponse
         }
+        return quota
+    }
+
+    static func parseCodexUsage(_ rateLimit: [String: Any], now: Date) -> ProviderQuota? {
+        let primary = rateLimit["primary_window"] as? [String: Any]
+        let secondary = rateLimit["secondary_window"] as? [String: Any]
+        guard primary != nil || secondary != nil else { return nil }
         return ProviderQuota(
             provider: .codex,
             accountID: TrackedProvider.codex.rawValue,
-            session: session,
-            weekly: weekly,
+            session: makeCodexWindow(label: "Session", shortWindow: "5h", defaultMins: 300, window: primary, now: now),
+            weekly: makeCodexWindow(label: "Weekly", shortWindow: "7d", defaultMins: 10_080, window: secondary, now: now),
             updatedAt: now
         )
     }
@@ -476,18 +469,18 @@ public enum MobileQuotaService {
         defaultMins: Int,
         window: [String: Any]?,
         now: Date
-    ) -> QuotaWindowMetrics? {
-        guard let window else { return nil }
-        let used = number(window["used_percent"]) ?? 0
-        let left = max(0, min(100, 100.0 - used))
-        let seconds = number(window["limit_window_seconds"]).map { Int($0) }
-        let mins = number(window["window_duration_mins"]).map { Int($0) } ?? seconds.map { max(1, $0 / 60) } ?? defaultMins
-        return QuotaWindowMetrics.make(
+    ) -> QuotaWindowMetrics {
+        let maxMinutes = Double(366 * 24 * 60)
+        let seconds = usageNumber(window?["limit_window_seconds"], in: 1...(maxMinutes * 60))
+        let minutes = usageNumber(window?["window_duration_mins"], in: 1...maxMinutes)
+            ?? seconds.map { max(1, $0 / 60) } ?? Double(defaultMins)
+        let reset = usageNumber(window?["reset_at"], in: 1...Double(Int32.max))
+        return usageWindow(
             label: label,
             shortWindow: shortWindow,
-            windowMinutes: mins,
-            leftPercent: left,
-            resetsAt: number(window["reset_at"]).map { Date(timeIntervalSince1970: $0) },
+            minutes: Int(minutes),
+            left: usageNumber(window?["used_percent"], in: 0...100).map { 100 - $0 },
+            reset: reset.map { Date(timeIntervalSince1970: $0) },
             now: now
         )
     }
@@ -626,19 +619,17 @@ public enum MobileQuotaService {
         let fiveHour = json["five_hour"] as? [String: Any]
         let sevenDay = json["seven_day"] as? [String: Any]
         guard fiveHour != nil || sevenDay != nil else { return nil }
-        return makeClaudeQuota(fiveHour: fiveHour, sevenDay: sevenDay, now: now)
+        return parseClaudeUsage(fiveHour: fiveHour, sevenDay: sevenDay, now: now)
     }
 
-    private static func makeClaudeQuota(fiveHour: [String: Any]?, sevenDay: [String: Any]?, now: Date) -> ProviderQuota {
+    static func parseClaudeUsage(fiveHour: [String: Any]?, sevenDay: [String: Any]?, now: Date) -> ProviderQuota {
         func window(_ bucket: [String: Any]?, label: String, shortWindow: String, mins: Int) -> QuotaWindowMetrics {
-            let used = number(bucket?["utilization"]) ?? 0
-            let left = max(0, min(100, 100.0 - used))
-            return QuotaWindowMetrics.make(
+            usageWindow(
                 label: label,
                 shortWindow: shortWindow,
-                windowMinutes: mins,
-                leftPercent: left,
-                resetsAt: (bucket?["resets_at"] as? String).flatMap(parseAgentPaceISO8601Date),
+                minutes: mins,
+                left: usageNumber(bucket?["utilization"], in: 0...100).map { 100 - $0 },
+                reset: (bucket?["resets_at"] as? String).flatMap(parseAgentPaceISO8601Date),
                 now: now
             )
         }
@@ -807,18 +798,43 @@ public enum MobileQuotaService {
               !groups.isEmpty else { return nil }
         let group = groups.first(where: { (stringValue($0["displayName"]) ?? "").lowercased().contains("gemini") }) ?? groups[0]
         guard let buckets = group["buckets"] as? [[String: Any]] else { return nil }
-        let sessionBucket = buckets.first(where: {
-            let window = (stringValue($0["window"]) ?? "").lowercased()
-            let id = (stringValue($0["bucketId"]) ?? stringValue($0["bucket_id"]) ?? "").lowercased()
-            return window == "5h" || id.contains("5h")
-        })
-        let weeklyBucket = buckets.first(where: {
-            let window = (stringValue($0["window"]) ?? "").lowercased()
-            let id = (stringValue($0["bucketId"]) ?? stringValue($0["bucket_id"]) ?? "").lowercased()
-            return window == "weekly" || id.contains("weekly")
-        })
-        let session = makeAntigravityWindow(label: "Session", shortWindow: "5h", mins: 300, bucket: sessionBucket, now: now)
-        let weekly = makeAntigravityWindow(label: "Weekly", shortWindow: "7d", mins: 10_080, bucket: weeklyBucket, now: now)
+        return parseAntigravityUsage(buckets, now: now)
+    }
+
+    private enum AntigravityWindow: String {
+        case session = "5h"
+        case weekly = "weekly"
+
+        static func classify(_ bucket: [String: Any]) -> Self? {
+            var claims = Set<Self>()
+            if let rawWindow = bucket["window"] as? String {
+                let window = rawWindow.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !window.isEmpty {
+                    guard let explicit = Self(rawValue: window) else { return nil }
+                    claims.insert(explicit)
+                }
+            }
+            for key in ["bucketId", "bucket_id"] {
+                guard let identifier = bucket[key] as? String else { continue }
+                let tokens = identifier.lowercased().split { !$0.isLetter && !$0.isNumber }
+                claims.formUnion(tokens.compactMap { Self(rawValue: String($0)) })
+            }
+            return claims.count == 1 ? claims.first : nil
+        }
+    }
+
+    static func parseAntigravityUsage(_ buckets: [[String: Any]], now: Date) -> ProviderQuota {
+        var candidates: [AntigravityWindow: [[String: Any]]] = [:]
+        for bucket in buckets {
+            guard let window = AntigravityWindow.classify(bucket) else { continue }
+            candidates[window, default: []].append(bucket)
+        }
+        func uniqueBucket(_ window: AntigravityWindow) -> [String: Any]? {
+            guard let matches = candidates[window], matches.count == 1 else { return nil }
+            return matches.first
+        }
+        let session = makeAntigravityWindow(label: "Session", shortWindow: "5h", mins: 300, bucket: uniqueBucket(.session), now: now)
+        let weekly = makeAntigravityWindow(label: "Weekly", shortWindow: "7d", mins: 10_080, bucket: uniqueBucket(.weekly), now: now)
         return ProviderQuota(
             provider: .antigravity,
             accountID: TrackedProvider.antigravity.rawValue,
@@ -835,16 +851,49 @@ public enum MobileQuotaService {
         bucket: [String: Any]?,
         now: Date
     ) -> QuotaWindowMetrics {
-        let fraction = number(bucket?["remainingFraction"]) ?? number(bucket?["remaining_fraction"]) ?? 1.0
-        let left = max(0, min(100, fraction * 100.0))
-        return QuotaWindowMetrics.make(
+        func reset(_ key: String) -> Date? {
+            guard let raw = stringValue(bucket?[key]),
+                  let date = parseAgentPaceISO8601Date(raw),
+                  QuotaWindowMetrics.isValidEpoch(date.timeIntervalSince1970, at: now) else { return nil }
+            return date
+        }
+
+        let fraction = reconcileAliases(
+            usageNumber(bucket?["remainingFraction"], in: 0...1),
+            usageNumber(bucket?["remaining_fraction"], in: 0...1)
+        )
+        return usageWindow(
             label: label,
             shortWindow: shortWindow,
-            windowMinutes: mins,
-            leftPercent: left,
-            resetsAt: (stringValue(bucket?["resetTime"]) ?? stringValue(bucket?["reset_time"]))
-                .flatMap(parseAgentPaceISO8601Date),
+            minutes: mins,
+            left: fraction.map { $0 * 100 },
+            reset: reconcileAliases(reset("resetTime"), reset("reset_time")),
             now: now
+        )
+    }
+
+    private static func reconcileAliases<Value: Equatable>(_ first: Value?, _ second: Value?) -> Value? {
+        if let first, let second, first != second { return nil }
+        return first ?? second
+    }
+
+    private static func usageNumber(_ raw: Any?, in range: ClosedRange<Double>) -> Double? {
+        if let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+        guard let value = number(raw), value.isFinite, range.contains(value) else { return nil }
+        return value
+    }
+
+    private static func usageWindow(
+        label: String, shortWindow: String, minutes: Int, left: Double?, reset: Date?, now: Date
+    ) -> QuotaWindowMetrics {
+        // The snapshot already represents an unknown bucket as 100% without a reset.
+        // Preserve the date only when there was a valid usage reading.
+        let validReset = reset.flatMap {
+            QuotaWindowMetrics.isValidEpoch($0.timeIntervalSince1970, at: now) ? $0 : nil
+        }
+        return QuotaWindowMetrics.make(
+            label: label, shortWindow: shortWindow, windowMinutes: minutes,
+            leftPercent: left ?? 100, resetsAt: left == nil ? nil : validReset, now: now
         )
     }
 

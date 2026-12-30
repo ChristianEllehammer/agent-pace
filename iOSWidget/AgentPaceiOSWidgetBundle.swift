@@ -117,7 +117,7 @@ struct IOSPaceTickBarsWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("01 · Pace-Tick Bars")
-        .description("Remaining %, even-pace tick, and reset countdown.")
+        .description("Remaining quota, reset times, and an even-use budget.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -133,7 +133,7 @@ struct IOSDualSplitTilesWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("02 · Monochrome Split")
-        .description("Two-column monochrome layout with session and weekly percentages and reset times.")
+        .description("Two-column monochrome quota and reset plan.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -149,7 +149,7 @@ struct IOSNativeTwinRingsWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("03 · Native Twin Rings")
-        .description("Circular gauges with an even-pace dot on each ring.")
+        .description("Circular quota gauges and the tighter limit’s budget.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -165,7 +165,7 @@ struct IOSCountdownTimelineWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("08 · Countdown Timeline")
-        .description("Shows reset countdowns first, along with remaining quota and pace.")
+        .description("Scheduled resets, remaining quota, and how much to budget until reset.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -179,7 +179,7 @@ struct IOSCompactAllWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("09 · Raycast Matrix")
-        .description("Four named accounts with both limits, reset times, and pace bars.")
+        .description("See up to four accounts with their limits, resets, and budgets.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -193,7 +193,7 @@ struct IOSLargeAllWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("10 · Raycast Matrix Large")
-        .description("Up to five accounts with both limits, reset times, and whether each one lasts until its reset.")
+        .description("See up to five accounts with their limits, resets, and budgets.")
         .supportedFamilies([.systemLarge])
         .contentMarginsDisabled()
     }
@@ -207,7 +207,7 @@ struct IOSLockScreenWidget: Widget {
                 .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("Lock Screen Pace")
-        .description("Session and weekly pace on your iPhone Lock Screen.")
+        .description("Quota and what to do before the next reset on your Lock Screen.")
         .supportedFamilies([.accessoryRectangular, .accessoryCircular])
     }
 }
@@ -217,10 +217,10 @@ private struct LockScreenEntryView: View {
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        quotaWidgetContent(entry.quota) { quota in
+        quotaWidgetContent(entry.quota, compact: family == .accessoryCircular) { quota in
             switch family {
             case .accessoryCircular:
-                LockScreenCircularWidgetView(quota: quota, settings: entry.settings)
+                LockScreenCircularWidgetView(quota: quota, now: entry.date, settings: entry.settings)
             default:
                 LockScreenRectangularWidgetView(quota: quota, now: entry.date, settings: entry.settings)
             }

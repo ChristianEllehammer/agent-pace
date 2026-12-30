@@ -12,6 +12,9 @@ import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parent
+GIT_LOCAL_ENV_VARS = subprocess.check_output(
+    ["git", "rev-parse", "--local-env-vars"], text=True,
+).split()
 MOCK_TOOL = """#!/usr/bin/env python3
 import json
 import os
@@ -71,6 +74,19 @@ elif tool.startswith("test-reset-"):
         binary = Path(sys.argv[0])
         binary.unlink()
         binary.symlink_to(os.environ["MOCK_LINK_BINARY"])
+elif tool.startswith("agentpace-onboarding-tests-"):
+    configured_home = os.environ["CFFIXED_USER_HOME"]
+    home = Path(configured_home).resolve()
+    fixtures = Path(os.environ["TMPDIR"]).resolve()
+    expected_home = str(home)
+    if expected_home.startswith(("/private/var/", "/private/tmp/")):
+        expected_home = expected_home.removeprefix("/private")
+    if configured_home != expected_home:
+        sys.exit("onboarding home is not a normalized path")
+    if not home.is_dir() or home.parent != fixtures.parent or home == fixtures or any(home.iterdir()):
+        sys.exit("onboarding home is not a fresh sibling of the fixtures folder")
+    (home / "preferences").touch()
+    print(f"{tool} {home}")
 elif tool == "getconf" and args == ["DARWIN_USER_TEMP_DIR"]:
     print(os.environ["MOCK_USER_TEMP"])
 elif tool == "xcrun" and args[0] == "swiftc":
@@ -140,7 +156,11 @@ class BuildFolders(unittest.TestCase):
             "PATH": f"{mock_bin}:{os.environ['PATH']}",
             "TMPDIR": str(self.root / "tmp"),
             "MOCK_USER_TEMP": str(self.root / "tmp"),
+            # Scratch checkouts can live under the real repository when TMPDIR is local.
+            "GIT_CEILING_DIRECTORIES": str(self.root.resolve()),
         }
+        for name in GIT_LOCAL_ENV_VARS:
+            self.env.pop(name, None)
         self.env.pop("XCODE_XCCONFIG_FILE", None)
         self.worktree = self.fixture("review checkout")
 
@@ -199,6 +219,37 @@ class BuildFolders(unittest.TestCase):
     def assert_busy(self, *args, cwd=None):
         result = self.run_helper(*args, cwd=cwd, expect=1)
         self.assertIn("Build folder is busy", result.stderr)
+
+    def test_relative_helpers_ignore_cdpath(self):
+        shadow = self.fixture("shadow checkout")
+        for scenario, cdpath in (("dot", "."), ("shadow", str(shadow))):
+            for script, action, call_log in (
+                ("dev-headless.sh", "surfaces", "headless/calls"),
+                ("test-resets.sh", "evidence", "reset-tests/modules/calls"),
+            ):
+                with self.subTest(script=script, scenario=scenario):
+                    checkout = self.fixture(f"{scenario} {script}")
+                    result = subprocess.run(
+                        [f"Scripts/{script}", action], cwd=checkout,
+                        env={**self.env, "CDPATH": cdpath}, text=True,
+                        capture_output=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse((shadow / "build").exists(), "helper built in the shadow checkout")
+                    lines = result.stdout.splitlines()
+                    if script == "dev-headless.sh":
+                        self.assertEqual(len(lines), 3, result.stdout)
+                        self.assertTrue(lines[0].startswith("Building AgentPace "), result.stdout)
+                        self.assertTrue(lines[1].startswith("Built "), result.stdout)
+                        self.assertEqual(lines[2], "synthetic-surface")
+                        expected_call = "build\n"
+                    else:
+                        self.assertEqual(len(lines), 1, result.stdout)
+                        fixtures = Path(lines[0])
+                        self.assertEqual(fixtures.name, "fixtures")
+                        self.assertEqual(fixtures.parent.parent, Path(self.env["TMPDIR"]))
+                        expected_call = "compile\n"
+                    self.assertEqual((checkout / "build" / call_log).read_text(), expected_call)
 
     def test_repeat_and_refresh(self):
         tree = self.worktree / "build"
@@ -419,6 +470,21 @@ class BuildFolders(unittest.TestCase):
         result = self.run_helper("dev-headless.sh", "build", expect=1)
         self.assertIn("Refusing a symlinked build directory", result.stderr)
         self.assertEqual(list(other.iterdir()), [])
+
+    def test_reset_tests_include_widget_and_onboarding_with_fresh_homes(self):
+        run = self.run_helper("test-resets.sh", TMPDIR=f"{self.env['TMPDIR']}/").stdout.splitlines()
+        self.assertEqual(len(run), 6)
+        self.assertTrue(run[-1].startswith("agentpace-onboarding-tests-"))
+        widget = self.run_helper("test-resets.sh", "widget").stdout.splitlines()
+        self.assertEqual(len(widget), 1)
+        self.assertEqual(Path(widget[0]).name, "fixtures")
+        repeated = self.run_helper("test-resets.sh", "onboarding", "onboarding").stdout.splitlines()
+        self.assertEqual(len(repeated), 2)
+        names, homes = zip(*(line.split(" ", 1) for line in repeated))
+        self.assertNotEqual(*names)
+        self.assertNotEqual(*homes)
+        for home in homes:
+            self.assertFalse(Path(home).exists())
 
     def test_reset_tests_refuse_to_write_through_binary_symlink(self):
         target = self.root / "other-binary"

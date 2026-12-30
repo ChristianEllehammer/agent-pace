@@ -36,6 +36,7 @@ struct ResetEvidenceTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         try parseProviderEvidence()
+        try checkAntigravityCLIWindows()
         try await fetchPartialCodex(root)
         try await checkLedgerFailuresDuringCollection(root)
         try observeRefillsAndSafeRates(store(root, "refills"))
@@ -49,6 +50,9 @@ struct ResetEvidenceTests {
         try checkClaudeStatusLineWindows(root)
         try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
+        try assistClaudeGrantRecording(store(root, "claude-grants"))
+        try checkClaudeGrantWithChangedDeadline(store(root, "claude-changed-deadline"))
+        try checkClaudeGrantExpiryCombinations(root)
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
         try checkStorage(root)
         try roundTripForecast(root)
@@ -58,6 +62,92 @@ struct ResetEvidenceTests {
 
     private static func check(_ condition: Bool, _ message: String, line: Int = #line) throws {
         guard condition else { throw Failure(description: "Line \(line): \(message)") }
+    }
+
+    private static func checkAntigravityCLIWindows() throws {
+        let account = ProviderAccount.defaultAccount(for: .antigravity)
+        let now = t(0)
+        let sessionDue = now.addingTimeInterval(2 * 3600)
+        let weeklyDue = now.addingTimeInterval(3 * 86_400)
+        let sessionDate = ISO8601DateFormatter().string(from: sessionDue)
+        let weeklyDate = ISO8601DateFormatter().string(from: weeklyDue)
+        let session = #"{"window":"5h","remaining_fraction":0.25,"reset_time":"\#(sessionDate)"}"#
+        let weekly = #"{"id":"gemini-weekly","remaining_fraction":0.4,"reset_time":"\#(weeklyDate)"}"#
+
+        func group(_ name: String, _ rows: [String]) -> String {
+            #"{"name":"\#(name)","buckets":[\#(rows.joined(separator: ","))]}"#
+        }
+
+        func quota(_ groups: [String]) throws -> ProviderQuota {
+            let json = #"{"status":"ok","command":{"data":{"groups":[\#(groups.joined(separator: ","))]}}}"#
+            guard let reading = StandaloneQuotaFetcher.parseAntigravityCLIUsage(Data(json.utf8), account: account, now: now)
+            else { throw Failure(description: "A CLI read should survive with unknown windows") }
+            let snapshot = PaceSnapshot(generatedAt: now, providers: [account.id: reading])
+            let encoded = try SnapshotStore.encodeNormalized(snapshot)
+            guard let decoded = SnapshotStore.decodeNormalized(data: encoded, now: now)?.providers[account.id]
+            else { throw Failure(description: "Antigravity reading is missing from the normalized snapshot") }
+            try check(decoded == reading, "Normalization must preserve Antigravity windows and timing")
+            return decoded
+        }
+
+        func unknown(_ window: QuotaWindowMetrics) -> Bool {
+            window.leftPercent == 100 && window.resetsAt == nil
+        }
+
+        let ambiguous = [
+            #"{"window":"5h","id":"gemini-weekly","remaining_fraction":0.25,"reset_time":"\#(sessionDate)"}"#,
+            #"{"window":"weekly","id":"gemini-5h","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#,
+            #"{"id":"gemini-5h-weekly","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#,
+            #"{"window":"monthly","id":"gemini-5h","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#,
+            #"{"id":"gemini-15h-biweekly-5hour","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#
+        ]
+        for row in ambiguous {
+            let alone = try quota([group("Gemini Models", [row])])
+            try check(unknown(alone.session) && unknown(alone.weekly), "No window may use an ambiguous or unmatched identity")
+            let independent = try quota([group("Gemini Models", [row, weekly])])
+            try check(unknown(independent.session) && independent.weekly.leftPercent == 40
+                      && independent.weekly.resetsAt == weeklyDue, "A distinct valid weekly row must survive")
+        }
+
+        let badFractions = ["", #","remaining_fraction":null"#, #","remaining_fraction":-0.1"#,
+                            #","remaining_fraction":1.1"#, #","remaining_fraction":"0.25""#,
+                            #","remaining_fraction":false"#, #","remaining_fraction":"NaN""#]
+        for field in badFractions {
+            let invalid = #"{"window":"5h","reset_time":"\#(sessionDate)"\#(field)}"#
+            let reading = try quota([group("Gemini Models", [invalid, weekly])])
+            try check(unknown(reading.session) && reading.weekly.resetsAt == weeklyDue,
+                      "Missing or invalid fractions must lose their dates without erasing weekly usage")
+        }
+
+        let zero = #"{"window":" 5H ","id":"gemini_5h","remaining_fraction":0,"reset_time":"\#(sessionDate)"}"#
+        let malformed = #"{"window":"5h","remaining_fraction":"invalid","reset_time":"\#(sessionDate)"}"#
+        for second in [zero, malformed] {
+            for rows in [[session, second], [second, session]] {
+                let duplicate = try quota([group("Gemini Models", rows + [weekly])])
+                try check(unknown(duplicate.session) && duplicate.weekly.resetsAt == weeklyDue,
+                          "Duplicate session rows suppress that window regardless of row order or metric validity")
+            }
+        }
+        let anotherWeekly = #"{"window":"weekly","remaining_fraction":0,"reset_time":"\#(weeklyDate)"}"#
+        for rows in [[weekly, anotherWeekly], [anotherWeekly, weekly]] {
+            let duplicate = try quota([group("Gemini Models", rows + [session])])
+            try check(unknown(duplicate.weekly) && duplicate.session.resetsAt == sessionDue,
+                      "Duplicate weekly rows suppress only weekly regardless of row order")
+        }
+
+        let confirmed = try quota([group("Other Models", [session]), group("Gemini Models", [zero, weekly])])
+        try check(confirmed.session.leftPercent == 0 && confirmed.session.resetsAt == sessionDue
+                  && confirmed.weekly.leftPercent == 40 && confirmed.weekly.resetsAt == weeklyDue,
+                  "Agreeing markers preserve a real zero in the preferred Gemini group and an ID-only weekly row")
+        let undated = #"{"id":"gemini/5h","remaining_fraction":0.25,"reset_time":false}"#
+        let fallback = try quota([group("Other Models", [undated]), group("Another Group", [weekly])])
+        try check(fallback.session.leftPercent == 25 && fallback.session.resetsAt == nil && unknown(fallback.weekly),
+                  "Without Gemini, use the first group and preserve an ID-only valid fraction when its date is invalid")
+        let full = #"{"window":"weekly","remaining_fraction":1,"reset_time":"\#(weeklyDate)"}"#
+        let fullReading = try quota([group("Gemini Models", [session, full])])
+        try check(fullReading.session.leftPercent == 25 && fullReading.session.resetsAt == sessionDue
+                  && fullReading.weekly.leftPercent == 100 && fullReading.weekly.resetsAt == weeklyDue,
+                  "Preserve explicit windows and a valid full fraction with its date")
     }
 
     private static func store(_ root: URL, _ name: String) -> ResetHistoryStore {
@@ -846,6 +936,149 @@ struct ResetEvidenceTests {
         try await store.recordAfterQuotaRefresh(fromLog, for: codex, preferences: preferences,
                                                at: t(400), force: false, readCodex: { _, _ in nil })
         try check(try evidence(store, at: t(400)).providerCredits == .unavailable(checkedAt: t(400)), "Failure after a previously known count is unavailable")
+    }
+
+    private static func assistClaudeGrantRecording(_ store: ResetHistoryStore) throws {
+        let other = ProviderAccount(id: "synthetic-second-claude", provider: .claude)
+        let first = try store.configureClaudeAccount(claude, plan: .max, at: time)
+        let second = try store.configureClaudeAccount(other, plan: .max, at: time)
+        let empty = try evidence(store, at: time, account: claude)
+        try check(empty.providerCredits == .manualOnly && empty.manualCredits(at: time).isEmpty,
+                  "No local records leaves the Claude balance unknown")
+        try check(try evidence(store, at: time, account: claude, allowed: false).providerCredits == .manualOnly,
+                  "Manual evidence is independent of credential access")
+
+        let id = UUID()
+        let initial = try store.recordManualGrant(in: first, id: id, coverage: .weekly, expiry: .unknown,
+                                                  grantedAt: t(60), now: t(60))
+        do {
+            _ = try store.recordManualGrant(in: first, id: UUID(), coverage: .weekly, expiry: .none,
+                                            grantedAt: t(62), now: t(62))
+            throw Failure(description: "Overlapping entry was saved without confirmation")
+        } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+            try check(match == initial, "Duplicate prompt identifies the existing record for correction")
+        }
+        let otherCredit = try store.recordManualGrant(in: second, id: UUID(), coverage: .weekly, expiry: .unknown,
+                                                      grantedAt: t(62), now: t(62))
+        do {
+            try store.correctClaudeGrantExpiry(in: second, credit: initial, to: .none, now: t(90))
+            throw Failure(description: "Another Claude profile accepted a foreign credit")
+        } catch ResetHistoryError.invalidEvidence {}
+        try store.correctClaudeGrantExpiry(in: first, credit: initial, to: .deadline(t(200)), now: t(100))
+        var saved = try evidence(store, at: t(110), account: claude)
+        guard let corrected = saved.manualCredits(at: t(110)).first else {
+            throw Failure(description: "Missing corrected Claude grant")
+        }
+        try check(corrected.id == initial.id && corrected.expiry == .deadline(t(200))
+                  && saved.activeHistory?.events.map(\.kind) == [.grant],
+                  "An expiry correction updates the existing credit without another grant")
+        try check(try evidence(store, at: t(110), account: other).manualCredits(at: t(110)) == [otherCredit],
+                  "The same offer can be recorded independently on a different profile")
+        do {
+            try store.correctClaudeGrantExpiry(in: first, credit: initial, to: .none, now: t(110))
+            throw Failure(description: "Stale editor overwrote corrected expiry")
+        } catch ResetHistoryError.invalidEvidence {}
+        do {
+            _ = try store.recordManualGrant(in: first, id: UUID(), coverage: .weekly, expiry: .deadline(t(201)),
+                                            grantedAt: t(130), now: t(130))
+            throw Failure(description: "Same deadline was saved without confirmation")
+        } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+            try check(match == corrected, "The same deadline still matches at a different grant time")
+        }
+        let separate = try store.recordManualGrant(in: first, id: UUID(), coverage: .weekly, expiry: corrected.expiry,
+                                                   grantedAt: t(130), now: t(130), confirmedDuplicateID: corrected.id)
+        saved = try evidence(store, at: t(200), account: claude)
+        try check(saved.manualCredits(at: t(200)).isEmpty && saved.providerCredits == .manualOnly,
+                  "A deadline can remove all local credits while provider availability stays unknown")
+        try store.correctClaudeGrantExpiry(in: first, credit: corrected, to: .unknown, now: t(210))
+        saved = try evidence(store, at: t(210), account: claude)
+        try check(saved.manualCredits(at: t(210)).map(\.id) == [corrected.id]
+                  && saved.activeHistory?.history(at: t(210)).filter { $0.kind == .expiration }.map(\.creditID) == [separate.id],
+                  "Fixing a past deadline restores only its record and removes its incorrect expiration")
+        try store.confirm(in: first, kind: .confirmedUse, id: UUID(), coverage: .weekly, from: t(220), through: t(220),
+                          creditID: corrected.id, now: t(220))
+        guard let used = saved.manualCredits(at: t(210)).first else {
+            throw Failure(description: "Missing Claude grant before use")
+        }
+        do {
+            try store.correctClaudeGrantExpiry(in: first, credit: used, to: .none, now: t(221))
+            throw Failure(description: "A used credit’s expiry was editable")
+        } catch ResetHistoryError.invalidEvidence {}
+        let newLogin = try store.configureClaudeAccount(claude, plan: .max, newLogin: true, at: t(230))
+        _ = try store.recordManualGrant(in: newLogin, id: UUID(), coverage: .weekly, expiry: separate.expiry,
+                                        grantedAt: t(130), now: t(230))
+        try check(try evidence(store, at: t(230), account: claude).activeHistory?.credits.count == 1,
+                  "A new login does not inherit duplicate warnings or records from the previous login")
+    }
+
+    private static func checkClaudeGrantWithChangedDeadline(_ store: ResetHistoryStore) throws {
+        let grantedAt = ISO8601DateFormatter().date(from: "2026-01-01T11:00:00Z")!
+        let now = grantedAt.addingTimeInterval(3600)
+        let scope = try store.configureClaudeAccount(claude, plan: .max, at: now)
+        let originalExpiry = ResetExpiry.deadline(grantedAt.addingTimeInterval(8 * 3600))
+        let revisedExpiry = ResetExpiry.deadline(grantedAt.addingTimeInterval(9 * 3600))
+        let initial = try store.recordManualGrant(in: scope, id: UUID(), coverage: .weekly, expiry: originalExpiry,
+                                                  grantedAt: grantedAt, now: now)
+        let revisedID = UUID()
+        do {
+            _ = try store.recordManualGrant(in: scope, id: revisedID, coverage: .weekly, expiry: revisedExpiry,
+                                            grantedAt: grantedAt, now: now)
+            throw Failure(description: "Same Claude grant minute with a changed deadline was saved without confirmation")
+        } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+            try check(match == initial, "A changed deadline points to the existing weekly grant")
+        }
+        let afterRejection = try evidence(store, at: now, account: claude)
+        try check(afterRejection.manualCredits(at: now) == [initial]
+                  && afterRejection.activeHistory?.events.map(\.creditID) == [initial.id],
+                  "Rejecting a duplicate leaves the credit and event untouched")
+
+        let separate = try store.recordManualGrant(in: scope, id: revisedID, coverage: .weekly, expiry: revisedExpiry,
+                                                   grantedAt: grantedAt, now: now, confirmedDuplicateID: initial.id)
+        let retry = try store.recordManualGrant(in: scope, id: revisedID, coverage: .weekly, expiry: revisedExpiry,
+                                                grantedAt: grantedAt, now: now)
+        try check(retry == separate, "Retrying the exact confirmed entry is idempotent")
+        let independent = try store.recordManualGrant(in: scope, id: UUID(), coverage: .weekly,
+                                                      expiry: .deadline(grantedAt.addingTimeInterval(10 * 3600)),
+                                                      grantedAt: grantedAt.addingTimeInterval(60), now: now)
+        let differentCoverage = try store.recordManualGrant(in: scope, id: UUID(), coverage: .session, expiry: revisedExpiry,
+                                                            grantedAt: grantedAt, now: now)
+        let saved = try evidence(store, at: now, account: claude)
+        let expectedIDs = Set([initial.id, separate.id, independent.id, differentCoverage.id])
+        let events = saved.activeHistory?.events ?? []
+        try check(Set(saved.manualCredits(at: now).map(\.id)) == expectedIDs
+                  && events.count == expectedIDs.count
+                  && Set(events.compactMap(\.creditID)) == expectedIDs && events.allSatisfy { $0.kind == .grant },
+                  "A confirmed separate grant, a different grant time with a different deadline, and different coverage save once each")
+        print("Claude grants with a changed deadline passed duplicate, confirmation, and isolation checks")
+    }
+
+    private static func checkClaudeGrantExpiryCombinations(_ root: URL) throws {
+        let expiries: [ResetExpiry] = [.unknown, .none, .deadline(t(3600)), .deadline(t(7200))]
+        for (originalIndex, originalExpiry) in expiries.enumerated() {
+            for (revisedIndex, revisedExpiry) in expiries.enumerated() {
+                let scenario = "\(originalIndex)-\(revisedIndex)"
+                let ledger = store(root, "claude-expiry-\(scenario)")
+                let scope = try ledger.configureClaudeAccount(claude, plan: .max, at: time)
+                let original = try ledger.recordManualGrant(in: scope, id: UUID(), coverage: .weekly,
+                                                            expiry: originalExpiry, grantedAt: t(60), now: t(120))
+                let before = try evidence(ledger, at: t(180), account: claude)
+                let retryID = UUID()
+                for retry in 0..<2 {
+                    do {
+                        _ = try ledger.recordManualGrant(in: scope, id: retryID, coverage: .weekly,
+                                                        expiry: revisedExpiry, grantedAt: t(95), now: t(130 + Double(retry)))
+                        throw Failure(description: "Expiry combination \(scenario) accepted an unconfirmed duplicate")
+                    } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+                        try check(match == original, "Expiry combination \(scenario) identifies the original grant")
+                    }
+                    let after = try evidence(ledger, at: t(180), account: claude)
+                    try check(after.manualCredits(at: t(180)) == [original]
+                              && after.activeHistory == before.activeHistory,
+                              "Expiry combination \(scenario) preserves the stored credit and grant event on each rejected attempt")
+                }
+            }
+        }
+        print("Claude grants passed all 16 ordered expiry combinations with no writes on rejected attempts")
     }
 
     private static func claudeReading(

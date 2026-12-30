@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-%HASH%'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>AgentPace widget preview</title>
+<style>
+  :root { color-scheme: dark; font: 14px system-ui; }
+  :root[data-theme="light"] { color-scheme: light; }
+  body { margin: 0; padding: 16px; background: Canvas; color: CanvasText; }
+  main { max-width: 752px; margin: auto; }
+  h1 { margin: 0 0 12px; font-size: 1.25rem; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  label { display: flex; gap: 6px; align-items: center; }
+  select { font: inherit; }
+  output { display: block; min-height: 3em; padding-block: 8px; overflow-wrap: anywhere; }
+  #stage { position: relative; container-type: inline-size; }
+  #stage img { display: block; width: 100%; height: auto; }
+  #stage [data-source], #stage text-line { display: block; position: absolute; box-sizing: border-box; }
+  #stage [data-source] { cursor: crosshair; }
+  #stage [data-picked] { outline: 2px solid #73b3ff; box-shadow: inset 0 0 0 1px #14488a; z-index: 1; }
+  #stage text-line { color: transparent; white-space: nowrap; line-height: 1.2; }
+  #stage text-line[contenteditable] { color: CanvasText; background: Canvas; }
+</style>
+<main>
+  <h1>AgentPace widget preview</h1>
+  <noscript>Enable JavaScript to view the generated previews.</noscript>
+  <div class="controls">
+    <label>Scenario <select id="scenario">%STATE_OPTIONS%</select></label>
+    <label>Theme <select id="theme">%THEME_OPTIONS%</select></label>
+    <label>Variant <select id="variant">%VARIANT_OPTIONS%</select></label>
+  </div>
+  <output id="source" aria-live="polite"></output>
+  <div id="stage" tabindex="0" role="group" aria-label="Widget preview"
+       aria-describedby="source" data-gui-variation="%VARIANT_SET%" data-gui-variant="original"></div>
+</main>
+%STAGES%
+<script>
+const scenario = document.getElementById('scenario')
+const theme = document.getElementById('theme')
+const variant = document.getElementById('variant')
+const stage = document.getElementById('stage')
+const source = document.getElementById('source')
+const controls = [scenario, theme, variant]
+const hint = 'Click a widget element or use the arrow keys to find its Swift source.'
+let picked
+
+function pick(node) {
+  if (picked !== node) {
+    picked?.removeAttribute('contenteditable')
+    picked?.removeAttribute('data-picked')
+  }
+  picked = node
+  if (node) node.setAttribute('data-picked', '')
+  const name = node?.dataset.swiftuiView?.replace(/-part$/, '') ?? node?.textContent
+  source.textContent = node ? name + ' · ' + node.dataset.source : hint
+}
+
+function draw() {
+  const values = controls.map(control => control.value)
+  const frame = document.getElementById(values.join('.'))
+  document.documentElement.dataset.theme = theme.value
+  stage.dataset.guiVariant = variant.value
+  pick(null)
+  stage.replaceChildren(frame.content.cloneNode(true))
+}
+
+function setOption(control, value) {
+  control.value = Array.from(control.options).some(option => option.value === value)
+    ? value : control.options[0].value
+}
+
+function restore() {
+  const values = new URLSearchParams(location.hash.slice(1))
+  for (const control of controls) setOption(control, values.get(control.id))
+  draw()
+}
+
+function update() {
+  const params = new URLSearchParams(controls.map(control => [control.id, control.value]))
+  history.replaceState(null, '', '#' + params)
+  draw()
+}
+
+for (const control of controls) control.addEventListener('change', update)
+addEventListener('hashchange', restore)
+addEventListener('gui:variation', () => {
+  try {
+    setOption(variant, localStorage.getItem('gui:variation:' + stage.dataset.guiVariation))
+    update()
+  } catch {
+    source.textContent = 'Local storage is unavailable. Use the Variant menu.'
+  }
+})
+
+stage.addEventListener('click', event => {
+  pick(event.target.closest('[data-source]'))
+})
+stage.addEventListener('dblclick', event => {
+  const line = event.target.closest('text-line[data-source]')
+  if (!line) return
+  pick(line)
+  line.setAttribute('contenteditable', 'plaintext-only')
+  line.focus()
+})
+stage.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    pick(null)
+    stage.focus()
+    return
+  }
+  if (event.target !== stage || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+  event.preventDefault()
+  const nodes = Array.from(stage.querySelectorAll('[data-source]'))
+  const step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1
+  const index = picked ? nodes.indexOf(picked) + step : step === 1 ? 0 : nodes.length - 1
+  pick(nodes[(index + nodes.length) % nodes.length])
+})
+
+restore()
+</script>
+</html>

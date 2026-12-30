@@ -50,6 +50,7 @@
 - [Standalone Provider Sources](#standalone-provider-sources)
 - [AgentPace Studio & Menu Bar App](#agentpace-studio--menu-bar-app)
   - [Reset planning on macOS](#reset-planning-on-macos)
+  - [Reset planning on iPhone and widgets](#reset-planning-on-iphone-and-widgets)
 - [Security & Performance](#security--performance)
 - [Install](#install)
 - [CLI Flags](#cli-flags)
@@ -63,7 +64,7 @@
 
 ## Why AgentPace?
 
-AgentPace uses one consistent layout model across all 6 WidgetKit layouts:
+AgentPace uses one consistent layout model across its six desktop and Home Screen widget layouts when quota readings are current:
 
 - **Remaining %** is always the primary figure.
 - **One vertical pace tick** (or ring dot) marks where your remaining quota *should* be at even burn across the window:
@@ -78,13 +79,13 @@ AgentPace uses one consistent layout model across all 6 WidgetKit layouts:
 
 | Widget | Size | Scope | Best For |
 | --- | --- | --- | --- |
-| **01 · Pace-Tick Bars** | Medium | Editable provider | Session and weekly bars with pace ticks and reset times |
-| **02 · Dual Split Tiles** | Medium | Editable provider | Two-column layout with large session and weekly percentages |
-| **03 · Native Twin Rings** | Medium | Editable provider | Apple Watch / macOS Battery-style gauges with pace dot |
-| **08 · Countdown Timeline** | Medium | Editable provider | Planning work around upcoming reset windows |
-| **09 · 3-in-1 Compact Stack** | Medium | Up to 4 accounts | Every account by name, with both limits and reset times |
-| **10 · All-in-One Overview** | Large | Up to 5 accounts | The same accounts, plus whether each one lasts until its reset |
-| **Lock Screen Pace** *(iPhone)* | Rectangular & Circular | Editable provider | Session/weekly bars and pace ring on the iPhone Lock Screen |
+| **01 · Pace-Tick Bars** | Medium | Editable provider | Quota bars with pace ticks, reset times, an even-use budget, and optional forecast text |
+| **02 · Dual Split Tiles** | Medium | Editable provider | Two-column layout with quota percentages and a reset plan |
+| **03 · Native Twin Rings** | Medium | Editable provider | Circular quota gauges and the tighter limit’s budget |
+| **08 · Countdown Timeline** | Medium | Editable provider | Upcoming scheduled resets and how much to budget until reset |
+| **09 · 3-in-1 Compact Stack** | Medium | Up to 4 accounts | Named accounts with limits, reset times, and budgets |
+| **10 · All-in-One Overview** | Large | Up to 5 accounts | Limits, reset times, and budgets across more accounts |
+| **Lock Screen Pace** *(iPhone)* | Rectangular & Circular | Editable provider | Quota and compact reset guidance on the iPhone Lock Screen |
 
 Right-click **01, 02, 03, or 08** in Notification Center → **Edit Widget** to choose **Codex**, **Claude**, or **Antigravity** (and any other enabled provider).
 
@@ -151,7 +152,11 @@ In Studio’s **Overview**, compare Session and Weekly quota by provider and nam
 Open the account in **Providers** to see credit details and the last check time. A known deadline, a credit with no expiry, and an unknown expiry are separate states. The panel also lets you record a grant or mark a credit you already used at the provider.
 
 - **Codex** checks the credit count through its existing read-only CLI connection. Local session logs can supply quota only. A fresh count, including zero, can be available even when credit details are incomplete or missing. A count is treated as fresh for five minutes. Non-default accounts need a dedicated Codex config folder for automatic checks.
-- **Claude** can supply Session and Weekly quota readings, while credit grants, uses, and refill confirmations are recorded manually. Confirm the current plan and record a new login when you switch users in the same Claude config folder. Individual reset records do not establish shared Team or Enterprise limits. Model-specific Fable weekly coverage can be recorded, but there is no Fable-specific usage rate for advice.
+- **Claude** can supply Session and Weekly quota readings. Credit grants, uses, and refill confirmations are manual records in Studio on Mac. Confirm the current plan and record a new login when you switch users in the same Claude config folder. Individual reset records do not establish shared Team or Enterprise limits. Model-specific Fable weekly coverage can be recorded, but there is no Fable-specific usage rate for advice.
+
+For a reset Claude offers you, check **Settings → Usage → Limit resets** in Claude for the type and expiry. In Studio, open **Providers**, select the matching Claude account, and choose **Reset credits → Record a Claude reset…**. Enter the coverage, grant date and time, and expiry. Choose **Unknown** if you cannot verify the expiry. If Studio finds a matching grant, compare it with the offer and choose **Save separate grant** only if you received a distinct reset.
+
+To fix an unused grant, open **Credit details → Correct expiry…** for that record. A recorded grant whose deadline has passed can still be corrected while it remains in local history. Use **Reset for free** in Claude to redeem the offer, then use **Mark used…** in Studio to record the use. AgentPace records these details locally and leaves the current Claude reset balance unknown. [Claude’s guide to limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
 
 When Codex reports a full reset, AgentPace recognizes Monthly coverage for Go, Session and Weekly for Plus and Business Standard, and Weekly for Pro 100/200/500 and Business Premium. Other reset types or unmapped plans have unknown coverage. Check the provider when coverage or deadlines are missing, or when the balance check is stale, disabled, or unavailable.
 
@@ -161,9 +166,17 @@ History begins with eligible local readings. Sleep, failed reads, and source cha
 
 Reset advice compares waiting with using a known credit based on recent and comparable usage, the next scheduled refill, credit coverage and expiry, and other limits that could stop work. Sparse or stale readings can call for another check. Verify availability and eligibility in the provider’s usage settings and redeem there.
 
-The separate weekly-refill experiment uses reliably observed days and confirmed automatic refills. It withholds a forecast when evidence is sparse or unstable, when it fails to beat historical-frequency and no-bonus baselines on later observations, or when it exceeds calibration or false-alarm limits. Synthetic fixtures exercise those checks. Real promotional bonuses remain unvalidated, and reset advice never assumes one will arrive.
+The experimental weekly forecast looks for unscheduled, automatic refills. It withholds an estimate when there are too few reliable observations, the next renewal is uncertain, or past predictions fail accuracy and false-alarm checks. Synthetic data exercises these checks. Accuracy on real promotional bonuses is still unknown, and reset advice never assumes one will arrive.
 
-Reset history stays on the Mac and is separate from widgets and sync. See [Local reset history](SECURITY.md#local-reset-history) for retention and storage details.
+Studio’s reset credit records, usage history, and credit advice are Mac-only. The local reset ledger stays out of widget snapshots and sync. [Local reset history](SECURITY.md#local-reset-history)
+
+### Reset planning on iPhone and widgets
+
+See your plan in **Providers** or **Widgets** on iPhone, or in widgets on Mac and iPhone. The even-use budget spreads the remaining share of each quota window over the time until its scheduled reset. The plan compares the windows when both are current and asks you to check the other limit when it can only budget one. If a window is used up, wait for the scheduled reset, then refresh to confirm what refilled.
+
+Planning treats readings older than 45 minutes as stale and prompts you to refresh after a reset passes. A fresh reading below 100% with unknown reset timing can still show the remaining quota. A reported 100% with a reset date is flagged for verification because that value can also represent missing or unlimited quota. Budgets and depletion forecasts require an eligible reading with a future reset.
+
+Pace-Tick Bars can also show optional depletion forecast text. That projection uses the pace implied by the current reading to estimate whether quota will last until reset.
 
 ---
 
@@ -184,6 +197,8 @@ See [SECURITY.md](SECURITY.md) for the full threat model and reporting process.
 
 ### macOS 14+ (Xcode)
 
+The current GitHub release workflow packages an ad-hoc-signed app in both channels. Gatekeeper rejected the tested beta download. The steps below build and install from source for local use. [Apple’s guide to Gatekeeper](https://support.apple.com/en-us/102445)
+
 ```bash
 git clone https://github.com/ChristianEllehammer/agent-pace.git
 cd agent-pace
@@ -197,7 +212,9 @@ cd agent-pace
 4. Verifies the code signature and installs `/Applications/AgentPace.app` with `AgentPaceWidget.appex`
 5. Installs a user `LaunchAgent` (`com.christian.agentpace.sync`) that runs `AgentPace --sync-once` every 3 minutes
 
-Then open **Notification Center → Edit Widgets → search "AgentPace"**.
+Open AgentPace to follow the first-launch setup guide. Check provider readings, choose a menu bar style, review background auto-sync and start-at-login separately, then add a widget in **Notification Center → Edit Widgets** by searching for **AgentPace**.
+
+Choose **Finish later** to save your step. Resume from the Studio sidebar or **Settings → General → Setup guide**, even if you hide the sidebar reminder.
 
 To run a checkout or branch beside the installed app without replacing it, build a labelled local profile:
 
@@ -219,7 +236,7 @@ The iPhone app runs standalone. Sign in to Codex, Claude, and Antigravity direct
 
 1. Open `AgentPace.xcodeproj` in Xcode.
 2. Select the **`AgentPaceiOS`** scheme and your iPhone. For widget updates on a self-signed build, set up an App Group first.
-3. Run to install **AgentPace** with all 6 Home Screen widgets + 2 Lock Screen widgets.
+3. Run to install **AgentPace** with six Home Screen widget layouts and rectangular and circular Lock Screen widgets.
 4. Open the **Providers** tab and sign in to each provider you want to track.
 
 #### App Groups for self-signing
@@ -243,7 +260,7 @@ AgentPace follows the T3 Code versioning style and uses three clearly labelled b
 | **Beta (nightly / UAT)** | `X.Y.Z-beta.YYYYMMDD.RUN` | macOS build changes on `main` or a manual run of `release.yml` | GitHub prerelease, never marked latest |
 | **Stable (official)** | `X.Y.Z` | Manual `vX.Y.Z` tag or workflow dispatch with `channel=stable` | GitHub latest release |
 
-- **Developer / alpha builds** are local-only builds signed with your local Apple Development identity. They are never uploaded and never appear in GitHub Releases. `X.Y.Z` is the current beta base (or the next patch after the latest stable tag), and `<short-sha>` identifies the exact commit.
+- **Developer / alpha builds** are local-only builds signed with your local Apple Development identity when available, with ad-hoc signing as the fallback. They are never uploaded and never appear in GitHub Releases. `X.Y.Z` is the current beta base (or the next patch after the latest stable tag), and `<short-sha>` identifies the exact commit.
 - **Beta** is the single public prerelease channel for nightly and UAT builds. Beta versions sort after `alpha` and before the matching stable version (`1.1.1-alpha… < 1.1.1-beta… < 1.1.1`).
 - **Stable** is the latest official release. Only stable releases are marked as GitHub's latest release.
 
@@ -253,17 +270,11 @@ Open **Settings** from the sidebar (or press **⌘,**) to switch between the **S
 
 The [release workflow](.github/workflows/release.yml) publishes a beta when a push to `main` changes the macOS app, widget, shared macOS code, resources, Xcode project, macOS scheme or build settings. Changes limited to workflows, documentation, scripts or the website skip the beta. A push that also changes the app still publishes one.
 
-You can run a beta manually or publish a stable release with a version tag or a manual workflow run.
+You can run a beta manually. Stable distribution requires Developer ID signing, notarization, and the [macOS release acceptance checks](CONTRIBUTING.md#macos-release-acceptance). The current workflow packages an ad-hoc-signed app in the stable channel as well, so stable distribution remains blocked.
 
 ```bash
-# Stable release from an exact tag
-git tag v1.1.1 && git push origin v1.1.1
-
 # Manual beta release
 gh workflow run release.yml -f channel=beta
-
-# Promote the latest beta base to stable (or pass -f version=X.Y.Z)
-gh workflow run release.yml -f channel=stable
 ```
 
 ---

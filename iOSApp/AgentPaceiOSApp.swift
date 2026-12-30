@@ -64,8 +64,8 @@ final class MobileStudioViewModel: ObservableObject {
         snapshot.availableProviders
     }
 
-    var activeSnapshot: PaceSnapshot {
-        let base = demoMode ? PaceSnapshot.demo(demoScenario) : snapshot.projected(at: Date())
+    func activeSnapshot(at now: Date) -> PaceSnapshot {
+        let base = demoMode ? PaceSnapshot.demo(demoScenario, now: now) : snapshot.projected(at: now)
         return base.withSettings(displaySettings)
     }
 
@@ -365,6 +365,7 @@ struct MobileProvidersView: View {
                         }
                     }
                     .disabled(model.isSyncing)
+                    .accessibilityLabel(model.isSyncing ? "Refreshing quotas" : "Refresh quotas")
                 }
             }
         }
@@ -407,11 +408,11 @@ struct MobileProvidersView: View {
             }
 
             if connected {
-                if let quota {
-                    HStack(spacing: 16) {
-                        quotaSummary("\(quota.session.label)", percent: quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent))
-                        quotaSummary("\(quota.weekly.label)", percent: quota.weekly.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent))
-                    }
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    MobileResetPlanView(
+                        plan: QuotaResetPlan(quota: quota, now: .now),
+                        settings: model.displaySettings
+                    )
                 }
                 Button("Sign Out", role: .destructive) {
                     model.signOut(provider)
@@ -433,16 +434,6 @@ struct MobileProvidersView: View {
         case "claude": return "Sign in with your Claude account"
         case "antigravity": return "Sign in with your Google account"
         default: return provider.isCustom ? "Synced from your Mac drop-in file" : "Not connected"
-        }
-    }
-
-    private func quotaSummary(_ title: String, percent: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text("\(percent)%")
-                .font(.title3.weight(.bold).monospacedDigit())
         }
     }
 
@@ -597,14 +588,19 @@ struct MobileWidgetsGalleryView: View {
     @State private var forceDark = false
 
     var body: some View {
-        let now = Date()
-        let snap = model.activeSnapshot
+        TimelineView(.periodic(from: .now, by: 60)) { _ in
+            gallery(at: .now)
+        }
+    }
+
+    private func gallery(at now: Date) -> some View {
+        let snap = model.activeSnapshot(at: now)
         let selectedQuotas = snap.quotas(for: model.selectedProvider)
         let quota = selectedQuotas.first(where: { $0.accountID == model.selectedAccountID })
             ?? selectedQuotas.first
             ?? snap.quota(for: model.selectedProvider)
 
-        NavigationStack {
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -668,6 +664,21 @@ struct MobileWidgetsGalleryView: View {
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.tertiarySystemFill)))
                     }
 
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(quota?.displayTitle ?? model.selectedProvider.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        MobileResetPlanView(
+                            plan: QuotaResetPlan(quota: quota, now: now),
+                            settings: snap.settings,
+                            isDemo: model.demoMode,
+                            showsRefreshLocation: true
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 16))
+
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Lock Screen Widgets")
                             .font(.caption.weight(.semibold))
@@ -685,8 +696,8 @@ struct MobileWidgetsGalleryView: View {
                                         .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.18, blue: 0.24), Color(red: 0.14, green: 0.12, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing))
                                 )
 
-                            quotaWidgetContent(quota) {
-                                LockScreenCircularWidgetView(quota: $0, settings: snap.settings)
+                            quotaWidgetContent(quota, compact: true) {
+                                LockScreenCircularWidgetView(quota: $0, now: now, settings: snap.settings)
                             }
                                 .foregroundStyle(.white)
                                 .frame(width: 64, height: 64)
@@ -769,6 +780,70 @@ struct MobileWidgetsGalleryView: View {
                     .padding(12)
             }
         }
+    }
+}
+
+private struct MobileResetPlanView: View {
+    let plan: QuotaResetPlan
+    let settings: WidgetDisplaySettings
+    var isDemo = false
+    var showsRefreshLocation = false
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(isDemo ? "Demo · \(plan.headline)" : plan.headline)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text(guidance)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !plan.windows.isEmpty {
+                Divider()
+                ForEach(plan.windows.indices, id: \.self) { index in
+                    let window = plan.windows[index]
+                    let layout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                    layout {
+                        Text(window.name)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(window.status(settings: settings, includeExhaustion: true))
+                                .font(.subheadline.monospacedDigit())
+                            if window.state == .current && settings.showResetTime {
+                                Text("Resets \(window.resetTime(settings: settings))")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.primary.opacity(0.82))
+                            }
+                            if window.state == .current,
+                               let tightest = plan.limitingWindow,
+                               !tightest.exhausted, window.metrics != tightest.metrics {
+                                Text(window.budgetDescription)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.primary.opacity(0.82))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private var guidance: String {
+        if showsRefreshLocation {
+            if plan.quota == nil { return "Open Providers to sign in or refresh your readings." }
+            if plan.staleAge != nil { return "Refresh in Providers before planning." }
+            if plan.limitingWindow == nil && plan.windows.contains(where: { $0.state == .crossedReset }) {
+                return "Refresh in Providers to confirm what refilled."
+            }
+        }
+        return plan.guidance(settings: settings)
     }
 }
 

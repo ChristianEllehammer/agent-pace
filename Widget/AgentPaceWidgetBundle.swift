@@ -118,7 +118,7 @@ struct PaceTickBarsWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("01 · Pace-Tick Bars")
-        .description("Remaining %, pace-target tick, and reset time for one provider.")
+        .description("Remaining quota, reset times, and an even-use budget.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -135,7 +135,7 @@ struct DualSplitTilesWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("02 · Monochrome Split")
-        .description("Two-column monochrome layout with session and weekly percentages and reset times.")
+        .description("Two-column monochrome quota and reset plan.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -152,7 +152,7 @@ struct NativeTwinRingsWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("03 · Native Twin Rings")
-        .description("Circular gauges with an even-pace dot on each ring.")
+        .description("Circular quota gauges and the tighter limit’s budget.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -169,7 +169,7 @@ struct CountdownTimelineWidget: Widget {
             .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("08 · Countdown Timeline")
-        .description("Shows reset countdowns first, along with remaining quota and pace.")
+        .description("Scheduled resets, remaining quota, and how much to budget until reset.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -184,7 +184,7 @@ struct CompactAllWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("09 · Raycast Matrix")
-        .description("Four named accounts with both limits, reset times, and pace bars.")
+        .description("See up to four accounts with their limits, resets, and budgets.")
         .supportedFamilies([.systemMedium])
         .contentMarginsDisabled()
     }
@@ -199,7 +199,7 @@ struct LargeAllWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("10 · Raycast Matrix Large")
-        .description("Up to five accounts with both limits, reset times, and whether each one lasts until its reset.")
+        .description("See up to five accounts with their limits, resets, and budgets.")
         .supportedFamilies([.systemLarge])
         .contentMarginsDisabled()
     }

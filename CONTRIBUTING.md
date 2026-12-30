@@ -104,19 +104,38 @@ When `XCODE_XCCONFIG_FILE` is set or `Config/Local.xcconfig` exists, including a
 
 Run `python3 Scripts/test-build-folders.py` to exercise the folder and lock behavior with synthetic tools, without compiling or opening the app.
 
+See the [widget design preview guide](Scripts/widget-design.md) for comparing widget layouts with offscreen demo renders.
+
 ## Reset Planning Checks
 
 Keep reset evidence scoped by account, provider, plan, and quota window. Exercise missing and partial Codex credit lists, Claude manual records, identity changes, stale checks, and gaps using synthetic provider replies and temporary ledgers. Keep advice based on observed usage and scheduled refills. Evaluate the weekly automatic-refill experiment on later observations, using only eligible coverage and keeping grants, redemptions, and ambiguous refills out of its positive examples. Keep all writes local and all redemption in the provider.
 
-Run the evidence, advice, and forecast fixtures together from the repository root:
+Run the evidence, forecast, advice, Studio, widget reset planning, and Mac onboarding suites together from the repository root:
 
 ```bash
 Scripts/test-resets.sh
 ```
 
+To run either of the new suites on its own, use `Scripts/test-resets.sh widget` or `Scripts/test-resets.sh onboarding`.
+
 The runner recompiles the selected suites into a temporary directory, keeps fixture data separate from binaries, and reuses the worktree's Swift module cache at `build/reset-tests/modules/`.
 
 For offscreen Studio captures, use `Scripts/dev-headless.sh snapshot studio build/screenshots/studio-resets-light.png --light --demo-reset-evidence`. Repeat in dark mode and at narrow widths with the same demo data. Use `--demo-reset-evidence-stale` for a stale Codex credit check. Check account separation with different remaining amounts, stale or missing readings, and unknown credit counts. Headless captures have no live provider connection or writable reset ledger.
+
+Use the [offline reset forecast validation guide](Scripts/validate-reset-forecast.md) to check when estimates are withheld and what evidence is needed before making accuracy claims.
+
+## macOS Release Acceptance
+
+The [release workflow](.github/workflows/release.yml) packages an ad-hoc-signed macOS app in a ZIP for both channels. The tested beta passed signature verification and failed Gatekeeper’s execution assessment. Stable distribution is blocked until the final package meets Apple’s Developer ID and notarization requirements and passes the download check. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+Before approving stable distribution, download the exact candidate ZIP through a browser on a clean test Mac or VM with default Gatekeeper settings. Extract the ZIP and run the checks below against the extracted app from its containing directory.
+
+```sh
+codesign --verify --deep --strict --verbose=2 AgentPace.app
+spctl --assess --type execute --verbose=4 AgentPace.app
+```
+
+Require both checks to pass, then confirm that the downloaded app opens normally on first launch in the clean test environment. Record the ZIP hash and the results with the release evidence. [Apple’s signature and policy checks](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)
 
 ## Website Checks
 

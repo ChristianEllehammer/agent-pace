@@ -563,10 +563,19 @@ public enum StandaloneQuotaFetcher {
     static func canEvaluateAlerts(_ quota: ProviderQuota, results: [ProviderFetchResult], at now: Date) -> Bool {
         guard quota.provider == .claude else { return true }
         guard let observedAt = quota.updatedAt, (0..<claudeUsageInterval).contains(now.timeIntervalSince(observedAt)),
-              quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
+              hasAlertWindows(quota, at: now),
               let result = results.first(where: { $0.accountID == quota.id && $0.provider == .claude }),
               result.source.isStandalone, result.quota?.updatedAt == observedAt else { return false }
         return true
+    }
+
+    private static func hasAlertWindows(_ quota: ProviderQuota, at now: Date) -> Bool {
+        let sessionKnown = quota.isKnown(quota.session, at: now)
+        let weeklyKnown = quota.isKnown(quota.weekly, at: now)
+        if quota.provider == .antigravity || quota.session.isUnknown || quota.weekly.isUnknown {
+            return sessionKnown || weeklyKnown
+        }
+        return sessionKnown && weeklyKnown
     }
 
     static func publishHelperSnapshot(
@@ -664,8 +673,8 @@ public enum StandaloneQuotaFetcher {
             guard publishedSettings.isProviderEnabled(quota.provider),
                   let observed = quota.updatedAt, observed <= now,
                   canRetainReading(quota, snapshotDate: nil, at: now),
-                  quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
-                  canEvaluateAlerts(quota, results: results, at: now) else { return false }
+                  canEvaluateAlerts(quota, results: results, at: now),
+                  hasAlertWindows(quota, at: now) else { return false }
             return results.contains { result in
                 result.accountID == id && (result.source.isStandalone || result.source == .cached)
                     && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true
@@ -1095,10 +1104,27 @@ public enum StandaloneQuotaFetcher {
         struct Snapshots: Decodable {
             let chat: QuotaSnap?
             let premium_interactions: QuotaSnap?
+
+            private enum CodingKeys: String, CodingKey { case chat, premium_interactions }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                // A missing or malformed bucket must not discard the independent limit.
+                chat = try? values.decode(QuotaSnap.self, forKey: .chat)
+                premium_interactions = try? values.decode(QuotaSnap.self, forKey: .premium_interactions)
+            }
         }
         struct QuotaSnap: Decodable {
             let percent_remaining: Double?
             let unlimited: Bool?
+
+            private enum CodingKeys: String, CodingKey { case percent_remaining, unlimited }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                percent_remaining = try? values.decode(Double.self, forKey: .percent_remaining)
+                unlimited = try? values.decode(Bool.self, forKey: .unlimited)
+            }
         }
     }
 
@@ -1192,36 +1218,69 @@ public enum StandaloneQuotaFetcher {
             maxBytes: 65_536
         ),
            response.statusCode == 200,
-           let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: response.data),
-           let snaps = decoded.quota_snapshots {
-            let resetsAt = decoded.quota_reset_date_utc.flatMap(parseISO8601Date)
-            let monthMins = 43200
-            let timeLeftPct: Double = {
-                guard let resetsAt else { return 50 }
-                return max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / Double(monthMins * 60)) * 100.0))
-            }()
-            let chatLeft = (snaps.chat?.unlimited == true) ? 100.0 : (snaps.chat?.percent_remaining ?? 100.0)
-            let premLeft = (snaps.premium_interactions?.unlimited == true) ? 100.0 : (snaps.premium_interactions?.percent_remaining ?? 100.0)
-            let q = ProviderQuota(
-                provider: .copilot,
-                accountID: accountID,
-                accountLabel: accountLabel,
-                session: QuotaWindowMetrics(label: "Chat", shortWindow: "30d", leftPercent: chatLeft, timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins),
-                weekly: QuotaWindowMetrics(label: "Premium", shortWindow: "30d", leftPercent: premLeft, timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins),
-                updatedAt: now
-            )
+           let q = parseCopilotAPIUsage(response.data, account: account, now: now) {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: q, source: .copilotAPI, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
         return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
     }
 
+    static func parseCopilotAPIUsage(_ data: Data, account: ProviderAccount, now: Date) -> ProviderQuota? {
+        guard let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: data),
+              let snaps = decoded.quota_snapshots else { return nil }
+        let accountID = account.id
+        let accountLabel = account.isDefault ? nil : account.displayName
+        let resetsAt = decoded.quota_reset_date_utc.flatMap(parseISO8601Date)
+        let monthMins = 43200
+        let timeLeftPct: Double = {
+            guard let resetsAt else { return 50 }
+            return max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / Double(monthMins * 60)) * 100.0))
+        }()
+
+        func window(_ label: String, _ bucket: CopilotInternalUser.QuotaSnap?) -> QuotaWindowMetrics {
+            let percent = bucket?.unlimited == true ? 100 : bucket?.percent_remaining
+            guard let percent, (0...100).contains(percent) else {
+                return QuotaWindowMetrics.make(
+                    label: label, shortWindow: "30d", windowMinutes: monthMins,
+                    leftPercent: 100, resetsAt: nil, now: now
+                ).markingUnknown()
+            }
+            return QuotaWindowMetrics(
+                label: label, shortWindow: "30d", leftPercent: percent,
+                timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins
+            )
+        }
+
+        return ProviderQuota(
+            provider: .copilot,
+            accountID: accountID,
+            accountLabel: accountLabel,
+            session: window("Chat", snaps.chat),
+            weekly: window("Premium", snaps.premium_interactions),
+            updatedAt: now
+        )
+    }
+
     // MARK: 4b. In-App Usage (Gemini, Cursor, Windsurf)
 
     private static func fetchInAppUsage(account: ProviderAccount, now: Date) -> ProviderFetchResult? {
-        guard let entry = InAppUsageStore.entry(for: account.id) else { return nil }
+        InAppUsageStore.entry(for: account.id).flatMap { makeInAppUsageResult($0, account: account, now: now) }
+    }
+
+    static func makeInAppUsageResult(_ entry: InAppUsageEntry, account: ProviderAccount, now: Date) -> ProviderFetchResult? {
+        guard QuotaWindowMetrics.hasValidTiming(
+            windowMinutes: 300, resetEpoch: entry.sessionResetsAt.timeIntervalSince1970, at: now
+        ), QuotaWindowMetrics.hasValidTiming(
+            windowMinutes: 10080, resetEpoch: entry.weeklyResetsAt.timeIntervalSince1970, at: now
+        ) else { return nil }
 
         func window(label: String, short: String, mins: Int, left: Double, resetsAt: Date) -> QuotaWindowMetrics {
-            QuotaWindowMetrics.make(
+            guard (0...100).contains(left) else {
+                return QuotaWindowMetrics.make(
+                    label: label, shortWindow: short, windowMinutes: mins,
+                    leftPercent: 100, resetsAt: nil, now: now
+                ).markingUnknown()
+            }
+            return QuotaWindowMetrics.make(
                 label: label,
                 shortWindow: short,
                 windowMinutes: mins,
@@ -1233,18 +1292,6 @@ public enum StandaloneQuotaFetcher {
 
         let session = window(label: "Session", short: "5h", mins: 300, left: entry.sessionLeft, resetsAt: entry.sessionResetsAt)
         let weekly = window(label: "Weekly", short: "7d", mins: 10080, left: entry.weeklyLeft, resetsAt: entry.weeklyResetsAt)
-        guard QuotaWindowMetrics.hasValidTiming(
-            windowMinutes: 300,
-            resetEpoch: session.resetsAt?.timeIntervalSince1970,
-            at: now
-        ), QuotaWindowMetrics.hasValidTiming(
-            windowMinutes: 10080,
-            resetEpoch: weekly.resetsAt?.timeIntervalSince1970,
-            at: now
-        ) else {
-            return nil
-        }
-
         let quota = ProviderQuota(
             provider: account.provider,
             accountID: account.id,
@@ -1314,9 +1361,26 @@ public enum StandaloneQuotaFetcher {
     }
 
     private struct OpenRouterFreeDaily: Decodable {
-        let used: Int?
-        let limit: Int?
-        let remaining: Int?
+        let leftPercent: Double?
+
+        private enum CodingKeys: String, CodingKey { case used, limit, remaining }
+
+        init(from decoder: Decoder) {
+            // A malformed daily response does not invalidate the independent monetary fields.
+            do {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                let limit = try values.decode(Int.self, forKey: .limit)
+                let remaining = try values.decode(Int.self, forKey: .remaining)
+                let used = try values.decodeIfPresent(Int.self, forKey: .used)
+                guard limit > 0, (0...limit).contains(remaining), used.map({ $0 == limit - remaining }) ?? true else {
+                    leftPercent = nil
+                    return
+                }
+                leftPercent = Double(remaining) / Double(limit) * 100
+            } catch {
+                leftPercent = nil
+            }
+        }
     }
 
     private struct OpenRouterCreditsResponse: Decodable {
@@ -1406,14 +1470,27 @@ public enum StandaloneQuotaFetcher {
             }
             return failure("OpenRouter returned HTTP \(keyResponse.statusCode). Try again shortly.")
         }
-        guard let keyData = (try? JSONDecoder().decode(OpenRouterKeyResponse.self, from: keyResponse.data))?.data else {
+        let creditsBody = creditsResponse.flatMap { $0.statusCode == 200 ? $0.data : nil }
+        guard let reading = parseOpenRouterUsage(keyResponse.data, creditsBody: creditsBody, account: account, now: now) else {
             return failure("OpenRouter returned an unexpected response.")
         }
+        return ProviderFetchResult(
+            provider: .openrouter,
+            accountID: account.id,
+            accountLabel: accountLabel,
+            quota: reading.quota,
+            source: .openRouterAPI,
+            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
+            note: reading.note
+        )
+    }
 
-        let creditsData: OpenRouterCredits? = {
-            guard let creditsResponse, creditsResponse.statusCode == 200 else { return nil }
-            return (try? JSONDecoder().decode(OpenRouterCreditsResponse.self, from: creditsResponse.data))?.data
-        }()
+    static func parseOpenRouterUsage(
+        _ keyBody: Data, creditsBody: Data? = nil, account: ProviderAccount, now: Date
+    ) -> (quota: ProviderQuota, note: String?)? {
+        guard let keyData = (try? JSONDecoder().decode(OpenRouterKeyResponse.self, from: keyBody))?.data else { return nil }
+        let creditsData = creditsBody.flatMap { (try? JSONDecoder().decode(OpenRouterCreditsResponse.self, from: $0))?.data }
+        let accountLabel = account.isDefault ? nil : account.displayName
 
         func timeLeft(resetsAt: Date?, minutes: Int, left: Double) -> Double {
             guard let resetsAt else { return left }
@@ -1422,19 +1499,15 @@ public enum StandaloneQuotaFetcher {
         }
 
         // Session window: free-model daily request allowance, resetting at UTC midnight.
-        let midnight = nextOpenRouterReset(after: now, interval: "daily")
-        let free = keyData.freeModelDailyRequests
-        let freeLimit = max(0, free?.limit ?? 0)
-        let freeRemaining = max(0, min(freeLimit, free?.remaining ?? freeLimit))
-        let freeLeft = freeLimit > 0 ? (Double(freeRemaining) / Double(freeLimit)) * 100.0 : 100.0
-        let session = QuotaWindowMetrics(
-            label: "Today",
-            shortWindow: "24h",
-            leftPercent: freeLeft,
-            timeLeftPercent: timeLeft(resetsAt: midnight, minutes: 1440, left: freeLeft),
-            resetsAt: midnight,
-            windowMinutes: 1440
-        )
+        let session: QuotaWindowMetrics
+        if let freeLeft = keyData.freeModelDailyRequests?.leftPercent {
+            let midnight = nextOpenRouterReset(after: now, interval: "daily")
+            session = .make(label: "Today", shortWindow: "24h", windowMinutes: 1440,
+                            leftPercent: freeLeft, resetsAt: midnight, now: now)
+        } else {
+            session = QuotaWindowMetrics.make(label: "Today", shortWindow: "24h", windowMinutes: 1440,
+                                              leftPercent: 100, resetsAt: nil, now: now).markingUnknown()
+        }
 
         // Weekly-style window: enforced budget first, then account credits, then a key cap.
         let budget = keyData.effectiveBudget ?? keyData.budgets?.first
@@ -1519,15 +1592,7 @@ public enum StandaloneQuotaFetcher {
         let note: String? = (budget == nil && creditsData == nil && keyData.limit == nil)
             ? "No spend cap on this key. Set a key limit in OpenRouter to track a percentage."
             : nil
-        return ProviderFetchResult(
-            provider: .openrouter,
-            accountID: account.id,
-            accountLabel: accountLabel,
-            quota: quota,
-            source: .openRouterAPI,
-            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
-            note: note
-        )
+        return (quota, note)
     }
 
     private static func nextOpenRouterReset(after now: Date, interval: String) -> Date? {
@@ -1665,7 +1730,6 @@ public enum StandaloneQuotaFetcher {
         }
 
         func build(label: String, defaultMins: Int, left: Double?, resetsStr: String?, mins: Int?) -> QuotaWindowMetrics? {
-            let l = max(0, min(100, left ?? 100))
             let m = mins ?? defaultMins
             if let resetsStr, resetsStr.utf8.count > 64 { return nil }
             let r = resetsStr.flatMap(parseISO8601Date)
@@ -1673,12 +1737,18 @@ public enum StandaloneQuotaFetcher {
                   QuotaWindowMetrics.hasValidTiming(windowMinutes: m, resetEpoch: r?.timeIntervalSince1970, at: now) else {
                 return nil
             }
+            let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
+            guard let left, (0...100).contains(left) else {
+                return QuotaWindowMetrics.make(
+                    label: label, shortWindow: short, windowMinutes: m,
+                    leftPercent: 100, resetsAt: nil, now: now
+                ).markingUnknown()
+            }
             let tl: Double = {
-                guard let r else { return l }
+                guard let r else { return left }
                 return max(0, min(100, (max(0, r.timeIntervalSince(now)) / (Double(m) * 60.0)) * 100.0))
             }()
-            let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
-            return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: l, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
+            return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: left, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
         }
 
         let updatedAtEpoch = file.modificationDate.timeIntervalSince1970
@@ -2003,12 +2073,44 @@ public enum StandaloneQuotaFetcher {
             let buckets: [Bucket]?
         }
 
+        enum Window: String {
+            case session = "5h"
+            case weekly = "weekly"
+
+            static func classify(window: String?, id: String?) -> Self? {
+                var claims = Set<Self>()
+                if let explicit = window?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !explicit.isEmpty {
+                    guard let identified = Self(rawValue: explicit) else { return nil }
+                    claims.insert(identified)
+                }
+                let tokens = (id ?? "").lowercased().split { !$0.isLetter && !$0.isNumber }
+                claims.formUnion(tokens.compactMap { Self(rawValue: String($0)) })
+                return claims.count == 1 ? claims.first : nil
+            }
+        }
+
         struct Bucket: Decodable {
-            let id: String?
-            let name: String?
-            let window: String?
-            let remaining_fraction: Double?
-            let reset_time: String?
+            let window: Window?
+            let remainingFraction: Double?
+            let resetTime: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, window
+                case remainingFraction = "remaining_fraction"
+                case resetTime = "reset_time"
+            }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                window = try? Window.classify(
+                    window: fields.decodeIfPresent(String.self, forKey: .window),
+                    id: fields.decodeIfPresent(String.self, forKey: .id)
+                )
+                // A malformed metric still counts toward this window's row total.
+                remainingFraction = try? fields.decode(Double.self, forKey: .remainingFraction)
+                resetTime = try? fields.decode(String.self, forKey: .resetTime)
+            }
         }
     }
 
@@ -2042,34 +2144,17 @@ public enum StandaloneQuotaFetcher {
                 arguments: ["usage", "--json"],
                 timeoutSeconds: 8.0
             ),
-               let decoded = try? JSONDecoder().decode(AgyUsageResponse.self, from: data),
-               let groups = decoded.command?.data?.groups {
-                // Prefer Gemini Models group (primary Antigravity quota), fallback to first group with buckets
-                let group = groups.first(where: { ($0.name ?? "").lowercased().contains("gemini") }) ?? groups.first
-                if let buckets = group?.buckets {
-                    let b5h = buckets.first(where: { $0.window == "5h" || ($0.id ?? "").contains("5h") })
-                    let bWk = buckets.first(where: { $0.window == "weekly" || ($0.id ?? "").contains("weekly") })
-
-                    let session = makeAgyWindow(label: "Session", shortWindow: "5h", defaultMins: 300, bucket: b5h, now: now)
-                    let weekly = makeAgyWindow(label: "Weekly", shortWindow: "7d", defaultMins: 10080, bucket: bWk, now: now)
-                    let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                    return ProviderFetchResult(
-                        provider: .antigravity,
-                        accountID: accountID,
-                        accountLabel: accountLabel,
-                        quota: ProviderQuota(
-                            provider: .antigravity,
-                            accountID: accountID,
-                            accountLabel: accountLabel,
-                            session: session,
-                            weekly: weekly,
-                            updatedAt: now
-                        ),
-                        source: .antigravityCLI,
-                        elapsedMs: ms,
-                        note: nil
-                    )
-                }
+               let quota = parseAntigravityCLIUsage(data, account: account, now: now) {
+                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+                return ProviderFetchResult(
+                    provider: .antigravity,
+                    accountID: accountID,
+                    accountLabel: accountLabel,
+                    quota: quota,
+                    source: .antigravityCLI,
+                    elapsedMs: ms,
+                    note: nil
+                )
             }
 
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
@@ -2085,6 +2170,34 @@ public enum StandaloneQuotaFetcher {
         }.value
     }
 
+    static func parseAntigravityCLIUsage(_ data: Data, account: ProviderAccount, now: Date) -> ProviderQuota? {
+        guard let decoded = try? JSONDecoder().decode(AgyUsageResponse.self, from: data),
+              let groups = decoded.command?.data?.groups else { return nil }
+
+        // Prefer Gemini Models group (primary Antigravity quota).
+        let group = groups.first(where: { ($0.name ?? "").lowercased().contains("gemini") }) ?? groups.first
+        guard let buckets = group?.buckets else { return nil }
+        var candidates: [AgyUsageResponse.Window: [AgyUsageResponse.Bucket]] = [:]
+        for bucket in buckets {
+            guard let window = bucket.window else { continue }
+            candidates[window, default: []].append(bucket)
+        }
+        func uniqueBucket(_ window: AgyUsageResponse.Window) -> AgyUsageResponse.Bucket? {
+            guard let matches = candidates[window], matches.count == 1 else { return nil }
+            return matches.first
+        }
+        let session = makeAgyWindow(label: "Session", shortWindow: "5h", defaultMins: 300, bucket: uniqueBucket(.session), now: now)
+        let weekly = makeAgyWindow(label: "Weekly", shortWindow: "7d", defaultMins: 10080, bucket: uniqueBucket(.weekly), now: now)
+        return ProviderQuota(
+            provider: .antigravity,
+            accountID: account.id,
+            accountLabel: account.isDefault ? nil : account.displayName,
+            session: session,
+            weekly: weekly,
+            updatedAt: now
+        )
+    }
+
     private static func makeAgyWindow(
         label: String,
         shortWindow: String,
@@ -2092,13 +2205,18 @@ public enum StandaloneQuotaFetcher {
         bucket: AgyUsageResponse.Bucket?,
         now: Date
     ) -> QuotaWindowMetrics {
-        let left = max(0, min(100, (bucket?.remaining_fraction ?? 1.0) * 100.0))
+        let fraction = bucket?.remainingFraction.flatMap { value in
+            value.isFinite && (0...1).contains(value) ? value : nil
+        }
+        let reset = bucket?.resetTime.flatMap(parseISO8601Date).flatMap {
+            QuotaWindowMetrics.isValidEpoch($0.timeIntervalSince1970, at: now) ? $0 : nil
+        }
         return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
             windowMinutes: defaultMins,
-            leftPercent: left,
-            resetsAt: bucket?.reset_time.flatMap(parseISO8601Date),
+            leftPercent: fraction.map { $0 * 100 } ?? 100,
+            resetsAt: fraction == nil ? nil : reset,
             now: now
         )
     }
@@ -2459,8 +2577,7 @@ public enum StandaloneQuotaFetcher {
         guard QuotaWindowMetrics.isValidEpoch(updatedAt.timeIntervalSince1970, at: now) else { return nil }
 
         func build(label: String, shortWindow: String, mins: Int, bucket: ClaudeOAuthUsageResponse.Bucket?) -> QuotaWindowMetrics? {
-            guard let bucket, let used = bucket.utilization else { return nil }
-            let left = max(0, min(100, 100.0 - used))
+            guard let bucket, let used = bucket.utilization, used.isFinite, (0...100).contains(used) else { return nil }
             let resetsAt = bucket.resets_at.flatMap(parseISO8601Date)
             guard QuotaWindowMetrics.hasValidTiming(windowMinutes: mins, resetEpoch: resetsAt?.timeIntervalSince1970,
                                                     at: now) else { return nil }
@@ -2468,7 +2585,7 @@ public enum StandaloneQuotaFetcher {
                 label: label,
                 shortWindow: shortWindow,
                 windowMinutes: mins,
-                leftPercent: left,
+                leftPercent: 100 - used,
                 resetsAt: resetsAt,
                 now: now
             )
