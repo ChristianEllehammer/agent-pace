@@ -896,7 +896,7 @@ struct MobileSettingsView: View {
                     Toggle("Percentage numbers", isOn: $model.displaySettings.showPercentageText)
                     Toggle("Reset times", isOn: $model.displaySettings.showResetTime)
                     Toggle("Pace labels (over/on/under)", isOn: $model.displaySettings.showPaceLabels)
-                    Toggle("Per-window budgets in Pace-Tick Bars", isOn: $model.displaySettings.showForecastText)
+                    Toggle("Depletion forecast text", isOn: $model.displaySettings.showForecastText)
                 }
 
                 Section("Visuals & Format") {
