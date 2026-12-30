@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:09,566
+Eleven simulated minutes after switching to Go, the
+history file is unreadable and the provider check
+fails. The old view projects from 82 percent Weekly.
+
+2
+00:00:10,367 --> 00:00:19,385
+Pacing now waits for a new reading. Studio's temporary
+snapshot contains no obsolete Codex balance, and the
+original history bytes stay intact.
+

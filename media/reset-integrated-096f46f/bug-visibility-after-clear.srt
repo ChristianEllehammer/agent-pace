@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:08,882
+Clear removes Gemini’s last saved row. The old helper
+turns Cursor visibility back on and makes the saved 62
+percent eligible for alerts.
+
+2
+00:00:09,700 --> 00:00:18,568
+Cursor stays off. Its 62 percent remains saved and
+hidden, and no reading qualifies for alerts. Gemini
+stays cleared in either edit order.
+

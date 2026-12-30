@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:08,654
+Five simulated seconds after reconnecting Copilot, the
+normal refresh reuses its saved result. The old view
+drops the Weekly balance.
+
+2
+00:00:09,492 --> 00:00:16,048
+Pacing now keeps the saved 58 percent and original
+check time. A new reading is still needed for a
+forecast.
+

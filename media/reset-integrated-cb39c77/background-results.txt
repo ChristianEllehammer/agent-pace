@@ -1,0 +1,6 @@
+Synthetic Codex normalized-file and collector results
+Unreadable history, c7b1fd7: collector unavailable, previous file still contains 82% Weekly.
+Unreadable history, cb39c77: rejected row removed, reload requested once, no alert quota.
+Same-request recovery, c7b1fd7: 74% rollout shortcut rejected, zero direct reads, Weekly unavailable.
+Same-request recovery, cb39c77: one injected direct read, 41% in progress, completion and alert eligibility.
+Copilot matching check: same synthetic account and folder match before expiry.

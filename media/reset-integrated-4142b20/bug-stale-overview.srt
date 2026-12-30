@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:08,314
+These stills use simulated data. The old overview
+showed a pace marker and refill countdown beside an 82
+percent saved Weekly balance.
+
+2
+00:00:09,117 --> 00:00:15,317
+The same Work quota now shows when it was saved. Its
+credit balance was checked separately and says no
+credits.
+

@@ -1,0 +1,30 @@
+1
+00:00:00,200 --> 00:00:06,874
+This native stacked label shows percent used. The old
+label still shows a number for the expired Claude
+Session.
+
+2
+00:00:07,700 --> 00:00:16,408
+The corrected label uses a dash for the expired
+Session. Weekly keeps its saved value of 67 percent
+used, with its pace suppressed.
+
+3
+00:00:17,242 --> 00:00:25,023
+With a fresh Weekly reading, the compact label shows
+33 percent left and eligible pace. The expired Session
+remains unknown.
+
+4
+00:00:25,825 --> 00:00:32,155
+Settings previews the saved Copilot balance in both
+appearances using the same display rules as the status
+item.
+
+5
+00:00:32,992 --> 00:00:39,993
+The menu bar setup step also omits live pace for this
+saved reading. The offscreen label export uses the
+same rules.
+

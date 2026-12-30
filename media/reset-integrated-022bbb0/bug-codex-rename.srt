@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:08,811
+A display-only rename happens during collection. The
+old helper leaves the rejected 82 percent Codex
+reading and loses the fresh Gemini result.
+
+2
+00:00:09,617 --> 00:00:18,290
+The helper removes the rejected Codex reading and
+publishes Gemini's fresh 65 percent at its original
+check time. Only Gemini can alert.
+

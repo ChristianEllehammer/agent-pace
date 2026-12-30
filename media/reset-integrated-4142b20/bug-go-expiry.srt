@@ -1,0 +1,15 @@
+1
+00:00:00,200 --> 00:00:06,594
+In this matched test, a Plus account with 82 percent
+Weekly switches to Go with 14 percent Monthly.
+
+2
+00:00:07,408 --> 00:00:12,491
+Eleven minutes later, the old build brings back the
+Plus Weekly balance and projects from it.
+
+3
+00:00:13,325 --> 00:00:18,256
+At the same time, Go stays on Monthly and shows that a
+current reading is unavailable.
+

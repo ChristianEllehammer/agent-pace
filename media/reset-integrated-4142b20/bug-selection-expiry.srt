@@ -1,0 +1,18 @@
+1
+00:00:00,200 --> 00:00:06,704
+Start with Personal selected and a usable Weekly
+reading. The harness advances the synthetic clock by
+eleven minutes.
+
+2
+00:00:07,533 --> 00:00:14,176
+Once Personal’s reading expires, the old Pacing screen
+silently switches to Work and shows Work’s saved
+quota.
+
+3
+00:00:14,992 --> 00:00:21,999
+At the same expiry, Personal stays selected. Pacing
+shows that Weekly is unavailable and withholds the
+projection.
+

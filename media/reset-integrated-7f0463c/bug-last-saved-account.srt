@@ -1,0 +1,13 @@
+1
+00:00:00,200 --> 00:00:09,770
+Sync collects fresh Cursor just before Clear deletes
+the last saved Gemini row. The old helper drops Cursor
+too. It requests no reload or alert evaluation.
+
+2
+00:00:10,575 --> 00:00:20,461
+Gemini stays cleared. The helper saves Cursor at 62
+percent with its original check time, requests a
+widget reload and makes only Cursor eligible for
+alerts.
+

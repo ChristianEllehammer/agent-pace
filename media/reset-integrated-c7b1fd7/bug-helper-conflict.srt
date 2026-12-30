@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:09,258
+Studio verifies 57 percent first. A background helper
+then writes 56 percent at a newer check time. The old
+refresh drops both.
+
+2
+00:00:10,075 --> 00:00:19,609
+Studio shows its earlier 57 percent as saved. The
+actual isolated file read confirms the helper's newer
+56 percent and timestamp are preserved.
+

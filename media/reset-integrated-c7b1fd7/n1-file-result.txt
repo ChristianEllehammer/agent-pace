@@ -1,0 +1,4 @@
+Synthetic N1 Copilot helper publication. Values are percentages remaining.
+Archived 020bd52 baseline: Helper conflict: Studio nil, disk nil
+Integrated c7b1fd7: Helper conflict: Studio Optional(57.0), disk Optional(56.0)
+The integrated fixture verified Studio's original check time and the newer on-disk observation time.

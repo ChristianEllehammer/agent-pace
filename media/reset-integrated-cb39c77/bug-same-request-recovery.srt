@@ -1,0 +1,13 @@
+1
+00:00:00,200 --> 00:00:10,186
+When history becomes readable again, the old collector
+takes a 21-second-old rollout showing 74 percent. It
+rejects the result, and makes no direct read.
+
+2
+00:00:10,992 --> 00:00:20,745
+The collector carries the earlier failure forward and
+makes one simulated direct read. The resulting 41
+percent reaches progress, completion and alert
+eligibility.
+

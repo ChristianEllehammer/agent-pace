@@ -1,0 +1,20 @@
+1
+00:00:00,200 --> 00:00:06,050
+The old screen treated a complete Pro 200 Weekly
+reading as incomplete and held back reset advice.
+
+2
+00:00:06,867 --> 00:00:11,869
+Pro 200 now opens on Weekly and offers advice for the
+plan’s only quota window.
+
+3
+00:00:12,700 --> 00:00:17,893
+Go had the same problem. It showed Monthly quota and
+still treated the account as incomplete.
+
+4
+00:00:18,700 --> 00:00:23,383
+Go now opens on Monthly and can offer advice using
+that plan’s only quota window.
+

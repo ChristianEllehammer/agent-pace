@@ -1,0 +1,11 @@
+1
+00:00:00,200 --> 00:00:06,162
+On credential-free Claude startup, the old build drops
+a saved Weekly reading whose reset is still ahead.
+
+2
+00:00:06,992 --> 00:00:13,749
+The same startup shows 33 percent at the last check,
+with its saved timestamp. Pacing waits for a new
+reading.
+

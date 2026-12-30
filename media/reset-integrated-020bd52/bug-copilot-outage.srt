@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:06,932
+This time the fixture injects a failed provider read.
+The old view hides the saved Copilot balance during
+the outage.
+
+2
+00:00:07,742 --> 00:00:16,322
+The provider result stays unavailable. Pacing keeps
+the eligible 58 percent visible as a saved
+observation, with its original check time.
+

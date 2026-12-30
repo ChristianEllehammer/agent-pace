@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:07,677
+The collector finds no usable Codex quota. The old
+helper skips the file write and leaves the previous 82
+percent in place.
+
+2
+00:00:08,492 --> 00:00:15,677
+The isolated publication removes the rejected row and
+requests a reload once. The result supplies no quota
+for alerts.
+

@@ -1,0 +1,27 @@
+1
+00:00:00,200 --> 00:00:06,524
+After a routine cache hit, the old menu list presents
+the saved Copilot balance with pacing information.
+
+2
+00:00:07,325 --> 00:00:14,361
+The menu list keeps the saved balance and its original
+check time visible. It waits for a new observation
+before showing pace.
+
+3
+00:00:15,200 --> 00:00:19,863
+During the synthetic outage, the old account detail
+projects from the last reading.
+
+4
+00:00:20,700 --> 00:00:27,562
+The same failed read keeps the last observed balance
+visible. The menu detail shows its check time and
+stops projecting.
+
+5
+00:00:28,367 --> 00:00:34,459
+A later successful check returns the same percentages.
+Its fresh observation restores current pacing.
+

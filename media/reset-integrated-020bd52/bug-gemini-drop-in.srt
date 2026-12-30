@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:08,421
+Five simulated seconds after Clear, a new Gemini file
+reports 32 percent Weekly. The old build drops this
+new observation.
+
+2
+00:00:09,242 --> 00:00:16,814
+Studio accepts the fresh file and shows 32 percent.
+The test confirms the balance and its timestamp
+survive a settings save.
+

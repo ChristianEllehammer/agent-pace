@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:07,787
+Gemini is cleared while sync is in flight. The old
+helper restores the retained 66 percent and makes it
+eligible for alerts.
+
+2
+00:00:08,617 --> 00:00:16,946
+Gemini stays cleared and cannot supply an alert. When
+Clear removed the last row, the tested file stays
+absent and there is no reload request.
+

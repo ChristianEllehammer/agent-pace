@@ -1,0 +1,12 @@
+1
+00:00:00,200 --> 00:00:08,904
+In separate fixtures, a settings save turns on Show
+used and another writer publishes a fresh Cursor
+balance. The old helper loses both changes.
+
+2
+00:00:09,742 --> 00:00:19,260
+Show used stays on. In the other fixture, Cursor keeps
+its 62 percent and original time. Only the collected
+Gemini reading is eligible for alerts.
+

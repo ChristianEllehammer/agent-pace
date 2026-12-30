@@ -1,0 +1,106 @@
+1
+00:00:00,200 --> 00:00:08,314
+These stills use simulated data. The old overview
+showed a pace marker and refill countdown beside an 82
+percent saved Weekly balance.
+
+2
+00:00:09,117 --> 00:00:15,317
+The same Work quota now shows when it was saved. Its
+credit balance was checked separately and says no
+credits.
+
+3
+00:00:16,158 --> 00:00:22,662
+Start with Personal selected and a usable Weekly
+reading. The harness advances the synthetic clock by
+eleven minutes.
+
+4
+00:00:23,492 --> 00:00:30,135
+Once Personal’s reading expires, the old Pacing screen
+silently switches to Work and shows Work’s saved
+quota.
+
+5
+00:00:30,950 --> 00:00:37,958
+At the same expiry, Personal stays selected. Pacing
+shows that Weekly is unavailable and withholds the
+projection.
+
+6
+00:00:38,783 --> 00:00:44,633
+The old screen treated a complete Pro 200 Weekly
+reading as incomplete and held back reset advice.
+
+7
+00:00:45,450 --> 00:00:50,452
+Pro 200 now opens on Weekly and offers advice for the
+plan’s only quota window.
+
+8
+00:00:51,283 --> 00:00:56,477
+Go had the same problem. It showed Monthly quota and
+still treated the account as incomplete.
+
+9
+00:00:57,283 --> 00:01:01,966
+Go now opens on Monthly and can offer advice using
+that plan’s only quota window.
+
+10
+00:01:02,783 --> 00:01:09,177
+In this matched test, a Plus account with 82 percent
+Weekly switches to Go with 14 percent Monthly.
+
+11
+00:01:09,992 --> 00:01:15,074
+Eleven minutes later, the old build brings back the
+Plus Weekly balance and projects from it.
+
+12
+00:01:15,908 --> 00:01:20,839
+At the same time, Go stays on Monthly and shows that a
+current reading is unavailable.
+
+13
+00:01:21,658 --> 00:01:27,621
+On credential-free Claude startup, the old build drops
+a saved Weekly reading whose reset is still ahead.
+
+14
+00:01:28,450 --> 00:01:35,208
+The same startup shows 33 percent at the last check,
+with its saved timestamp. Pacing waits for a new
+reading.
+
+15
+00:01:36,033 --> 00:01:42,359
+Plus still needs both readings for reset advice. With
+Session missing, you can simulate the known Weekly
+limit.
+
+16
+00:01:43,200 --> 00:01:50,482
+With both Plus windows known, advice compares recent
+and typical usage to estimate depletion and suggest
+when to check again.
+
+17
+00:01:51,283 --> 00:01:58,006
+The separate what-if projection uses average usage
+since this window began. The slider lets you test a
+different pace.
+
+18
+00:01:58,825 --> 00:02:05,364
+One credit covers Session and Weekly and expires
+before the Weekly refill. The second credit has
+unknown coverage.
+
+19
+00:02:06,200 --> 00:02:14,650
+Claude’s Weekly credit was recorded locally. These are
+planning tools. A bonus is never guaranteed, and
+AgentPace does not redeem credits.
+

@@ -1,0 +1,6 @@
+Synthetic normalized-file and alert-eligibility readback. Verified in both edit orders and both publication modes.
+Clear removes the only saved Gemini row. The same fixture turns off Cursor visibility and sync obtains fresh Cursor 62%.
+7f0463c saves Cursor 62% but resets visibility to On, leaving Cursor visible and eligible for alert evaluation.
+096f46f saves Cursor 62% with visibility Off. The reading is hidden and does not qualify for alert evaluation.
+Both builds keep Gemini cleared and request a widget reload. No widget is reloaded and no alert is sent.
+Separate enabled-Cursor control: leaving Cursor enabled keeps its 62% visible and alert-eligible in both builds.

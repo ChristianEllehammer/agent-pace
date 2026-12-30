@@ -1,0 +1,17 @@
+1
+00:00:00,200 --> 00:00:08,188
+The saved Claude reading is eleven minutes old, and
+Session reset five minutes ago. The old view labels an
+inferred full balance as saved.
+
+2
+00:00:08,992 --> 00:00:14,729
+With the same saved file and simulated clock, Session
+shows that its current reading is unavailable.
+
+3
+00:00:15,533 --> 00:00:22,339
+Weekly is still open. It keeps its saved 33 percent
+and original check time while Pacing waits for a fresh
+reading.
+

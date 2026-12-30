@@ -1,0 +1,11 @@
+1
+00:00:00,200 --> 00:00:07,987
+Eleven simulated minutes after switching to Go, the
+provider check fails on restart. The old build
+projects from the Plus balance.
+
+2
+00:00:08,825 --> 00:00:13,303
+At the same restart, Weekly stays unavailable until a
+new reading arrives.
+

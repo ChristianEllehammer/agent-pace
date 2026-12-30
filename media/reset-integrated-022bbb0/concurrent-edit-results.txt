@@ -1,0 +1,4 @@
+Synthetic concurrent-edit readbacks. All cases passed their expected before and after results in ordinary and forced publication.
+Codex display-name change during a mixed sync: cb39c77 kept rejected 82% and missed fresh Gemini. 022bbb0 removed Codex, published 65% Gemini at its original check time and admitted only Gemini to alert selection.
+Concurrent Gemini Clear: cb39c77 restored 66% and made it alert eligible. 022bbb0 kept it absent and excluded it from alerts. Clearing the last row left the file absent without a reload decision.
+Separate controls: cb39c77 overwrote Show used and lost the newer unrelated Cursor row. 022bbb0 retained the setting and preserved Cursor's exact 62% and check time. Cursor did not supply an alert.

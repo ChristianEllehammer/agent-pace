@@ -1,0 +1,5 @@
+Synthetic normalized-file readback. Verified in ordinary and forced publication.
+Clear removes the only saved row, Gemini 66%, after collection has also obtained fresh Cursor 62%.
+022bbb0 keeps Gemini cleared but fails to write fresh Cursor. No widget reload is requested and no reading qualifies for alert evaluation.
+7f0463c keeps Gemini cleared and saves only Cursor at 62%, preserving its original check time. It requests a widget reload and returns only Cursor for alert evaluation.
+When sync collects no fresh replacement, both versions leave the just-cleared file absent. Both versions preserve a malformed file and return no eligible alert or reload decision.

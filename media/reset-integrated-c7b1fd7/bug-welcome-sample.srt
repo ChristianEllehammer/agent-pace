@@ -1,0 +1,17 @@
+1
+00:00:00,200 --> 00:00:05,675
+On the original build, the welcome illustration shows
+the saved Copilot balance during an outage.
+
+2
+00:00:06,492 --> 00:00:14,922
+When the illustration uses demo quota, Sample data
+appears beside the example. Both the menu strip and
+the illustration use the same sample.
+
+3
+00:00:15,742 --> 00:00:22,803
+Once a fresh Copilot observation arrives, the
+illustration shows that account's 40 and 58 percent
+readings again.
+
