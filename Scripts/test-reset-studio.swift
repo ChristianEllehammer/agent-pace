@@ -49,6 +49,7 @@ enum ResetStudioTests {
 
     static func main() async {
         do {
+            try checkMissingAntigravityWindows()
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("AgentPace-Studio-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -111,6 +112,46 @@ enum ResetStudioTests {
 
     private static func check(_ condition: Bool, _ message: String, line: Int = #line) throws {
         guard condition else { throw Failure(description: "Line \(line): \(message)") }
+    }
+
+    private static func checkMissingAntigravityWindows() throws {
+        let account = ProviderAccount.defaultAccount(for: .antigravity)
+        let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
+        model.accounts = [account]
+        model.clockNow = now
+
+        func make(_ window: ResetWindow, left: Double, reset: Date?) -> QuotaWindowMetrics {
+            let weekly = window == .weekly
+            return .make(label: weekly ? "Weekly" : "Session", shortWindow: weekly ? "7d" : "5h",
+                         windowMinutes: weekly ? 10_080 : 300, leftPercent: left, resetsAt: reset, now: now)
+        }
+
+        for missing in [ResetWindow.session, .weekly] {
+            let sibling: ResetWindow = missing == .session ? .weekly : .session
+            let unknown = make(missing, left: 100, reset: nil)
+            for (left, reset) in [(100.0, t(3600)), (0, t(3600)), (37.5, nil), (0, nil)] as [(Double, Date?)] {
+                let valid = make(sibling, left: left, reset: reset)
+                let quota = ProviderQuota(provider: .antigravity, accountID: account.id,
+                                          session: missing == .session ? unknown : valid,
+                                          weekly: missing == .weekly ? unknown : valid, updatedAt: now)
+                let row = StudioAccountQuota(quota, model: model)
+                try check(!row.isKnown(unknown, at: now) && row.currentMetric(for: missing, at: now) == nil,
+                          "A fresh missing \(missing) window cannot become a Studio percentage")
+                guard case .unavailable = PopoverQuotaReading(quota: row, window: missing, at: now),
+                      case let .current(reading) = PopoverQuotaReading(quota: row, window: sibling, at: now)
+                else { throw Failure(description: "The popover must preserve only the valid sibling") }
+                try check(reading == valid, "Full, zero and undated partial percentages stay available")
+                try check(!quota.projected(at: t(60)).isKnown(unknown, at: t(60)),
+                          "Projection cannot turn a missing percentage into a reading")
+                try check(!quota.isKnown(valid, at: t(3601)), "Elapsed resets and stale undated readings remain unknown")
+            }
+        }
+
+        let noCap = QuotaWindowMetrics.make(label: "No cap", shortWindow: "all", windowMinutes: 43_200,
+                                            leftPercent: 100, resetsAt: nil, now: now)
+        let openRouter = ProviderQuota(provider: .openrouter, session: make(.session, left: 75, reset: t(3600)),
+                                       weekly: noCap, updatedAt: now)
+        try check(openRouter.isKnown(noCap, at: now), "OpenRouter genuinely reports undated uncapped usage")
     }
 
     nonisolated private static func t(_ seconds: TimeInterval) -> Date {

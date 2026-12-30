@@ -1351,9 +1351,11 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         return hours < 48 ? "\(hours)h old" : "\(hours / 24)d old"
     }
 
-    /// A window that has reset since the reading was taken has an unknown level, not a full one.
+    /// Whether a window has a usable quota level at the given date.
     public func isKnown(_ window: QuotaWindowMetrics, at now: Date) -> Bool {
         if let resetsAt = window.resetsAt { return resetsAt > now }
+        // Antigravity uses an undated 100% as the missing bucket marker.
+        if provider == .antigravity && window.leftPercent == 100 { return false }
         return staleAge(at: now) == nil
     }
 
