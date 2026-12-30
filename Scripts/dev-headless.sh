@@ -51,6 +51,11 @@ absolute_path() {
   esac
 }
 
+can_reuse_build() {
+  local config="$ROOT/Config/Local.xcconfig"
+  [[ -z "${XCODE_XCCONFIG_FILE+x}" && ! -L "$config" && ! -e "$config" ]]
+}
+
 build_fingerprint() {
   python3 - "$ROOT" "$@" <<'PY'
 import hashlib
@@ -67,7 +72,7 @@ for value in (version, os.environ.get("DEVELOPER_DIR", ""), os.environ.get("SDKR
 
 
 def add(path):
-    if path.name in (".DS_Store", "xcuserdata"):
+    if path.name in (".DS_Store", "xcuserdata") or path == root / "Config/Local.xcconfig":
         return
     mode = path.lstat().st_mode
     if stat.S_ISDIR(mode):
@@ -94,7 +99,7 @@ cmd_build() {
   local dev_version fingerprint="" build_num
   dev_version="$(resolve_version)"
   [[ -n "$dev_version" ]] || die "could not resolve developer build version"
-  if [[ -z "${XCODE_XCCONFIG_FILE+x}" ]]; then
+  if can_reuse_build; then
     fingerprint="$(build_fingerprint "$dev_version" App Scripts/release_version.py)"
   fi
   if [[ "${1:-}" == "if-needed" && -x "$EXE" ]] && build_is_current "$DERIVED" "$fingerprint"; then
@@ -149,7 +154,7 @@ invalidate_build() {
 }
 
 finish_build() {
-  if [[ -n "$2" ]]; then
+  if [[ -n "$2" ]] && can_reuse_build; then
     mv -f "$1/.build-started" "$1/.build-ready"
   fi
 }
@@ -250,7 +255,7 @@ PY
 
 cmd_build_ios() {
   local fingerprint=""
-  if [[ -z "${XCODE_XCCONFIG_FILE+x}" ]]; then
+  if can_reuse_build; then
     fingerprint="$(build_fingerprint "" iOSApp iOSWidget)"
   fi
   if [[ "${1:-}" == "if-needed" && -f "$IOS_APP/Info.plist" ]] && build_is_current "$IOS_DERIVED" "$fingerprint"; then

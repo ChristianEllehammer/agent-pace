@@ -100,7 +100,7 @@ Use the change's existing worktree for regular builds. For before captures, reus
 
 Headless builds and captures hold one lock per platform for the entire command. Simulator captures also lock the shared headless device across worktrees. Reset tests have their own lock. If a folder is busy, retry once the active job and its children exit. Leave the lock file in place, even after an interruption. Keep raw Xcode invocations out of these managed folders. The helpers retain build folders between runs.
 
-Setting `XCODE_XCCONFIG_FILE` makes every headless capture invoke Xcode. Xcode reads the override and its includes directly.
+When `XCODE_XCCONFIG_FILE` is set or `Config/Local.xcconfig` exists, including as a symlink, every headless capture invokes Xcode. Xcode reads the override and its includes directly.
 
 Run `python3 Scripts/test-build-folders.py` to exercise the folder and lock behavior with synthetic tools, without compiling or opening the app.
 

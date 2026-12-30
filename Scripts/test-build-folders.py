@@ -268,6 +268,28 @@ class BuildFolders(unittest.TestCase):
                 self.assertTrue(stamp.is_file())
                 self.assertEqual((build_dir / "calls").read_text(), "build\n" * 4)
 
+    def test_local_config_builds_bypass_stamps_for_files_and_symlinks(self):
+        config = self.worktree / "Config/Local.xcconfig"
+        for folder, args in (
+            ("headless", ("surfaces",)),
+            ("headless-ios", ("ios-screenshot", "fixture.png")),
+        ):
+            with self.subTest(platform=folder):
+                build_dir = self.worktree / "build" / folder
+                stamp = build_dir / ".build-ready"
+                self.run_helper("dev-headless.sh", *args)
+                self.assertTrue(stamp.is_file())
+                config.write_text("EXAMPLE_SETTING = 1\n")
+                self.run_helper("dev-headless.sh", *args)
+                self.assertFalse(stamp.exists())
+                config.unlink()
+                config.symlink_to(self.root / "missing.xcconfig")
+                self.run_helper("dev-headless.sh", *args)
+                self.assertFalse(stamp.exists())
+                self.assertFalse((build_dir / ".build-started").exists())
+                self.assertEqual((build_dir / "calls").read_text(), "build\n" * 3)
+                config.unlink()
+
     def test_interruption_keeps_lock_until_writer_exits(self):
         process, gate = self.start_held(
             "dev-headless.sh", "build", gate_var="MOCK_BUILD_GATE", gate_name="build",
