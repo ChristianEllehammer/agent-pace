@@ -153,6 +153,10 @@ Open the account in **Providers** to see credit details and the last check time.
 - **Codex** checks the credit count through its existing read-only CLI connection. Local session logs can supply quota only. A fresh count, including zero, can be available even when credit details are incomplete or missing. A count is treated as fresh for five minutes. Non-default accounts need a dedicated Codex config folder for automatic checks.
 - **Claude** can supply Session and Weekly quota readings, while credit grants, uses, and refill confirmations are recorded manually. Confirm the current plan and record a new login when you switch users in the same Claude config folder. Individual reset records do not establish shared Team or Enterprise limits. Model-specific Fable weekly coverage can be recorded, but there is no Fable-specific usage rate for advice.
 
+For a reset Claude offers you, check **Settings → Usage → Limit resets** in Claude for the type and expiry. In Studio, open **Providers**, select the matching Claude account, and choose **Reset credits → Record a Claude reset…**. Enter the coverage, grant date and time, and expiry. Choose **Unknown** if you cannot verify the expiry. If Studio finds a matching grant, compare it with the offer and choose **Save separate grant** only if you received a distinct reset.
+
+To fix an unused grant, open **Credit details → Correct expiry…** for that record. A recorded grant whose deadline has passed can still be corrected while it remains in local history. Use **Reset for free** in Claude to redeem the offer, then use **Mark used…** in Studio to record the use. AgentPace records these details locally and leaves the current Claude reset balance unknown. [Claude’s guide to limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
+
 When Codex reports a full reset, AgentPace recognizes Monthly coverage for Go, Session and Weekly for Plus and Business Standard, and Weekly for Pro 100/200/500 and Business Premium. Other reset types or unmapped plans have unknown coverage. Check the provider when coverage or deadlines are missing, or when the balance check is stale, disabled, or unavailable.
 
 In **Pacing**, select the account and quota window to review local history and gaps. History is scoped to the account profile and plan. Codex history and local edits require an account identifier from the CLI. If the identifier is missing or invalid, Studio can still show the latest credit count. A verified login can resume its history with a gap in observations.
@@ -161,9 +165,9 @@ History begins with eligible local readings. Sleep, failed reads, and source cha
 
 Reset advice compares waiting with using a known credit based on recent and comparable usage, the next scheduled refill, credit coverage and expiry, and other limits that could stop work. Sparse or stale readings can call for another check. Verify availability and eligibility in the provider’s usage settings and redeem there.
 
-The separate weekly-refill experiment uses reliably observed days and confirmed automatic refills. It withholds a forecast when evidence is sparse or unstable, when it fails to beat historical-frequency and no-bonus baselines on later observations, or when it exceeds calibration or false-alarm limits. Synthetic fixtures exercise those checks. Real promotional bonuses remain unvalidated, and reset advice never assumes one will arrive.
+The experimental weekly forecast looks for unscheduled, automatic refills. It withholds an estimate when there are too few reliable observations, the next renewal is uncertain, or past predictions fail accuracy and false-alarm checks. Synthetic data exercises these checks. Accuracy on real promotional bonuses is still unknown, and reset advice never assumes one will arrive.
 
-Reset history stays on the Mac and is separate from widgets and sync. See [Local reset history](SECURITY.md#local-reset-history) for retention and storage details.
+Studio’s reset records, history, and advice are Mac-only. The iPhone app and widgets show quota and scheduled reset times. The local reset ledger stays out of widget snapshots and sync. [Local reset history](SECURITY.md#local-reset-history)
 
 ---
 
@@ -183,6 +187,8 @@ See [SECURITY.md](SECURITY.md) for the full threat model and reporting process.
 ## Install
 
 ### macOS 14+ (Xcode)
+
+The current GitHub release workflow uses ad-hoc signing for both beta and stable ZIPs. Gatekeeper rejected the tested beta download. The steps below build and install from source for local use. [Apple’s guide to Gatekeeper](https://support.apple.com/en-us/102445)
 
 ```bash
 git clone https://github.com/ChristianEllehammer/agent-pace.git
@@ -253,7 +259,7 @@ Open **Settings** from the sidebar (or press **⌘,**) to switch between the **S
 
 The [release workflow](.github/workflows/release.yml) publishes a beta when a push to `main` changes the macOS app, widget, shared macOS code, resources, Xcode project, macOS scheme or build settings. Changes limited to workflows, documentation, scripts or the website skip the beta. A push that also changes the app still publishes one.
 
-You can run a beta manually or publish a stable release with a version tag or a manual workflow run.
+You can run a beta manually. Complete the [macOS release acceptance checks](CONTRIBUTING.md#macos-release-acceptance) before publishing a stable release with a version tag or manual workflow run.
 
 ```bash
 # Stable release from an exact tag
