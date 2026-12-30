@@ -51,6 +51,7 @@ struct ResetEvidenceTests {
         try handleExpiryAndManualEvidence(store(root, "expiry"))
         try assistClaudeGrantRecording(store(root, "claude-grants"))
         try checkClaudeGrantWithChangedDeadline(store(root, "claude-changed-deadline"))
+        try checkClaudeGrantExpiryCombinations(root)
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
         try checkStorage(root)
         try roundTripForecast(root)
@@ -962,6 +963,35 @@ struct ResetEvidenceTests {
                   && Set(events.compactMap(\.creditID)) == expectedIDs && events.allSatisfy { $0.kind == .grant },
                   "A confirmed separate grant, a different grant time with a different deadline, and different coverage save once each")
         print("Claude grants with a changed deadline passed duplicate, confirmation, and isolation checks")
+    }
+
+    private static func checkClaudeGrantExpiryCombinations(_ root: URL) throws {
+        let expiries: [ResetExpiry] = [.unknown, .none, .deadline(t(3600)), .deadline(t(7200))]
+        for (originalIndex, originalExpiry) in expiries.enumerated() {
+            for (revisedIndex, revisedExpiry) in expiries.enumerated() {
+                let scenario = "\(originalIndex)-\(revisedIndex)"
+                let ledger = store(root, "claude-expiry-\(scenario)")
+                let scope = try ledger.configureClaudeAccount(claude, plan: .max, at: time)
+                let original = try ledger.recordManualGrant(in: scope, id: UUID(), coverage: .weekly,
+                                                            expiry: originalExpiry, grantedAt: t(60), now: t(120))
+                let before = try evidence(ledger, at: t(180), account: claude)
+                let retryID = UUID()
+                for retry in 0..<2 {
+                    do {
+                        _ = try ledger.recordManualGrant(in: scope, id: retryID, coverage: .weekly,
+                                                        expiry: revisedExpiry, grantedAt: t(95), now: t(130 + Double(retry)))
+                        throw Failure(description: "Expiry combination \(scenario) accepted an unconfirmed duplicate")
+                    } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+                        try check(match == original, "Expiry combination \(scenario) identifies the original grant")
+                    }
+                    let after = try evidence(ledger, at: t(180), account: claude)
+                    try check(after.manualCredits(at: t(180)) == [original]
+                              && after.activeHistory == before.activeHistory,
+                              "Expiry combination \(scenario) preserves the stored credit and grant event on each rejected attempt")
+                }
+            }
+        }
+        print("Claude grants passed all 16 ordered expiry combinations with no writes on rejected attempts")
     }
 
     private static func claudeReading(

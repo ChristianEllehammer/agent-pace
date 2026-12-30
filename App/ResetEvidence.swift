@@ -438,11 +438,9 @@ struct ResetHistory: Codable, Equatable, Sendable {
             let existing = row.credit
             guard existing.source == .manual, existing.coverage == coverage,
                   let existingGrant = existing.grantedAt else { return false }
-            let sameGrant = Self.sameEntryMinute(existingGrant, grantedAt)
-            if let existingDeadline = existing.expiry.date, let deadline = expiry.date {
-                return sameGrant || Self.sameEntryMinute(existingDeadline, deadline)
-            }
-            return sameGrant && (existing.expiry == expiry || existing.expiry == .unknown || expiry == .unknown)
+            if Self.sameEntryMinute(existingGrant, grantedAt) { return true }
+            guard let existingDeadline = existing.expiry.date, let deadline = expiry.date else { return false }
+            return Self.sameEntryMinute(existingDeadline, deadline)
         }), matching.credit.id != confirmedDuplicateID {
             throw ResetHistoryError.possibleDuplicateGrant(matching.credit)
         }
