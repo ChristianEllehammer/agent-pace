@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+CDPATH= cd -- "$(dirname "$0")/.."
 source Scripts/build-lock.sh
 
 for suite in "$@"; do

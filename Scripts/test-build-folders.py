@@ -200,6 +200,37 @@ class BuildFolders(unittest.TestCase):
         result = self.run_helper(*args, cwd=cwd, expect=1)
         self.assertIn("Build folder is busy", result.stderr)
 
+    def test_relative_helpers_ignore_cdpath(self):
+        shadow = self.fixture("shadow checkout")
+        for scenario, cdpath in (("dot", "."), ("shadow", str(shadow))):
+            for script, action, call_log in (
+                ("dev-headless.sh", "surfaces", "headless/calls"),
+                ("test-resets.sh", "evidence", "reset-tests/modules/calls"),
+            ):
+                with self.subTest(script=script, scenario=scenario):
+                    checkout = self.fixture(f"{scenario} {script}")
+                    result = subprocess.run(
+                        [f"Scripts/{script}", action], cwd=checkout,
+                        env={**self.env, "CDPATH": cdpath}, text=True,
+                        capture_output=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse((shadow / "build").exists(), "helper built in the shadow checkout")
+                    lines = result.stdout.splitlines()
+                    if script == "dev-headless.sh":
+                        self.assertEqual(len(lines), 3, result.stdout)
+                        self.assertTrue(lines[0].startswith("Building AgentPace "), result.stdout)
+                        self.assertTrue(lines[1].startswith("Built "), result.stdout)
+                        self.assertEqual(lines[2], "synthetic-surface")
+                        expected_call = "build\n"
+                    else:
+                        self.assertEqual(len(lines), 1, result.stdout)
+                        fixtures = Path(lines[0])
+                        self.assertEqual(fixtures.name, "fixtures")
+                        self.assertEqual(fixtures.parent.parent, Path(self.env["TMPDIR"]))
+                        expected_call = "compile\n"
+                    self.assertEqual((checkout / "build" / call_log).read_text(), expected_call)
+
     def test_repeat_and_refresh(self):
         tree = self.worktree / "build"
         source = self.worktree / "App/Example.swift"

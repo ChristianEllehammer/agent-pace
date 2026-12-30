@@ -18,7 +18,7 @@
 #   Scripts/dev-headless.sh ios-video <output.mp4> [--seconds N]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)"
 source "$ROOT/Scripts/build-lock.sh"
 DERIVED="$ROOT/build/headless"
 APP="$DERIVED/Build/Products/Release/AgentPace Headless.app"
