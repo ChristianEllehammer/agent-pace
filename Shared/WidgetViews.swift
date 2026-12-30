@@ -682,8 +682,12 @@ struct QuotaResetPlan {
             exhausted ? "Used up" : status(showPercentage: true, showUsed: false)
         }
 
-        func status(settings: WidgetDisplaySettings) -> String {
-            status(showPercentage: settings.showPercentageText, showUsed: settings.showUsedPercent)
+        func status(settings: WidgetDisplaySettings, includeExhaustion: Bool = false) -> String {
+            let level = status(showPercentage: settings.showPercentageText, showUsed: settings.showUsedPercent)
+            if includeExhaustion && exhausted && settings.showPercentageText {
+                return "\(level) · Used up"
+            }
+            return level
         }
 
         private func status(showPercentage: Bool, showUsed: Bool) -> String {
@@ -921,6 +925,15 @@ struct QuotaResetPlan {
         let unit = budget.shortUnit.isEmpty ? " to reset" : budget.shortUnit
         let scope = dense ? label : "\(label) budget"
         return "\(scope)\(qualifier) · \(symbol)\(budget.amount)\(unit)"
+    }
+
+    func circularAccessibilityLabel(settings: WidgetDisplaySettings) -> String {
+        var summary = quota.map { "\($0.displayTitle). " } ?? ""
+        summary += "\(headline). "
+        if settings.showPercentageText, let limit = limitingWindow, !limit.exhausted {
+            summary += "\(limit.name), \(limit.status(settings: settings)). "
+        }
+        return summary + guidance(settings: settings)
     }
 }
 
@@ -2095,7 +2108,7 @@ public struct LockScreenCircularWidgetView: View {
         }
         .padding(3)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(quota.displayTitle). \(plan.headline). \(plan.guidance(settings: settings))")
+        .accessibilityLabel(plan.circularAccessibilityLabel(settings: settings))
     }
 
     private func circularStatus(_ plan: QuotaResetPlan) -> String {

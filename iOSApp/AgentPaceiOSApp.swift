@@ -812,7 +812,7 @@ private struct MobileResetPlanView: View {
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(window.exhausted ? "0% left · Used up" : window.status)
+                            Text(window.status(settings: settings, includeExhaustion: true))
                                 .font(.subheadline.monospacedDigit())
                             if window.state == .current && settings.showResetTime {
                                 Text("Resets \(window.resetTime(settings: settings))")

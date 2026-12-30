@@ -98,6 +98,7 @@ struct WidgetResetPlanTests {
         testAntigravityBucketClassification()
         testAntigravityFieldAliases()
         testWidgetStatusSettings()
+        testCircularAccessibilityLabel()
 
         print("PASS widget reset planning")
     }
@@ -135,7 +136,69 @@ struct WidgetResetPlanTests {
             expect(reading.status(settings: used) == usedStatus, "\(reading.state): show the amount used when known")
             expect(reading.status(settings: hiddenLeft) == hiddenStatus && reading.status(settings: hiddenUsed) == hiddenStatus,
                    "\(reading.state): hiding percentages keeps status independent of direction")
+            let mobileLeft = reading.exhausted ? "0% left · Used up" : leftStatus
+            let mobileUsed = reading.exhausted ? "100% used · Used up" : usedStatus
+            expect(reading.status(settings: left, includeExhaustion: true) == mobileLeft
+                   && reading.status(settings: used, includeExhaustion: true) == mobileUsed,
+                   "\(reading.state): mobile plan uses the selected amount and labels confirmed exhaustion")
+            expect(reading.status(settings: hiddenLeft, includeExhaustion: true) == hiddenStatus
+                   && reading.status(settings: hiddenUsed, includeExhaustion: true) == hiddenStatus,
+                   "\(reading.state): mobile plan hides amounts without losing status")
         }
+    }
+
+    private static func testCircularAccessibilityLabel() {
+        var left = WidgetDisplaySettings()
+        left.showPercentageText = true
+        left.showUsedPercent = false
+        var used = left
+        used.showUsedPercent = true
+        var hidden = used
+        hidden.showPercentageText = false
+
+        let session = window(left: 25, minutes: 300, seconds: 7200)
+        let weekly = window(left: 70, minutes: 10_080, seconds: 4 * 86_400)
+        let unknown = window(left: 100, minutes: 10_080, seconds: nil)
+        let current = plan(session, weekly)
+
+        func checkLabel(_ plan: QuotaResetPlan, _ settings: WidgetDisplaySettings, amount: String? = nil) {
+            let title = plan.quota.map { "\($0.displayTitle). " } ?? ""
+            let quota = amount.map { "\($0). " } ?? ""
+            let expected = "\(title)\(plan.headline). \(quota)\(plan.guidance(settings: settings))"
+            expect(plan.circularAccessibilityLabel(settings: settings) == expected,
+                   "circular widget announces the visible amount separately from its guidance: \(expected)")
+        }
+
+        expect(current.limitingWindow?.metrics == session, "the current fixture selects the session")
+        checkLabel(current, left, amount: "Session, 25% left")
+        checkLabel(current, used, amount: "Session, 75% used")
+        checkLabel(current, hidden)
+
+        let partial = plan(session, unknown)
+        expect(partial.headline == "Session plan" && partial.guidance(settings: left).contains("Check the other limit"),
+               "the partial fixture keeps the scope and caveat")
+        checkLabel(partial, left, amount: "Session, 25% left")
+        checkLabel(partial, hidden)
+        checkLabel(plan(window(left: 100, minutes: 300, seconds: nil), weekly), used, amount: "Weekly, 30% used")
+
+        let equalWeekly = window(left: 50, minutes: 10_080, seconds: 8064 * 60)
+        let tied = plan(session, equalWeekly)
+        expect(tied.headline == "Both limits have equal headroom", "the equal-headroom fixture preserves the tie")
+        let displayedLimit = tied.limitingWindow!
+        checkLabel(tied, left, amount: "\(displayedLimit.name), \(displayedLimit.percent(showUsed: false)) left")
+
+        let exhaustedSession = window(left: 0, minutes: 300, seconds: 7200)
+        let exhausted = plan(exhaustedSession, weekly)
+        expect(exhausted.headline == "Session used up", "the exhausted fixture names the blocked window")
+        checkLabel(exhausted, left)
+        checkLabel(exhausted, used)
+        checkLabel(exhausted, hidden)
+        checkLabel(plan(exhaustedSession, window(left: 0, minutes: 10_080, seconds: 4 * 86_400)), used)
+        checkLabel(plan(window(left: 100, minutes: 300, seconds: 7200), unknown), used)
+        checkLabel(plan(window(left: 100, minutes: 300, seconds: nil), unknown), used)
+        checkLabel(plan(window(left: 25, minutes: 300, seconds: nil), unknown), used)
+        checkLabel(plan(session, weekly, observedAt: now.addingTimeInterval(-2701)), used)
+        checkLabel(QuotaResetPlan(quota: nil, now: now), used)
     }
 
     private static func testPaceTickBadge() {
