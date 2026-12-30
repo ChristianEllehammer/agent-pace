@@ -426,18 +426,44 @@ struct ResetHistory: Codable, Equatable, Sendable {
 
     @discardableResult
     mutating func recordGrant(
-        id: UUID, coverage: ResetCoverage, expiry: ResetExpiry, grantedAt: Date, recordedAt: Date
+        id: UUID, coverage: ResetCoverage, expiry: ResetExpiry, grantedAt: Date, recordedAt: Date,
+        confirmedDuplicateID: String? = nil
     ) throws -> ResetCredit {
         let credit = ResetCredit(id: id.uuidString, coverage: coverage, grantedAt: grantedAt, expiry: expiry, source: .manual)
         if let existing = credits.first(where: { $0.credit.id == credit.id }) {
             guard existing.credit == credit else { throw ResetHistoryError.invalidEvidence }
             return credit
         }
+        if scope.provider == .claude, let matching = credits.last(where: { row in
+            let existing = row.credit
+            guard existing.source == .manual, existing.coverage == coverage,
+                  let existingGrant = existing.grantedAt else { return false }
+            let sameGrant = Self.sameEntryMinute(existingGrant, grantedAt)
+            if let existingDeadline = existing.expiry.date, let deadline = expiry.date {
+                return Self.sameEntryMinute(existingDeadline, deadline)
+            }
+            return sameGrant && (existing.expiry == expiry || existing.expiry == .unknown || expiry == .unknown)
+        }), matching.credit.id != confirmedDuplicateID {
+            throw ResetHistoryError.possibleDuplicateGrant(matching.credit)
+        }
         credits.append(ResetTrackedCredit(credit: credit, firstSeenAt: recordedAt))
         recordCompetingEvent(ResetHistoryEvent(id: .recorded(id), kind: .grant, coverage: coverage, from: grantedAt,
                                               through: grantedAt, recordedAt: recordedAt, source: .manual,
                                               creditID: credit.id))
         return credit
+    }
+
+    private static func sameEntryMinute(_ first: Date, _ second: Date) -> Bool {
+        floor(first.timeIntervalSince1970 / 60) == floor(second.timeIntervalSince1970 / 60)
+    }
+
+    mutating func correctClaudeGrantExpiry(_ credit: ResetCredit, to expiry: ResetExpiry) throws {
+        guard scope.provider == .claude, credit.source == .manual,
+              let grantedAt = credit.grantedAt, expiry.date.map({ $0 > grantedAt }) ?? true,
+              let index = credits.firstIndex(where: { $0.credit == credit && $0.confirmedUsedAt == nil })
+        else { throw ResetHistoryError.invalidEvidence }
+        credits[index].credit = ResetCredit(id: credit.id, coverage: credit.coverage, grantedAt: grantedAt,
+                                           expiry: expiry, source: .manual)
     }
 
     mutating func confirm(
@@ -558,6 +584,7 @@ struct ResetHistory: Codable, Equatable, Sendable {
 enum ResetHistoryError: Error {
     case scopeChanged
     case invalidEvidence
+    case possibleDuplicateGrant(ResetCredit)
     case untrustedStore
     case unsupportedStoreVersion
     case storeLimitExceeded

@@ -49,6 +49,7 @@ struct ResetEvidenceTests {
         try checkClaudeStatusLineWindows(root)
         try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
+        try assistClaudeGrantRecording(store(root, "claude-grants"))
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
         try checkStorage(root)
         try roundTripForecast(root)
@@ -846,6 +847,79 @@ struct ResetEvidenceTests {
         try await store.recordAfterQuotaRefresh(fromLog, for: codex, preferences: preferences,
                                                at: t(400), force: false, readCodex: { _, _ in nil })
         try check(try evidence(store, at: t(400)).providerCredits == .unavailable(checkedAt: t(400)), "Failure after a previously known count is unavailable")
+    }
+
+    private static func assistClaudeGrantRecording(_ store: ResetHistoryStore) throws {
+        let other = ProviderAccount(id: "synthetic-second-claude", provider: .claude)
+        let first = try store.configureClaudeAccount(claude, plan: .max, at: time)
+        let second = try store.configureClaudeAccount(other, plan: .max, at: time)
+        let empty = try evidence(store, at: time, account: claude)
+        try check(empty.providerCredits == .manualOnly && empty.manualCredits(at: time).isEmpty,
+                  "No local records leaves the Claude balance unknown")
+        try check(try evidence(store, at: time, account: claude, allowed: false).providerCredits == .manualOnly,
+                  "Manual evidence is independent of credential access")
+
+        let id = UUID()
+        let initial = try store.recordManualGrant(in: first, id: id, coverage: .weekly, expiry: .unknown,
+                                                  grantedAt: t(60), now: t(60))
+        do {
+            _ = try store.recordManualGrant(in: first, id: UUID(), coverage: .weekly, expiry: .none,
+                                            grantedAt: t(62), now: t(62))
+            throw Failure(description: "Overlapping entry was saved without confirmation")
+        } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+            try check(match == initial, "Duplicate prompt identifies the existing record for correction")
+        }
+        let otherCredit = try store.recordManualGrant(in: second, id: UUID(), coverage: .weekly, expiry: .unknown,
+                                                      grantedAt: t(62), now: t(62))
+        do {
+            try store.correctClaudeGrantExpiry(in: second, credit: initial, to: .none, now: t(90))
+            throw Failure(description: "Another Claude profile accepted a foreign credit")
+        } catch ResetHistoryError.invalidEvidence {}
+        try store.correctClaudeGrantExpiry(in: first, credit: initial, to: .deadline(t(200)), now: t(100))
+        var saved = try evidence(store, at: t(110), account: claude)
+        guard let corrected = saved.manualCredits(at: t(110)).first else {
+            throw Failure(description: "Missing corrected Claude grant")
+        }
+        try check(corrected.id == initial.id && corrected.expiry == .deadline(t(200))
+                  && saved.activeHistory?.events.map(\.kind) == [.grant],
+                  "An expiry correction updates the existing credit without another grant")
+        try check(try evidence(store, at: t(110), account: other).manualCredits(at: t(110)) == [otherCredit],
+                  "The same offer can be recorded independently on a different profile")
+        do {
+            try store.correctClaudeGrantExpiry(in: first, credit: initial, to: .none, now: t(110))
+            throw Failure(description: "Stale editor overwrote corrected expiry")
+        } catch ResetHistoryError.invalidEvidence {}
+        do {
+            _ = try store.recordManualGrant(in: first, id: UUID(), coverage: .weekly, expiry: .deadline(t(201)),
+                                            grantedAt: t(130), now: t(130))
+            throw Failure(description: "Same deadline was saved without confirmation")
+        } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+            try check(match == corrected, "The same deadline still matches at a different grant time")
+        }
+        let separate = try store.recordManualGrant(in: first, id: UUID(), coverage: .weekly, expiry: corrected.expiry,
+                                                   grantedAt: t(130), now: t(130), confirmedDuplicateID: corrected.id)
+        saved = try evidence(store, at: t(200), account: claude)
+        try check(saved.manualCredits(at: t(200)).isEmpty && saved.providerCredits == .manualOnly,
+                  "A deadline can remove all local credits while provider availability stays unknown")
+        try store.correctClaudeGrantExpiry(in: first, credit: corrected, to: .unknown, now: t(210))
+        saved = try evidence(store, at: t(210), account: claude)
+        try check(saved.manualCredits(at: t(210)).map(\.id) == [corrected.id]
+                  && saved.activeHistory?.history(at: t(210)).filter { $0.kind == .expiration }.map(\.creditID) == [separate.id],
+                  "Fixing a past deadline restores only its record and removes its incorrect expiration")
+        try store.confirm(in: first, kind: .confirmedUse, id: UUID(), coverage: .weekly, from: t(220), through: t(220),
+                          creditID: corrected.id, now: t(220))
+        guard let used = saved.manualCredits(at: t(210)).first else {
+            throw Failure(description: "Missing Claude grant before use")
+        }
+        do {
+            try store.correctClaudeGrantExpiry(in: first, credit: used, to: .none, now: t(221))
+            throw Failure(description: "A used credit’s expiry was editable")
+        } catch ResetHistoryError.invalidEvidence {}
+        let newLogin = try store.configureClaudeAccount(claude, plan: .max, newLogin: true, at: t(230))
+        _ = try store.recordManualGrant(in: newLogin, id: UUID(), coverage: .weekly, expiry: separate.expiry,
+                                        grantedAt: t(130), now: t(230))
+        try check(try evidence(store, at: t(230), account: claude).activeHistory?.credits.count == 1,
+                  "A new login does not inherit duplicate warnings or records from the previous login")
     }
 
     private static func claudeReading(

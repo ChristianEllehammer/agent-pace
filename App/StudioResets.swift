@@ -264,6 +264,15 @@ struct ResetCreditPanel: View {
     private var now: Date { model.clockNow }
     private var evidence: ResetAccountEvidence? { model.studioResetEvidence(for: account.id) }
     private var manual: [ResetCredit] { evidence?.manualCredits(at: now) ?? [] }
+    private var pastClaudeDeadlines: [ResetCredit] {
+        guard account.provider == .claude, canEdit, let history = evidence?.activeHistory else { return [] }
+        return history.credits.compactMap { row in
+            let credit = row.credit
+            guard credit.source == .manual, row.confirmedUsedAt == nil, row.firstSeenAt <= now,
+                  credit.expiry.hasPassed(at: now) else { return nil }
+            return credit
+        }
+    }
     private var canEdit: Bool {
         model.resetHistoryStore != nil && model.displaySettings.isProviderEnabled(account.provider)
             && evidence?.activeScope != nil
@@ -293,7 +302,9 @@ struct ResetCreditPanel: View {
                                 self.edit = nil
                             }.id(edit.id)
                         } else {
-                            Button("Record a grant…") { edit = .grant }
+                            Button(account.provider == .claude ? "Record a Claude reset…" : "Record a grant…") {
+                                edit = .grant
+                            }
                                 .buttonStyle(StudioButton())
                         }
                     }
@@ -307,6 +318,9 @@ struct ResetCreditPanel: View {
     @ViewBuilder private var summary: some View {
         let details = evidence?.providerCreditDetails(at: now) ?? []
         switch evidence?.providerCredits {
+        case _ where account.provider == .claude:
+            Label("Claude reset balance unknown", systemImage: "ticket").studioHeading(16)
+            Text("For this account, check Limit resets in Claude → Settings → Usage.").studioResetNote()
         case .current(let check), .stale(let check):
             if case .current = evidence?.providerCredits, check.isFresh(at: now), let count = check.availableCount {
                 let revisedDetails = check.detailCompleteness == .complete && details.count != count
@@ -341,10 +355,7 @@ struct ResetCreditPanel: View {
             }
         case .manualOnly:
             Label("Provider balance unavailable", systemImage: "ticket").studioHeading(16)
-            Text(account.provider == .claude
-                 ? "Claude credit balances are tracked manually."
-                 : "This account has no configured Codex CLI profile for a credit check.")
-                .studioResetNote()
+            Text("This account has no configured Codex CLI profile for a credit check.").studioResetNote()
         case .credentialAccessDisabled:
             Label("Credit checks are disabled", systemImage: "ticket").studioHeading(16)
         case .unavailable(let checkedAt):
@@ -364,10 +375,11 @@ struct ResetCreditPanel: View {
             }
         }
 
-        if !details.isEmpty || (canEdit && !manual.isEmpty) {
+        let past = pastClaudeDeadlines
+        if !details.isEmpty || (canEdit && !manual.isEmpty) || !past.isEmpty {
             DisclosureGroup("Credit details", isExpanded: $showDetails) {
                 VStack(alignment: .leading, spacing: 9) {
-                    ForEach(details + manual) { credit in creditRow(credit) }
+                    ForEach(details + manual + past) { credit in creditRow(credit) }
                 }.padding(.top, 8)
             }
         }
@@ -419,9 +431,18 @@ struct ResetCreditPanel: View {
             }
             if credit.source == .manual { Text("Recorded locally").studioResetNote() }
             if canEdit {
-                Button("Mark used…") { edit = .used(credit) }
-                    .buttonStyle(.link)
-                    .accessibilityLabel("Mark \(credit.coverage.studioTitle) credit used")
+                HStack(spacing: 12) {
+                    if !credit.expiry.hasPassed(at: now) {
+                        Button("Mark used…") { edit = .used(credit) }
+                            .buttonStyle(.link)
+                            .accessibilityLabel("Mark \(credit.coverage.studioTitle) credit used")
+                    }
+                    if account.provider == .claude, credit.source == .manual, credit.grantedAt != nil {
+                        Button("Correct expiry…") { edit = .correctExpiry(credit) }
+                            .buttonStyle(.link)
+                            .accessibilityLabel("Correct expiry for \(credit.coverage.studioTitle) credit")
+                    }
+                }
             }
         }
     }
@@ -429,6 +450,7 @@ struct ResetCreditPanel: View {
 
 enum ResetLocalEdit {
     case grant
+    case correctExpiry(ResetCredit)
     case used(ResetCredit)
     case observed(ResetHistoryEvent)
     case claudePlan
@@ -436,6 +458,7 @@ enum ResetLocalEdit {
     var id: String {
         switch self {
         case .grant: "grant"
+        case .correctExpiry(let credit): "expiry-\(credit.id)"
         case .used(let credit): "used-\(credit.id)"
         case .observed(let event): "observed-\(event.id)"
         case .claudePlan: "claude-plan"
@@ -445,6 +468,7 @@ enum ResetLocalEdit {
     var title: String {
         switch self {
         case .grant: "Record a reset grant"
+        case .correctExpiry: "Correct the recorded expiry"
         case .used: "Mark a credit used"
         case .observed: "Confirm what caused this refill"
         case .claudePlan: "Claude plan and login"
@@ -467,6 +491,7 @@ struct ResetLocalEditor: View {
     @State private var classification: ResetHistoryEvent.Kind?
     @State private var linkedCreditID: String?
     @State private var error: String?
+    @State private var possibleDuplicate: ResetCredit?
     @State private var submission: Submission?
     @FocusState private var coverageFocused: Bool
 
@@ -477,7 +502,8 @@ struct ResetLocalEditor: View {
     }
 
     private enum Change: Sendable {
-        case grant(ResetCoverage, ResetExpiry, Date)
+        case grant(ResetCoverage, ResetExpiry, Date, confirmedDuplicateID: String?)
+        case correctExpiry(ResetCredit, ResetExpiry)
         case confirmation(ResetHistoryEvent.Kind, ResetCoverage, Date, Date, creditID: String?, observationID: ResetHistoryEvent.ID?)
         case plan(ResetPlan, newLogin: Bool)
     }
@@ -497,9 +523,12 @@ struct ResetLocalEditor: View {
             guard current?.activeScope == scope else { throw ResetHistoryError.scopeChanged }
             try Task.checkCancellation()
             switch change {
-            case .grant(let coverage, let expiry, let date):
+            case .grant(let coverage, let expiry, let date, let confirmedDuplicateID):
                 _ = try store.recordManualGrant(in: scope, id: id, coverage: coverage,
-                                                expiry: expiry, grantedAt: date, now: now)
+                                                expiry: expiry, grantedAt: date, now: now,
+                                                confirmedDuplicateID: confirmedDuplicateID)
+            case .correctExpiry(let credit, let expiry):
+                try store.correctClaudeGrantExpiry(in: scope, credit: credit, to: expiry, now: now)
             case .confirmation(let kind, let coverage, let from, let through, let creditID, let observationID):
                 try store.confirm(in: scope, kind: kind, id: id, coverage: coverage, from: from, through: through,
                                   creditID: creditID, observationID: observationID, now: now)
@@ -517,7 +546,41 @@ struct ResetLocalEditor: View {
         self.onClose = onClose
         _plan = State(initialValue: scope.plan)
         _enteredAt = State(initialValue: model.clockNow)
-        _deadline = State(initialValue: model.clockNow.addingTimeInterval(86_400))
+        var initialDeadline = model.clockNow.addingTimeInterval(86_400)
+        var initialChoice = ExpiryChoice.unknown
+        if case .correctExpiry(let credit) = edit {
+            switch credit.expiry {
+            case .unknown: break
+            case .none: initialChoice = .none
+            case .deadline(let deadline):
+                initialChoice = .deadline
+                initialDeadline = deadline
+            }
+        }
+        _deadline = State(initialValue: initialDeadline)
+        _expiryChoice = State(initialValue: initialChoice)
+    }
+
+    private var enteredExpiry: ResetExpiry {
+        switch expiryChoice {
+        case .unknown: .unknown
+        case .none: .none
+        case .deadline: .deadline(deadline)
+        }
+    }
+
+    private var saveButtonWidth: CGFloat {
+        if case .grant = edit, scope.provider == .claude { return 122 }
+        return 72
+    }
+
+    @ViewBuilder private var expiryFields: some View {
+        Picker("Expiry", selection: $expiryChoice) {
+            ForEach(ExpiryChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        if expiryChoice == .deadline {
+            DatePicker("Deadline", selection: $deadline, displayedComponents: [.date, .hourAndMinute])
+        }
     }
 
     private var linkableCredits: [ResetCredit] {
@@ -536,51 +599,58 @@ struct ResetLocalEditor: View {
         VStack(alignment: .leading, spacing: 9) {
             Text(edit.title).studioHeading(13)
             Text(account.displayName).studioResetNote()
-            switch edit {
-            case .grant:
-                Picker("Coverage", selection: $coverage) {
-                    ForEach(ResetCoverage.allCases.filter { scope.provider == .claude || ($0 != .fableWeekly && $0 != .sessionAndFableWeekly) }, id: \.self) {
-                        Text($0.studioTitle).tag($0)
+            Group {
+                switch edit {
+                case .grant:
+                    if scope.provider == .claude {
+                        Text("Match the reset type and deadline shown in Claude. Leave expiry unknown if you can’t verify it.")
+                            .studioResetNote()
                     }
-                }.focused($coverageFocused)
-                DatePicker("Granted at", selection: $enteredAt, displayedComponents: [.date, .hourAndMinute])
-                Picker("Expiry", selection: $expiryChoice) {
-                    ForEach(ExpiryChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                if expiryChoice == .deadline {
-                    DatePicker("Deadline", selection: $deadline, displayedComponents: [.date, .hourAndMinute])
-                }
-            case .used(let credit):
-                Text("Record a credit you already used in the provider.").studioResetNote()
-                Text("\(credit.coverage.studioTitle) · \(StudioResetText.expiry(credit.expiry, now: model.clockNow))")
-                    .studioResetNote()
-                DatePicker("Used at", selection: $enteredAt, displayedComponents: [.date, .hourAndMinute])
-            case .observed(let event):
-                Text(StudioResetText.range(from: event.from, through: event.through)).studioResetNote()
-                Picker("Cause", selection: $classification) {
-                    Text("Choose a confirmed cause").tag(nil as ResetHistoryEvent.Kind?)
-                    Text("Provider refilled automatically").tag(Optional(ResetHistoryEvent.Kind.providerRefill))
-                    Text("I used a reset credit").tag(Optional(ResetHistoryEvent.Kind.confirmedUse))
-                }.onChange(of: classification) { _, _ in linkedCreditID = nil }
-                if !linkableCredits.isEmpty {
-                    Picker("Credit used", selection: $linkedCreditID) {
-                        Text("Credit unidentified").tag(nil as String?)
-                        ForEach(linkableCredits) { credit in
-                            let detail = credit.grantedAt.map { "Granted \(StudioResetText.date($0))" }
-                                ?? StudioResetText.expiry(credit.expiry, now: model.clockNow)
-                            Text("\(credit.coverage.studioTitle) · \(detail)").tag(Optional(credit.id))
+                    Picker("Coverage", selection: $coverage) {
+                        ForEach(ResetCoverage.allCases.filter { scope.provider == .claude || ($0 != .fableWeekly && $0 != .sessionAndFableWeekly) }, id: \.self) {
+                            Text(scope.provider == .claude && $0 == .session ? "Five-hour session" : $0.studioTitle).tag($0)
+                        }
+                    }.focused($coverageFocused)
+                    DatePicker("Granted at", selection: $enteredAt, displayedComponents: [.date, .hourAndMinute])
+                    expiryFields
+                case .correctExpiry(let credit):
+                    if let grantedAt = credit.grantedAt {
+                        Text("\(credit.coverage.studioTitle) · Granted \(StudioResetText.date(grantedAt))").studioResetNote()
+                    }
+                    expiryFields
+                case .used(let credit):
+                    Text(scope.provider == .claude ? "After you use Reset for free in Claude, record the time here."
+                         : "Record a credit you already used in the provider.").studioResetNote()
+                    Text("\(credit.coverage.studioTitle) · \(StudioResetText.expiry(credit.expiry, now: model.clockNow))")
+                        .studioResetNote()
+                    DatePicker("Used at", selection: $enteredAt, displayedComponents: [.date, .hourAndMinute])
+                case .observed(let event):
+                    Text(StudioResetText.range(from: event.from, through: event.through)).studioResetNote()
+                    Picker("Cause", selection: $classification) {
+                        Text("Choose a confirmed cause").tag(nil as ResetHistoryEvent.Kind?)
+                        Text("Provider refilled automatically").tag(Optional(ResetHistoryEvent.Kind.providerRefill))
+                        Text("I used a reset credit").tag(Optional(ResetHistoryEvent.Kind.confirmedUse))
+                    }.onChange(of: classification) { _, _ in linkedCreditID = nil }
+                    if !linkableCredits.isEmpty {
+                        Picker("Credit used", selection: $linkedCreditID) {
+                            Text("Credit unidentified").tag(nil as String?)
+                            ForEach(linkableCredits) { credit in
+                                let detail = credit.grantedAt.map { "Granted \(StudioResetText.date($0))" }
+                                    ?? StudioResetText.expiry(credit.expiry, now: model.clockNow)
+                                Text("\(credit.coverage.studioTitle) · \(detail)").tag(Optional(credit.id))
+                            }
                         }
                     }
-                }
-            case .claudePlan:
-                Picker("Current plan", selection: $plan) {
-                    ForEach([ResetPlan.unknown, .free, .pro, .max, .max5x, .max20x, .ultra, .team, .enterprise], id: \.self) {
-                        Text($0.studioTitle).tag($0)
+                case .claudePlan:
+                    Picker("Current plan", selection: $plan) {
+                        ForEach([ResetPlan.unknown, .free, .pro, .max, .max5x, .max20x, .ultra, .team, .enterprise], id: \.self) {
+                            Text($0.studioTitle).tag($0)
+                        }
                     }
+                    Toggle("This profile is signed into a different Claude account", isOn: $newLogin)
+                    if newLogin { Text("Future readings will start a separate local history.").studioResetNote() }
                 }
-                Toggle("This profile is signed into a different Claude account", isOn: $newLogin)
-                if newLogin { Text("Future readings will start a separate local history.").studioResetNote() }
-            }
+            }.disabled(submission != nil)
 
             if let error {
                 Label(error, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(StudioTheme.hot)
@@ -588,14 +658,23 @@ struct ResetLocalEditor: View {
             }
             HStack(spacing: 8) {
                 Button(action: submit) {
-                    Text(submission == nil ? "Save record" : "Saving…").frame(minWidth: 72)
+                    Text(submission != nil ? "Saving…" : possibleDuplicate != nil ? "Save separate grant" : "Save record")
+                        .frame(minWidth: saveButtonWidth)
                 }.buttonStyle(.borderedProminent)
                     .disabled(isIncomplete || submission != nil)
                 Button("Cancel", action: onClose).buttonStyle(StudioButton())
                     .keyboardShortcut(.cancelAction)
                     .disabled(submission != nil)
             }
+            if let possibleDuplicate, let grantedAt = possibleDuplicate.grantedAt {
+                Label("A matching grant is already recorded.", systemImage: "exclamationmark.circle").studioHeading(13)
+                Text("Granted \(StudioResetText.date(grantedAt)) · \(StudioResetText.expiry(possibleDuplicate.expiry, now: model.clockNow))")
+                    .studioResetNote()
+            }
         }
+        .onChange(of: coverage) { _, _ in possibleDuplicate = nil }
+        .onChange(of: enteredAt) { _, _ in possibleDuplicate = nil }
+        .onChange(of: enteredExpiry) { _, _ in possibleDuplicate = nil }
         .onAppear { if case .grant = edit { coverageFocused = true } }
         .task(id: submission?.id) {
             if let submission { await save(submission) }
@@ -604,6 +683,7 @@ struct ResetLocalEditor: View {
 
     private var isIncomplete: Bool {
         switch edit {
+        case .correctExpiry(let credit): enteredExpiry == credit.expiry
         case .observed: classification == nil
         case .claudePlan: plan == scope.plan && !newLogin
         default: false
@@ -626,12 +706,13 @@ struct ResetLocalEditor: View {
                 error = "Choose a grant time in the past and a deadline after the grant."
                 return
             }
-            let expiry: ResetExpiry = switch expiryChoice {
-            case .unknown: .unknown
-            case .none: .none
-            case .deadline: .deadline(deadline)
+            change = .grant(coverage, enteredExpiry, enteredAt, confirmedDuplicateID: possibleDuplicate?.id)
+        case .correctExpiry(let credit):
+            guard let grantedAt = credit.grantedAt, enteredExpiry.date.map({ $0 > grantedAt }) ?? true else {
+                error = "Choose a deadline after the grant."
+                return
             }
-            change = .grant(coverage, expiry, enteredAt)
+            change = .correctExpiry(credit, enteredExpiry)
         case .used(let credit):
             guard enteredAt <= now, credit.grantedAt.map({ $0 <= enteredAt }) ?? true,
                   !credit.expiry.hasPassed(at: enteredAt) else {
@@ -670,6 +751,9 @@ struct ResetLocalEditor: View {
         } catch {
             guard !Task.isCancelled, submission?.id == request.id else { return }
             switch error {
+            case ResetHistoryError.possibleDuplicateGrant(let credit):
+                possibleDuplicate = credit
+                model.reloadResetEvidence()
             case ResetHistoryError.scopeChanged:
                 self.error = "The account or plan changed. Reopen its reset controls."
                 model.reloadResetEvidence()
