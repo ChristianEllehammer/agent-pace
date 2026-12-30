@@ -99,6 +99,7 @@ struct WidgetResetPlanTests {
         testAntigravityFieldAliases()
         testImportedPercentageRange()
         testWidgetStatusSettings()
+        testMatrixResetAccessibility()
         testRectangularLockScreenHeaders()
         testWeeklyPaceBadge()
         testCircularAccessibilityLabel()
@@ -355,7 +356,66 @@ struct WidgetResetPlanTests {
             expect(reading.status(settings: hiddenLeft, includeExhaustion: true) == hiddenStatus
                    && reading.status(settings: hiddenUsed, includeExhaustion: true) == hiddenStatus,
                    "\(reading.state): mobile plan hides amounts without losing status")
+            if reading.state != .current {
+                for showResetTime in [true, false] {
+                    var matrix = used
+                    matrix.showResetTime = showResetTime
+                    expect(reading.matrixAccessibilityLabel(settings: matrix) == "Session, \(usedStatus)",
+                           "\(reading.state): Matrix reports status once without a reset time")
+                }
+            }
         }
+    }
+
+    private static func testMatrixResetAccessibility() {
+        let session = window(left: 25, minutes: 300, seconds: 7200)
+        let weekly = window(left: 70, minutes: 10_080, seconds: 4 * 86_400)
+        let readings = plan(session, weekly).windows
+        var settings = WidgetDisplaySettings()
+        settings.showResetTime = true
+        settings.showPercentageText = true
+        settings.showUsedPercent = false
+        settings.resetTimeStyle = .countdownOnly
+        expect(readings.map { $0.matrixAccessibilityLabel(settings: settings) }
+               == ["Session, 25% left, 2h 0m", "Weekly, 70% left, 4d 0h"],
+               "Matrix countdowns identify both windows and their remaining quota")
+
+        let resetting = plan(window(left: 0, minutes: 300, seconds: 15), weekly).windows[0]
+        expect(resetting.matrixAccessibilityLabel(settings: settings) == "Session, 0% left, Resetting",
+               "Matrix preserves the visible countdown at the reset boundary")
+
+        settings.showUsedPercent = true
+        for timeStyle in [ResetTimeStyle.clockOnly, .both] {
+            settings.resetTimeStyle = timeStyle
+            for use24Hour in [true, false] {
+                settings.use24HourClock = use24Hour
+                let sessionTime = session.resetClockString(from: now, use24Hour: use24Hour)
+                let weeklyTime = weekly.resetClockString(from: now, use24Hour: use24Hour)
+                expect(weeklyTime != weekly.resetShortDayOrTime(from: now, use24Hour: use24Hour),
+                       "the weekly fixture has a shorter fallback")
+                expect(readings.map { $0.matrixAccessibilityLabel(settings: settings) }
+                       == ["Session, 75% used, \(sessionTime)", "Weekly, 30% used, \(weeklyTime)"],
+                       "Matrix speaks the full clock format even when the visible label fits only the day")
+            }
+        }
+
+        let chat = window(left: 25, minutes: 43_200, seconds: 7200)
+        let premium = window(left: 70, minutes: 43_200, seconds: 4 * 86_400)
+        let copilot = ProviderQuota(provider: .copilot, session: chat, weekly: premium, updatedAt: now)
+        let alternate = QuotaResetPlan(quota: copilot, now: now).windows
+        settings.showColumnHeaders = false
+        settings.windowLabelStyle = .hidden
+        settings.showResetTime = false
+        expect(alternate.map { $0.matrixAccessibilityLabel(settings: settings) }
+               == ["Chat, 75% used", "Premium, 30% used"],
+               "Matrix keeps alternate window names when headings and reset times are hidden")
+
+        settings.showResetTime = true
+        settings.showPercentageText = false
+        settings.resetTimeStyle = .countdownOnly
+        expect(alternate.map { $0.matrixAccessibilityLabel(settings: settings) }
+               == ["Chat, Current, 2h 0m", "Premium, Current, 4d 0h"],
+               "Matrix can speak reset times while keeping percentages hidden")
     }
 
     private static func testWeeklyPaceBadge() {

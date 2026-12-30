@@ -696,6 +696,19 @@ struct QuotaResetPlan {
             return (header, status, "\(name), \(status)")
         }
 
+        fileprivate func matrixResetText(settings: WidgetDisplaySettings) -> String {
+            guard state == .current else { return timingStatus }
+            return settings.resetTimeStyle == .countdownOnly
+                ? metrics.countdownString(from: now)
+                : metrics.resetClockString(from: now, use24Hour: settings.use24HourClock)
+        }
+
+        func matrixAccessibilityLabel(settings: WidgetDisplaySettings) -> String {
+            let label = "\(name), \(status(settings: settings))"
+            guard settings.showResetTime && state == .current else { return label }
+            return "\(label), \(matrixResetText(settings: settings))"
+        }
+
         private func status(showPercentage: Bool, showUsed: Bool) -> String {
             if state == .unverified {
                 return showPercentage ? "100% reported · Check limit" : timingStatus
@@ -1731,10 +1744,7 @@ private struct AllAccountsStyle {
 
     /// The full reset time, or just the day where a small iPhone has no room for both.
     func resetLabel(_ window: QuotaResetPlan.Window, fontSize: CGFloat) -> some View {
-        let time = settings.resetTimeStyle == .countdownOnly
-            ? window.metrics.countdownString(from: now)
-            : window.metrics.resetClockString(from: now, use24Hour: settings.use24HourClock)
-        let full = window.state == .current ? time : window.timingStatus
+        let full = window.matrixResetText(settings: settings)
         let short = switch window.state {
         case .current: window.resetTime(settings: settings, compact: true)
         case .crossedReset: "Passed"
@@ -1890,8 +1900,8 @@ public struct CompactAllWidgetView: View {
             style.bar(reading, of: account, height: 3)
         }
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(reading.name), \(reading.status(settings: s))")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(reading.matrixAccessibilityLabel(settings: s))
     }
 }
 
@@ -1994,8 +2004,8 @@ public struct LargeAllWidgetView: View {
             style.bar(reading, of: account, height: 4)
         }
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(reading.name), \(reading.status(settings: s))")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(reading.matrixAccessibilityLabel(settings: s))
     }
 }
 
