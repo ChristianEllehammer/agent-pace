@@ -1875,33 +1875,45 @@ public struct CompactAllWidgetView: View {
     private func cell(_ reading: QuotaResetPlan.Window, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
         let s = style.settings
         return VStack(spacing: 0) {
-            if s.showPercentageText || s.showResetTime || reading.state != .current || reading.distinguishingName != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    if let name = reading.distinguishingName {
-                        Text(name)
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(style.palette.muted)
-                            .minimumScaleFactor(0.75)
-                            .layoutPriority(1)
+            if let name = reading.distinguishingName {
+                let heading = Text(name)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(style.palette.muted)
+                if s.showResetTime || reading.state != .current {
+                    VStack(alignment: .leading, spacing: 0) {
+                        heading.lineLimit(1)
+                        cellDetails(reading, of: account, style: style)
                     }
-                    if s.showPercentageText && reading.hasPercentage {
-                        Text(reading.percent(showUsed: s.showUsedPercent))
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(style.percentColor(reading, provider: account.provider))
-                            .fixedSize()
-                    }
-                    Spacer(minLength: 2)
-                    if s.showResetTime || reading.state != .current {
-                        style.resetLabel(reading, fontSize: 9.5)
-                    }
+                } else {
+                    cellDetails(reading, of: account, style: style, heading: heading)
                 }
-                .lineLimit(1)
+            } else if s.showPercentageText || s.showResetTime || reading.state != .current {
+                cellDetails(reading, of: account, style: style)
             }
             style.bar(reading, of: account, height: 3)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(reading.matrixAccessibilityLabel(settings: s))
+    }
+
+    private func cellDetails(_ reading: QuotaResetPlan.Window, of account: ProviderQuota,
+                             style: AllAccountsStyle, heading: Text? = nil) -> some View {
+        let s = style.settings
+        return HStack(alignment: .firstTextBaseline, spacing: 3) {
+            heading
+            if s.showPercentageText && reading.hasPercentage {
+                Text(reading.percent(showUsed: s.showUsedPercent))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(style.percentColor(reading, provider: account.provider))
+                    .fixedSize()
+            }
+            Spacer(minLength: 2)
+            if s.showResetTime || reading.state != .current {
+                style.resetLabel(reading, fontSize: 9.5)
+            }
+        }
+        .lineLimit(1)
     }
 }
 
