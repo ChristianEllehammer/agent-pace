@@ -40,17 +40,20 @@ def check_generator():
         script = fixture / "Scripts" / SCRIPT.name
         views = fixture / "Shared" / "WidgetViews.swift"
         source = views.read_text()
-        columns = list(re.finditer(r"^    private func column\(.*?^    }", source, re.MULTILINE | re.DOTALL))
-        assert len(columns) == 1, "Expected one large all-accounts column in WidgetViews.swift"
-        column = columns[0]
+        large_widgets = list(re.finditer(
+            r"^public struct LargeAllWidgetView\s*:\s*View\s*\{.*?^}",
+            source, re.MULTILINE | re.DOTALL,
+        ))
+        assert len(large_widgets) == 1, "Expected one LargeAllWidgetView in WidgetViews.swift"
+        large_widget = large_widgets[0]
         fonts = list(re.finditer(
             r"Text\(reading\.percent\(showUsed: s\.showUsedPercent\)\)\s+"
             r"\.font\(\.system\(size: (\d+(?:\.\d+)?), weight: \.semibold\)\.monospacedDigit\(\)\)",
-            column[0],
+            large_widget[0],
         ))
-        assert len(fonts) == 1, "Expected one monospaced percentage font in the large all-accounts column"
+        assert len(fonts) == 1, "Expected one monospaced percentage font in LargeAllWidgetView"
         stock_size = fonts[0][1]
-        start, end = (column.start() + offset for offset in fonts[0].span(1))
+        start, end = (large_widget.start() + offset for offset in fonts[0].span(1))
         variant_size = f'DesignVariant["numbers"] == "large" ? {stock_size} + 3 : {stock_size}'
         views.write_text(source[:start] + variant_size + source[end:])
         output = fixture / "preview.html"
