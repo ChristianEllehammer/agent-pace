@@ -96,6 +96,7 @@ struct WidgetResetPlanTests {
         testPaceTickBadge()
         testMobileUsageParsing()
         testAntigravityBucketClassification()
+        testAntigravityFieldAliases()
 
         print("PASS widget reset planning")
     }
@@ -337,6 +338,66 @@ struct WidgetResetPlanTests {
 
         let paired = QuotaResetPlan(quota: roundTrip(MobileQuotaService.parseAntigravityUsage([weekly, session], now: now)), now: now)
         expect(paired.hasCurrentPair, "agreeing explicit and ID markers and a unique legacy identifier still supply two readings")
+    }
+
+    private static func testAntigravityFieldAliases() {
+        let reset = now.addingTimeInterval(7200)
+        let formatter = ISO8601DateFormatter()
+        let iso = formatter.string(from: reset)
+        let otherISO = formatter.string(from: reset.addingTimeInterval(7200))
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        formatter.timeZone = TimeZone(secondsFromGMT: 3600)
+        let equivalentISO = formatter.string(from: reset)
+        let weekly: [String: Any] = ["window": "weekly", "remaining_fraction": 0.4,
+                                    "reset_time": formatter.string(from: now.addingTimeInterval(4 * 86_400))]
+
+        func check(_ fractions: (Any?, Any?), _ dates: (Any?, Any?), left: Double?, reset: Date?, _ story: String) {
+            var session: [String: Any] = ["window": "5h", "bucketId": "gemini-5h"]
+            session["remainingFraction"] = fractions.0
+            session["remaining_fraction"] = fractions.1
+            session["resetTime"] = dates.0
+            session["reset_time"] = dates.1
+            let parsed = MobileQuotaService.parseAntigravityUsage([weekly, session], now: now)
+            let quota = roundTrip(parsed)
+            let plan = QuotaResetPlan(quota: quota, now: now)
+            let reading = plan.windows[0]
+            let expectedPercent = left ?? 100
+            expect(parsed.session.leftPercent == expectedPercent && parsed.session.resetsAt == reset,
+                   "\(story): parse the resolved usage and timing")
+            expect(quota.session.leftPercent == expectedPercent && quota.session.resetsAt == reset,
+                   "\(story): preserve resolved fields through the snapshot")
+            expect(plan.windows[1].state == .current && quota.weekly.leftPercent == 40,
+                   "\(story): the independent weekly input survives")
+            if let left, reset != nil {
+                expect(plan.hasCurrentPair && reading.exhausted == (left == 0),
+                       "\(story): both readings can inform the plan, including confirmed zero")
+            } else {
+                expect(reading.state == (left == nil ? .unknown : .unscheduled) && !reading.exhausted
+                       && reading.depletionForecast(schedule: .calendar7) == nil,
+                       "\(story): an incomplete session cannot trigger depletion advice")
+                expect(!plan.hasCurrentPair && plan.limitingWindow?.metrics == quota.weekly && plan.headline == "Weekly plan"
+                       && plan.compactGuidance(settings: .init()).hasPrefix("7d budget only"),
+                       "\(story): show weekly advice without comparing against the session")
+            }
+        }
+
+        check((0, 0.75), (iso, nil), left: nil, reset: nil, "use zero only when aliases support it")
+        check((0.75, 0), (nil, iso), left: nil, reset: nil, "reversing a zero conflict cannot pick the other value")
+        check((0.25, 0.75), (iso, equivalentISO), left: nil, reset: nil, "agreeing dates cannot resolve conflicting usage")
+        check((0, "0"), (iso, equivalentISO), left: 0, reset: reset, "equivalent numbers and offsets agree")
+        check(("0.75", 0.75), (equivalentISO, iso), left: 75, reset: reset, "agreement is independent of spelling")
+        check((0.25, nil), (iso, otherISO), left: 25, reset: nil, "conflicting dates preserve reliable usage")
+        check((nil, 0.25), (otherISO, iso), left: 25, reset: nil, "date conflict has no precedence in either direction")
+        check((0, 0), (iso, otherISO), left: 0, reset: nil, "zero without reliable timing stays undated")
+        check((0.75, nil), (iso, nil), left: 75, reset: reset, "single camelCase fields")
+        check((nil, 0.75), (nil, iso), left: 75, reset: reset, "single snake_case fields")
+        check((true, 0.75), ("invalid", iso), left: 75, reset: reset, "valid secondary data survives invalid primary fields")
+        check((0.75, 1.01), (iso, NSNull()), left: 75, reset: reset, "valid primary data survives invalid secondary fields")
+        check((NSNull(), 0.75), ("2040-01-01T00:00:00Z", iso), left: 75, reset: reset, "out-of-range dates are invalid before reconciliation")
+        check((0.75, nil), ("bad date", 123), left: 75, reset: nil, "invalid dates preserve reliable usage")
+        check((0.75, nil), (nil, nil), left: 75, reset: nil, "absent dates preserve reliable usage")
+        check((nil, nil), (iso, iso), left: nil, reset: nil, "dates alone cannot restore absent usage")
+        check((false, "bad number"), (iso, otherISO), left: nil, reset: nil, "invalid usage and disagreeing dates remain unknown")
     }
 
     private static func assertPartial(_ quota: ProviderQuota) {

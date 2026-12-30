@@ -851,17 +851,30 @@ public enum MobileQuotaService {
         bucket: [String: Any]?,
         now: Date
     ) -> QuotaWindowMetrics {
-        let fraction = usageNumber(bucket?["remainingFraction"], in: 0...1)
-            ?? usageNumber(bucket?["remaining_fraction"], in: 0...1)
+        func reset(_ key: String) -> Date? {
+            guard let raw = stringValue(bucket?[key]),
+                  let date = parseAgentPaceISO8601Date(raw),
+                  QuotaWindowMetrics.isValidEpoch(date.timeIntervalSince1970, at: now) else { return nil }
+            return date
+        }
+
+        let fraction = reconcileAliases(
+            usageNumber(bucket?["remainingFraction"], in: 0...1),
+            usageNumber(bucket?["remaining_fraction"], in: 0...1)
+        )
         return usageWindow(
             label: label,
             shortWindow: shortWindow,
             minutes: mins,
             left: fraction.map { $0 * 100 },
-            reset: (stringValue(bucket?["resetTime"]) ?? stringValue(bucket?["reset_time"]))
-                .flatMap(parseAgentPaceISO8601Date),
+            reset: reconcileAliases(reset("resetTime"), reset("reset_time")),
             now: now
         )
+    }
+
+    private static func reconcileAliases<Value: Equatable>(_ first: Value?, _ second: Value?) -> Value? {
+        if let first, let second, first != second { return nil }
+        return first ?? second
     }
 
     private static func usageNumber(_ raw: Any?, in range: ClosedRange<Double>) -> Double? {
