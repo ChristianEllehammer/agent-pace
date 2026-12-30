@@ -1171,24 +1171,16 @@ public enum SnapshotStore {
               QuotaWindowMetrics.hasValidTiming(windowMinutes: dto.windowMinutes, resetEpoch: dto.resetsAtEpoch, at: now) else {
             return nil
         }
-        let resetsAt = dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) }
-        let clampedLeft = max(0, min(100, dto.leftPercent))
-        let clampedWindow = max(1, min(525_600, dto.windowMinutes))
-        let timeLeftPct: Double
-        if let resetsAt {
-            let total = Double(clampedWindow) * 60.0
-            let raw = (max(0, resetsAt.timeIntervalSince(now)) / total) * 100.0
-            timeLeftPct = raw.isFinite ? max(0, min(100, raw)) : 0
-        } else {
-            timeLeftPct = clampedLeft
-        }
-        return QuotaWindowMetrics(
+        // A missing reading is represented as 100% without a reset.
+        // Keep the sibling window usable without turning an invalid amount into a real limit.
+        let hasReading = (0...100).contains(dto.leftPercent)
+        return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
-            leftPercent: clampedLeft,
-            timeLeftPercent: timeLeftPct,
-            resetsAt: resetsAt,
-            windowMinutes: clampedWindow
+            windowMinutes: min(525_600, dto.windowMinutes),
+            leftPercent: hasReading ? dto.leftPercent : 100,
+            resetsAt: hasReading ? dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) } : nil,
+            now: now
         )
     }
 

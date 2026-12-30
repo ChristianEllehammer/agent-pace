@@ -97,12 +97,119 @@ struct WidgetResetPlanTests {
         testMobileUsageParsing()
         testAntigravityBucketClassification()
         testAntigravityFieldAliases()
+        testImportedPercentageRange()
         testWidgetStatusSettings()
         testRectangularLockScreenHeaders()
         testWeeklyPaceBadge()
         testCircularAccessibilityLabel()
 
         print("PASS widget reset planning")
+    }
+
+    private static func testImportedPercentageRange() {
+        let sessionReset = now.addingTimeInterval(7200)
+        let weeklyReset = now.addingTimeInterval(4 * 86_400)
+        var settings = WidgetDisplaySettings()
+        settings.showForecastText = true
+        settings.showPaceLabels = true
+        settings.showPercentageText = true
+        settings.showUsedPercent = false
+        settings.paceSchedule = .calendar7
+
+        func decode(_ session: Double, _ weekly: Double, sessionMinutes: Int = 300,
+                    sessionEpoch: Double? = nil, observedAt: Date = now) -> PaceSnapshot? {
+            let sessionWindow: [String: Any] = [
+                "leftPercent": session, "resetsAtEpoch": sessionEpoch ?? sessionReset.timeIntervalSince1970,
+                "windowMinutes": sessionMinutes,
+            ]
+            let weeklyWindow: [String: Any] = [
+                "leftPercent": weekly, "resetsAtEpoch": weeklyReset.timeIntervalSince1970, "windowMinutes": 10_080,
+            ]
+            let account: [String: Any] = [
+                "provider": "codex",
+                "accountId": "codex",
+                "accountLabel": " Synthetic import ",
+                "updatedAtEpoch": observedAt.timeIntervalSince1970,
+                "session": sessionWindow,
+                "weekly": weeklyWindow,
+            ]
+            let raw: [String: Any] = [
+                "schemaVersion": 1,
+                "generatedAtEpoch": now.timeIntervalSince1970,
+                "providers": [account],
+            ]
+            return SnapshotStore.decodeNormalized(data: try! JSONSerialization.data(withJSONObject: raw), now: now)
+        }
+
+        // Feed raw schema-1 numbers directly to the decoder before any model initializer can clamp them.
+        for invalid in [-1.0, 100.01] {
+            for invalidSession in [true, false] {
+                let snapshot = decode(invalidSession ? invalid : 25, invalidSession ? 75 : invalid)!
+                let quota = snapshot.quota(for: .codex)!
+                let corrupt = invalidSession ? quota.session : quota.weekly
+                let sibling = invalidSession ? quota.weekly : quota.session
+                let siblingName = invalidSession ? "Weekly" : "Session"
+                let plan = QuotaResetPlan(quota: quota, now: now)
+                let reading = plan.windows[invalidSession ? 0 : 1]
+                expect(corrupt.leftPercent == 100 && corrupt.resetsAt == nil && reading.state == .unknown,
+                       "imported \(invalid) in \(reading.name) is unknown and gets no reset")
+                expect(sibling.leftPercent == (invalidSession ? 75 : 25)
+                       && sibling.resetsAt == (invalidSession ? weeklyReset : sessionReset),
+                       "the independent valid window preserves its percentage and timing")
+                expect(quota.accountID == "codex" && quota.accountBadgeLabel == "Synthetic import",
+                       "the account is preserved and its label still goes through normalization")
+                expect(!plan.hasCurrentPair && plan.limitingWindow?.metrics == sibling && plan.headline == "\(siblingName) plan",
+                       "invalid usage cannot become a comparable or limiting reading")
+                expect(!reading.exhausted && reading.depletionForecast(schedule: .calendar7) == nil
+                       && plan.weeklyPaceBadge(settings: settings) == nil,
+                       "unknown usage cannot produce false exhaustion, depletion or a weekly badge")
+                expect(plan.compactGuidance(settings: settings).hasPrefix(invalidSession ? "7d budget only" : "5h budget only")
+                       && !plan.guidance(settings: settings).contains("Wait"),
+                       "rectangular advice only budgets the valid sibling")
+                let label = plan.circularAccessibilityLabel(settings: settings)
+                expect(label.contains(invalidSession ? "Weekly, 75% left" : "Session, 25% left") && !label.contains("Wait"),
+                       "circular advice describes the valid sibling instead of telling users to wait")
+
+                let stored = roundTrip(quota)
+                expect(stored.session == quota.session && stored.weekly == quota.weekly,
+                       "the unknown marker and valid sibling survive normalized encoding and decoding")
+                let displayAt = now.addingTimeInterval(15 * 60)
+                let projected = snapshot.projected(at: displayAt).quota(for: .codex)!
+                let projectedPlan = QuotaResetPlan(quota: projected, now: displayAt)
+                expect(projectedPlan.windows[invalidSession ? 0 : 1].state == .unknown
+                       && (projectedPlan.limitingWindow?.metrics.timeLeftPercent ?? 100) < sibling.timeLeftPercent,
+                       "projection keeps unknown usage undated while advancing the valid reset countdown")
+            }
+        }
+
+        let bothUnknown = QuotaResetPlan(quota: decode(-1, 101)!.quota(for: .codex), now: now)
+        expect(bothUnknown.windows.allSatisfy { $0.state == .unknown && !$0.exhausted }
+               && bothUnknown.limitingWindow == nil && bothUnknown.headline == "Quota reading incomplete",
+               "two invalid amounts cannot create a wait instruction or a budget")
+
+        let controls = roundTrip(decode(0, 100)!.quota(for: .codex)!)
+        let controlsPlan = QuotaResetPlan(quota: controls, now: now)
+        expect(controls.session.leftPercent == 0 && controls.session.resetsAt == sessionReset
+               && controlsPlan.limitingWindow?.exhausted == true
+               && controlsPlan.guidance(settings: settings).contains("Wait"),
+               "a valid zero still triggers real wait guidance")
+        expect(controls.weekly.leftPercent == 100 && controls.weekly.resetsAt == weeklyReset
+               && controlsPlan.windows[1].state == .unverified,
+               "a valid full amount retains its scheduled reset and existing caution")
+        let fractional = roundTrip(decode(0.125, -1)!.quota(for: .codex)!)
+        let fractionalPlan = QuotaResetPlan(quota: fractional, now: now)
+        expect(fractional.session.leftPercent == 0.125 && fractionalPlan.windows[0].percent(showUsed: false) == "<1%"
+               && fractionalPlan.limitingWindow?.exhausted == false,
+               "a tiny valid fraction retains precision and never becomes zero")
+
+        let staleSnapshot = decode(-1, 75, observedAt: now.addingTimeInterval(-2701))!
+        let stale = QuotaResetPlan(quota: staleSnapshot.quota(for: .codex), now: now)
+        expect(stale.windows.allSatisfy { $0.state == .stale } && stale.limitingWindow == nil
+               && stale.guidance(settings: settings) == "Refresh before planning.",
+               "invalid usage cannot make a stale sibling current")
+        expect(decode(-1, 75, sessionMinutes: 0) == nil && decode(-1, 75, sessionEpoch: 0) == nil
+               && decode(-1, 75, observedAt: Date(timeIntervalSince1970: 0)) == nil,
+               "invalid amounts cannot bypass window duration, reset timestamp or observation timestamp validation")
     }
 
     private static func testRectangularLockScreenHeaders() {
