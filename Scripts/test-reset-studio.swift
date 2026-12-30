@@ -68,6 +68,7 @@ enum ResetStudioTests {
             try await publishCodexHelperSnapshot(in: Fixture(root: run.makeDirectory("codex-helper-publication")))
             try await recoverHistoryBeforeCodexFetch(in: Fixture(root: run.makeDirectory("codex-preflight-recovery")))
             try await reconcileConcurrentHelperEdits(in: run)
+            try await honorCurrentHelperSettings(in: run)
 
             try savedClaude(in: Fixture(root: run.makeDirectory("claude")))
             try checkClaudeExpiredWindow(in: Fixture(root: run.makeDirectory("claude-expired-saved")), saved: true)
@@ -782,7 +783,7 @@ enum ResetStudioTests {
     }
 
     private static func collectHelperEdit(
-        _ input: CodexHelperInput, accounts: [ProviderAccount], previous: PaceSnapshot,
+        _ input: CodexHelperInput, accounts: [ProviderAccount], previous: PaceSnapshot?,
         incoming: [ProviderFetchResult]
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
         let responses = Dictionary(uniqueKeysWithValues: incoming.map { ($0.accountID, $0) })
@@ -797,7 +798,7 @@ enum ResetStudioTests {
                 if let response = responses[account.id] { return response }
                 return await result(account, nil, source: .unavailable)
             })
-        return (snapshot(Array(collected.quotas.values)).withSettings(previous.settings), collected.results)
+        return (snapshot(Array(collected.quotas.values)).withSettings(previous?.settings ?? .defaultInstance), collected.results)
     }
 
     private static func checkHelperRename(in fixture: Fixture, edit: HelperEdit, force: Bool) async throws {
@@ -984,6 +985,114 @@ enum ResetStudioTests {
         default:
             throw Failure(description: "Unexpected publication result")
         }
+    }
+
+    private enum HelperSettingsEdit: String, CaseIterable {
+        case disableThenClear, clearThenDisable, disabledFirstWrite, settingsOnly, enabledClear
+    }
+
+    private static func honorCurrentHelperSettings(in run: Fixture) async throws {
+        var failures: [String] = []
+        for edit in HelperSettingsEdit.allCases {
+            for force in [false, true] {
+                let label = "\(edit.rawValue) force=\(force)"
+                let fixture = Fixture(root: try run.makeDirectory("helper-settings-\(edit.rawValue)-\(force)"))
+                do {
+                    try await checkHelperSettings(in: fixture, edit: edit, force: force)
+                    print("Helper current settings \(label) passed")
+                } catch {
+                    let description = "\(label): \(error)"
+                    failures.append(description)
+                    print("Helper current settings failed: \(description)")
+                }
+            }
+        }
+        try check(failures.isEmpty, "\(failures.count) current-settings publication cases failed")
+    }
+
+    private static func checkHelperSettings(in fixture: Fixture, edit: HelperSettingsEdit, force: Bool) async throws {
+        let input = try CodexHelperInput(in: fixture)
+        let cursor = ProviderAccount.defaultAccount(for: .cursor)
+        let accounts = [gemini, cursor]
+        let oldGemini = quota(gemini, weekly: 66, observedAt: t(-16))
+        let newCursor = quota(cursor, weekly: 62, observedAt: t(-1))
+        let initialSettings = WidgetDisplaySettings.defaultInstance
+        let previous: PaceSnapshot?
+        if edit == .disabledFirstWrite {
+            previous = nil
+        } else {
+            try fixture.seed(snapshot([oldGemini], at: t(-5)).withSettings(initialSettings))
+            previous = try fixture.read()
+        }
+        let collected = await collectHelperEdit(input, accounts: accounts, previous: previous,
+                                                 incoming: [result(cursor, newCursor, source: .manualEntry)])
+        try check(collected.snapshot.settings.isProviderEnabled(.cursor)
+                  && collected.snapshot.quota(forAccountID: cursor.id)?.weekly.leftPercent == 62
+                  && collected.snapshot.quota(forAccountID: gemini.id)?.weekly.leftPercent
+                      == (edit == .disabledFirstWrite ? nil : 66),
+                  "Collection sees Cursor enabled and preserves Gemini only when it was previously saved")
+        let studio = fixture.model(accounts: accounts)
+
+        func disableCursor(onDisk expectedChange: Bool) throws {
+            studio.displaySettings.setProvider(.cursor, enabled: false)
+            try check(try studio.persistStudioDisplaySettings(at: now, to: fixture.snapshotURL) == expectedChange,
+                      "The synthetic preferences change only writes metadata when a snapshot exists")
+        }
+
+        func clearGemini() throws {
+            try check(try studio.clearStudioQuota(accountID: gemini.id, at: now, to: fixture.snapshotURL),
+                      "The real Clear path removes the prior Gemini row")
+            try check(!FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+                      "Clearing the only saved row removes the file before helper publication")
+        }
+
+        switch edit {
+        case .disableThenClear:
+            try disableCursor(onDisk: true)
+            try check(try !fixture.read().settings.isProviderEnabled(.cursor),
+                      "The temporary file records the disabled setting before Clear")
+            try clearGemini()
+        case .clearThenDisable:
+            try clearGemini()
+            try disableCursor(onDisk: false)
+        case .disabledFirstWrite:
+            try disableCursor(onDisk: false)
+        case .settingsOnly:
+            try disableCursor(onDisk: true)
+        case .enabledClear:
+            try clearGemini()
+        }
+
+        let expected = studio.displaySettings
+        // A concurrent metadata edit should also win against a different settings reader.
+        let latestPreferences = edit == .settingsOnly ? initialSettings : expected
+        let publication = try StandaloneQuotaFetcher.publishHelperSnapshot(collected.snapshot, results: collected.results,
+            previous: previous, accounts: accounts, at: now, to: fixture.snapshotURL, forceWrite: force,
+            currentAccounts: { accounts }, currentSettings: { latestPreferences })
+        let stored = try fixture.read()
+        let shouldShowCursor = edit == .enabledClear
+        let shouldKeepGemini = edit == .settingsOnly
+        let visible = Set(stored.orderedProviders.map(\.id))
+        let alerts = Set(publication.alertSnapshot.providers.keys)
+        let rows = stored.allAccounts.map { "\($0.id)=\($0.weekly.leftPercent)" }.sorted()
+        print("Current settings \(edit.rawValue) force=\(force) "
+              + "cursorEnabled=\(stored.settings.isProviderEnabled(.cursor)) "
+              + "alertCursorEnabled=\(publication.alertSnapshot.settings.isProviderEnabled(.cursor)) "
+              + "rows=\(rows) visible=\(visible.sorted()) alerts=\(alerts.sorted()) "
+              + "changed=\(publication.changed) reload=\(publication.shouldReloadWidgets)")
+        try check(stored.settings == expected && publication.alertSnapshot.settings == expected,
+                  "Stored and alert settings must match the effective display preferences")
+        try check(Set(stored.providers.keys) == (shouldKeepGemini ? [gemini.id, cursor.id] : [cursor.id])
+                  && stored.quota(forAccountID: cursor.id)?.weekly.leftPercent == 62
+                  && stored.quota(forAccountID: cursor.id)?.updatedAt == newCursor.updatedAt
+                  && stored.quota(forAccountID: gemini.id)?.weekly.leftPercent == (shouldKeepGemini ? 66 : nil)
+                  && stored.quota(forAccountID: gemini.id)?.updatedAt == (shouldKeepGemini ? oldGemini.updatedAt : nil),
+                  "Publication keeps the Cursor observation and cannot restore a cleared Gemini row")
+        let expectedVisible: Set<String> = shouldShowCursor ? [cursor.id] : (shouldKeepGemini ? [gemini.id] : [])
+        try check(visible == expectedVisible && alerts == (shouldShowCursor ? [cursor.id] : []),
+                  "Only enabled readings are visible and only a current enabled result is alert-eligible")
+        try check(publication.changed && publication.shouldReloadWidgets,
+                  "Publishing the new normalized observation requests a reload even when it is hidden")
     }
 
     private final class CodexRecoveryTrace: @unchecked Sendable {
