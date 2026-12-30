@@ -50,6 +50,7 @@ struct ResetEvidenceTests {
         try rejectStaleEditors(store(root, "stale-editor"))
         try handleExpiryAndManualEvidence(store(root, "expiry"))
         try assistClaudeGrantRecording(store(root, "claude-grants"))
+        try checkClaudeGrantWithChangedDeadline(store(root, "claude-changed-deadline"))
         try await checkCachedQuotaAndConcurrency(store(root, "refresh"))
         try checkStorage(root)
         try roundTripForecast(root)
@@ -920,6 +921,47 @@ struct ResetEvidenceTests {
                                         grantedAt: t(130), now: t(230))
         try check(try evidence(store, at: t(230), account: claude).activeHistory?.credits.count == 1,
                   "A new login does not inherit duplicate warnings or records from the previous login")
+    }
+
+    private static func checkClaudeGrantWithChangedDeadline(_ store: ResetHistoryStore) throws {
+        let grantedAt = ISO8601DateFormatter().date(from: "2026-01-01T11:00:00Z")!
+        let now = grantedAt.addingTimeInterval(3600)
+        let scope = try store.configureClaudeAccount(claude, plan: .max, at: now)
+        let originalExpiry = ResetExpiry.deadline(grantedAt.addingTimeInterval(8 * 3600))
+        let revisedExpiry = ResetExpiry.deadline(grantedAt.addingTimeInterval(9 * 3600))
+        let initial = try store.recordManualGrant(in: scope, id: UUID(), coverage: .weekly, expiry: originalExpiry,
+                                                  grantedAt: grantedAt, now: now)
+        let revisedID = UUID()
+        do {
+            _ = try store.recordManualGrant(in: scope, id: revisedID, coverage: .weekly, expiry: revisedExpiry,
+                                            grantedAt: grantedAt, now: now)
+            throw Failure(description: "Same Claude grant minute with a changed deadline was saved without confirmation")
+        } catch ResetHistoryError.possibleDuplicateGrant(let match) {
+            try check(match == initial, "A changed deadline points to the existing weekly grant")
+        }
+        let afterRejection = try evidence(store, at: now, account: claude)
+        try check(afterRejection.manualCredits(at: now) == [initial]
+                  && afterRejection.activeHistory?.events.map(\.creditID) == [initial.id],
+                  "Rejecting a duplicate leaves the credit and event untouched")
+
+        let separate = try store.recordManualGrant(in: scope, id: revisedID, coverage: .weekly, expiry: revisedExpiry,
+                                                   grantedAt: grantedAt, now: now, confirmedDuplicateID: initial.id)
+        let retry = try store.recordManualGrant(in: scope, id: revisedID, coverage: .weekly, expiry: revisedExpiry,
+                                                grantedAt: grantedAt, now: now)
+        try check(retry == separate, "Retrying the exact confirmed entry is idempotent")
+        let independent = try store.recordManualGrant(in: scope, id: UUID(), coverage: .weekly,
+                                                      expiry: .deadline(grantedAt.addingTimeInterval(10 * 3600)),
+                                                      grantedAt: grantedAt.addingTimeInterval(60), now: now)
+        let differentCoverage = try store.recordManualGrant(in: scope, id: UUID(), coverage: .session, expiry: revisedExpiry,
+                                                            grantedAt: grantedAt, now: now)
+        let saved = try evidence(store, at: now, account: claude)
+        let expectedIDs = Set([initial.id, separate.id, independent.id, differentCoverage.id])
+        let events = saved.activeHistory?.events ?? []
+        try check(Set(saved.manualCredits(at: now).map(\.id)) == expectedIDs
+                  && events.count == expectedIDs.count
+                  && Set(events.compactMap(\.creditID)) == expectedIDs && events.allSatisfy { $0.kind == .grant },
+                  "A confirmed separate grant, a different grant time with a different deadline, and different coverage save once each")
+        print("Claude grants with a changed deadline passed duplicate, confirmation, and isolation checks")
     }
 
     private static func claudeReading(

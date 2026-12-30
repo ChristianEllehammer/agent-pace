@@ -440,7 +440,7 @@ struct ResetHistory: Codable, Equatable, Sendable {
                   let existingGrant = existing.grantedAt else { return false }
             let sameGrant = Self.sameEntryMinute(existingGrant, grantedAt)
             if let existingDeadline = existing.expiry.date, let deadline = expiry.date {
-                return Self.sameEntryMinute(existingDeadline, deadline)
+                return sameGrant || Self.sameEntryMinute(existingDeadline, deadline)
             }
             return sameGrant && (existing.expiry == expiry || existing.expiry == .unknown || expiry == .unknown)
         }), matching.credit.id != confirmedDuplicateID {
