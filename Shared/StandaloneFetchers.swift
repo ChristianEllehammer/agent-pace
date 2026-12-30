@@ -571,7 +571,8 @@ public enum StandaloneQuotaFetcher {
 
     static func publishHelperSnapshot(
         _ snapshot: PaceSnapshot, results: [ProviderFetchResult], previous: PaceSnapshot?, accounts: [ProviderAccount],
-        at now: Date, to destination: URL, forceWrite: Bool = false, currentAccounts: (() -> [ProviderAccount])? = nil
+        at now: Date, to destination: URL, forceWrite: Bool = false, currentAccounts: (() -> [ProviderAccount])? = nil,
+        currentSettings: (() -> WidgetDisplaySettings)? = nil
     ) throws -> (changed: Bool, shouldReloadWidgets: Bool, alertSnapshot: PaceSnapshot) {
         let hasQuota = snapshot.isLiveData && !snapshot.providers.isEmpty
         let priorRows = previous?.providers ?? [:]
@@ -596,7 +597,11 @@ public enum StandaloneQuotaFetcher {
             }
             let diskRows = existing?.providers ?? [:]
             let current = Dictionary((currentAccounts?() ?? accounts).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            if let existing, existing.settings != previous?.settings { publishedSettings = existing.settings }
+            if let existing, existing.settings != previous?.settings {
+                publishedSettings = existing.settings
+            } else if let currentSettings {
+                publishedSettings = currentSettings()
+            }
 
             func mappingUnchanged(_ quota: ProviderQuota) -> Bool {
                 let id = quota.id

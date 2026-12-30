@@ -49,7 +49,8 @@ enum AgentPaceEntryPoint {
                 do {
                     publication = try StandaloneQuotaFetcher.publishHelperSnapshot(
                         snapshot, results: results, previous: previous, accounts: accounts, at: published,
-                        to: destination, forceWrite: forceReload, currentAccounts: ProviderAccountStore.loadFromDefaults
+                        to: destination, forceWrite: forceReload, currentAccounts: ProviderAccountStore.loadFromDefaults,
+                        currentSettings: WidgetDisplaySettings.loadFromDefaults
                     )
                 } catch {
                     fputs("AgentPace: could not update the quota snapshot: \(error.localizedDescription)\n", stderr)
