@@ -57,6 +57,7 @@ enum ResetStudioTests {
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
             let run = Fixture(root: root)
+            try checkClaudeUtilizationRange(in: Fixture(root: run.makeDirectory("claude-utilization-range")))
             try checkLocalJSONWindows(in: Fixture(root: run.makeDirectory("local-json-windows")))
             try await checkCopilotDropIn(in: Fixture(root: run.makeDirectory("copilot-drop-in")))
             try checkImportedAlertWindows(in: run)
@@ -1774,6 +1775,104 @@ enum ResetStudioTests {
         try check(StandaloneQuotaFetcher.claudeStatusLineResult(account: account, sources: sources,
                                                                now: now, lastKnown: true) == nil,
                   "A saved Claude week that has already reset is unavailable")
+    }
+
+    private static func checkClaudeUtilizationRange(in fixture: Fixture) throws {
+        let config = try fixture.makeDirectory("claude-config")
+        let account = ProviderAccount(id: claude.id, provider: .claude, configDirectory: config.path)
+        let sources = StandaloneQuotaFetcher.ClaudeSources(account: account, homeDirectory: fixture.root)
+        let configPath = config.path.hasSuffix("/") ? config.path : config.path + "/"
+        guard let file = sources.localCache, file.path.hasPrefix(configPath) else {
+            throw Failure(description: "The Claude status-line test requires a disposable config")
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let sessionReset = t(2 * 3600)
+        let weeklyReset = t(4 * 86_400)
+
+        func read(_ session: String?, _ weekly: String?, at date: Date, lastKnown: Bool = false) throws -> ProviderFetchResult? {
+            let payload = [
+                session.map { "\"five_hour\":{\"utilization\":\($0),\"resets_at\":\"\(sessionReset.ISO8601Format())\"}" },
+                weekly.map { "\"seven_day\":{\"utilization\":\($0),\"resets_at\":\"\(weeklyReset.ISO8601Format())\"}" }
+            ].compactMap { $0 }.joined(separator: ",")
+            try Data("{\(payload)}".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600, .modificationDate: date], ofItemAtPath: file.path)
+            return StandaloneQuotaFetcher.claudeStatusLineResult(
+                account: account, sources: sources, now: lastKnown ? date.addingTimeInterval(660) : date, lastKnown: lastKnown
+            )
+        }
+
+        let initialDate = t(-120)
+        guard let initial = try read("0", "100", at: initialDate)?.quota else {
+            throw Failure(description: "Genuine Claude endpoints must produce a complete reading")
+        }
+        try check(initial.session.leftPercent == 100 && initial.session.resetsAt == sessionReset
+                  && initial.weekly.leftPercent == 0 && initial.weekly.resetsAt == weeklyReset
+                  && QuotaResetPlan(quota: initial, now: initialDate).limitingWindow?.exhausted == true,
+                  "Zero and 100 percent used retain their genuine full and depleted readings")
+
+        let peer = quota(gemini, weekly: 67, observedAt: initialDate)
+        let previous = snapshot([initial, peer], at: initialDate)
+        for invalid in ["101", "-1", nil] as [String?] {
+            for missing in [ResetWindow.session, .weekly] {
+                let missingSession = missing == .session
+                let sibling: ResetWindow = missingSession ? .weekly : .session
+                let current = try read(missingSession ? invalid : "25", missingSession ? "25" : invalid, at: now)
+                guard let current else { throw Failure(description: "A valid Claude sibling must survive") }
+                if let wrong = current.quota {
+                    let stored = try SnapshotStore.encodeNormalized(snapshot([wrong]))
+                    let saved = SnapshotStore.decodeNormalized(data: stored, now: now)?.quota(for: .claude)
+                    print("Claude \(missing.rawValue) \(invalid ?? "absent") | \(QuotaResetPlan(quota: saved, now: now).guidance(settings: .init()))")
+                }
+                guard current.quota == nil, let partial = current.claudePartialQuota else {
+                    throw Failure(description: "Unusable Claude utilization must return only the measured sibling")
+                }
+                let metric = missingSession ? partial.weekly : partial.session
+                try check(partial.observedAt == now && current.source == .claudeLocalCache && current.note == nil
+                          && (missingSession ? partial.session : partial.weekly) == nil
+                          && metric?.leftPercent == 75 && metric?.resetsAt == (missingSession ? weeklyReset : sessionReset),
+                          "The partial Claude reading keeps its status-line timestamp, source and valid timing")
+
+                let lane = Fixture(root: try fixture.makeDirectory("\(invalid ?? "absent")-\(missing.rawValue)"))
+                let ledger = ResetHistoryStore(directory: lane.root.appendingPathComponent("ledger"))
+                try ledger.recordClaude(current, for: account, at: now)
+                let samples = try ledger.evidence(for: account, credentialUseAllowed: false, at: now)?.activeHistory?.samples
+                try check(samples?.map(\.window) == [sibling] && samples?.first?.leftPercent == 75,
+                          "History records only the measured Claude window")
+
+                let model = lane.model(accounts: [account, gemini])
+                model.disableKeychainAccess = true
+                model.liveSnapshot = previous
+                try lane.seed(previous)
+                let request = model.beginStudioQuotaRefresh(accounts: model.accounts)
+                let refreshed = try finishRefresh(model, request: request, results: [current], previous: previous, in: lane, at: now)
+                let row = StudioAccountQuota(account: account, model: model)
+                let disk = try lane.read()
+                try check(row?.metric(for: missing) == nil && row?.currentMetric(for: sibling, at: now)?.leftPercent == 75
+                          && refreshed.quota(for: .claude) == nil && disk.quota(for: .claude) == nil
+                          && disk.quota(for: .gemini) != nil
+                          && model.studioLiveReadingsForAlerts(refreshed, at: now).quota(for: .claude) == nil,
+                          "Studio shows the partial while widgets, alerts and cold reload have no complete Claude quota")
+
+                guard let recovered = try read("25", "40", at: t(60)) else {
+                    throw Failure(description: "A subsequent complete Claude reading must recover")
+                }
+                let next = model.beginStudioQuotaRefresh(accounts: model.accounts)
+                _ = try finishRefresh(model, request: next, results: [recovered], previous: refreshed, in: lane, at: t(60))
+                let recoveredRow = StudioAccountQuota(account: account, model: model)
+                let restored = try lane.read(at: t(60)).quota(for: .claude)
+                try check(recoveredRow?.partial == nil && restored?.session.leftPercent == 75 && restored?.weekly.leftPercent == 60,
+                          "A newer valid pair replaces the partial and survives cold reload")
+            }
+        }
+
+        let bothInvalid = try read("101", "-1", at: now)
+        let wrongType = try read(#""25""#, "25", at: now)
+        let savedWeekMissing = try read("25", "101", at: now, lastKnown: true)
+        let savedWeekValid = try read("101", "25", at: now, lastKnown: true)
+        try check(bothInvalid == nil && wrongType == nil && savedWeekMissing == nil
+                  && savedWeekValid?.quota == nil && savedWeekValid?.claudePartialQuota?.weekly?.leftPercent == 75
+                  && savedWeekValid?.note != nil,
+                  "Typed rejection and the last-known requirement for a still-open measured week remain in force")
     }
 
     private static func checkClaudeExpiredWindow(in fixture: Fixture, saved: Bool) throws {

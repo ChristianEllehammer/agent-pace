@@ -2557,8 +2557,7 @@ public enum StandaloneQuotaFetcher {
         guard QuotaWindowMetrics.isValidEpoch(updatedAt.timeIntervalSince1970, at: now) else { return nil }
 
         func build(label: String, shortWindow: String, mins: Int, bucket: ClaudeOAuthUsageResponse.Bucket?) -> QuotaWindowMetrics? {
-            guard let bucket, let used = bucket.utilization else { return nil }
-            let left = max(0, min(100, 100.0 - used))
+            guard let bucket, let used = bucket.utilization, used.isFinite, (0...100).contains(used) else { return nil }
             let resetsAt = bucket.resets_at.flatMap(parseISO8601Date)
             guard QuotaWindowMetrics.hasValidTiming(windowMinutes: mins, resetEpoch: resetsAt?.timeIntervalSince1970,
                                                     at: now) else { return nil }
@@ -2566,7 +2565,7 @@ public enum StandaloneQuotaFetcher {
                 label: label,
                 shortWindow: shortWindow,
                 windowMinutes: mins,
-                leftPercent: left,
+                leftPercent: 100 - used,
                 resetsAt: resetsAt,
                 now: now
             )
