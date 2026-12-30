@@ -664,8 +664,11 @@ public enum StandaloneQuotaFetcher {
             guard publishedSettings.isProviderEnabled(quota.provider),
                   let observed = quota.updatedAt, observed <= now,
                   canRetainReading(quota, snapshotDate: nil, at: now),
-                  quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
                   canEvaluateAlerts(quota, results: results, at: now) else { return false }
+            let sessionKnown = quota.isKnown(quota.session, at: now)
+            let weeklyKnown = quota.isKnown(quota.weekly, at: now)
+            guard quota.provider == .antigravity ? (sessionKnown || weeklyKnown) : (sessionKnown && weeklyKnown)
+            else { return false }
             return results.contains { result in
                 result.accountID == id && (result.source.isStandalone || result.source == .cached)
                     && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true

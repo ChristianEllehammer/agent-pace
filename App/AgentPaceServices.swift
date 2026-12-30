@@ -488,9 +488,10 @@ enum MenuBarLabelRenderer {
 final class QuotaNotificationManager: @unchecked Sendable {
     static let shared = QuotaNotificationManager()
 
-    private struct ProviderAlertState: Codable {
-        var sessionLeft: Int
-        var weeklyLeft: Int
+    struct ProviderAlertState: Codable {
+        // An omitted percentage means this window has never established an alert baseline.
+        var sessionLeft: Int?
+        var weeklyLeft: Int?
         var sessionPaceAlerted: Bool
         var weeklyPaceAlerted: Bool
     }
@@ -500,12 +501,6 @@ final class QuotaNotificationManager: @unchecked Sendable {
     func requestAuthorizationIfNeeded() {
         guard Bundle.main.bundleIdentifier != nil, !AppVariant.isDev else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
-
-    static func canEvaluateReading(_ quota: ProviderQuota, settings: WidgetDisplaySettings, at now: Date) -> Bool {
-        guard settings.isProviderEnabled(quota.provider) else { return false }
-        guard quota.provider == .antigravity else { return true }
-        return quota.isKnown(quota.session, at: now) && quota.isKnown(quota.weekly, at: now)
     }
 
     func evaluate(
@@ -518,122 +513,93 @@ final class QuotaNotificationManager: @unchecked Sendable {
         var state = loadState()
 
         for quota in snapshot.providers.values {
-            let provider = quota.provider
-            guard Self.canEvaluateReading(quota, settings: displaySettings, at: now) else { continue }
-
-            let sLeft = quota.session.roundedLeft
-            let wLeft = quota.weekly.roundedLeft
-            let prev = state[quota.accountID]
-            let thresholds = displaySettings.effectiveThresholds(for: provider)
-            let titlePrefix = quota.displayTitle
-
-            if let prev {
-                // 1. Depleted & Restored
-                if notifPrefs.quotaDepletedAndRestored {
-                    if prev.sessionLeft > 0 && sLeft == 0 {
-                        post(
-                            title: "\(titlePrefix) Session Depleted",
-                            body: "Session quota reached 0%. Resets in \(quota.session.countdownString(from: now)).",
-                            sound: notifPrefs.playSound
-                        )
-                    } else if prev.sessionLeft == 0 && sLeft > 0 {
-                        post(
-                            title: "\(titlePrefix) Session Restored",
-                            body: "Session quota is available again (\(sLeft)% left).",
-                            sound: notifPrefs.playSound
-                        )
-                    }
-                }
-
-                // 2. Threshold Crossings (Warning & Critical)
-                if notifPrefs.thresholdWarnings, let thr = thresholds {
-                    if prev.sessionLeft > thr.sessionCritical && sLeft <= thr.sessionCritical && sLeft > 0 {
-                        post(
-                            title: "\(titlePrefix) Session Critical (\(sLeft)% left)",
-                            body: "Crossed \(thr.sessionCritical)% critical threshold · Resets in \(quota.session.countdownString(from: now)).",
-                            sound: notifPrefs.playSound
-                        )
-                    } else if prev.sessionLeft > thr.sessionWarning && sLeft <= thr.sessionWarning && sLeft > thr.sessionCritical {
-                        post(
-                            title: "\(titlePrefix) Session Low (\(sLeft)% left)",
-                            body: "Crossed \(thr.sessionWarning)% warning threshold · Resets in \(quota.session.countdownString(from: now)).",
-                            sound: notifPrefs.playSound
-                        )
-                    }
-
-                    if prev.weeklyLeft > thr.weeklyCritical && wLeft <= thr.weeklyCritical && wLeft > 0 {
-                        post(
-                            title: "\(titlePrefix) Weekly Critical (\(wLeft)% left)",
-                            body: "Crossed \(thr.weeklyCritical)% critical threshold · Resets in \(quota.weekly.countdownString(from: now)).",
-                            sound: notifPrefs.playSound
-                        )
-                    } else if prev.weeklyLeft > thr.weeklyWarning && wLeft <= thr.weeklyWarning && wLeft > thr.weeklyCritical {
-                        post(
-                            title: "\(titlePrefix) Weekly Low (\(wLeft)% left)",
-                            body: "Crossed \(thr.weeklyWarning)% warning threshold · Resets in \(quota.weekly.countdownString(from: now)).",
-                            sound: notifPrefs.playSound
-                        )
-                    }
-                }
-
-                // 3. Reset Notifications
-                if notifPrefs.resetNotifications {
-                    if sLeft - prev.sessionLeft >= 30 {
-                        post(
-                            title: "\(titlePrefix) Session Reset",
-                            body: "Session quota refreshed to \(sLeft)% left.",
-                            sound: notifPrefs.playSound
-                        )
-                    }
-                    if wLeft - prev.weeklyLeft >= 30 {
-                        post(
-                            title: "\(titlePrefix) Weekly Reset",
-                            body: "Weekly quota refreshed to \(wLeft)% left.",
-                            sound: notifPrefs.playSound
-                        )
-                    }
-                }
+            state[quota.accountID] = Self.evaluateReading(
+                quota, previous: state[quota.accountID], notifPrefs: notifPrefs,
+                displaySettings: displaySettings, now: now
+            ) { title, body in
+                post(title: title, body: body, sound: notifPrefs.playSound)
             }
-
-            // 4. Pace Warnings (alert once until back on pace)
-            let sPaceHot = quota.session.willRunOutBeforeReset(at: now, schedule: displaySettings.paceSchedule)
-            let wPaceHot = quota.weekly.willRunOutBeforeReset(at: now, schedule: displaySettings.paceSchedule)
-            var sAlerted = prev?.sessionPaceAlerted ?? false
-            var wAlerted = prev?.weeklyPaceAlerted ?? false
-
-            if notifPrefs.paceWarnings {
-                if sPaceHot && !sAlerted && prev != nil {
-                    post(
-                        title: "\(titlePrefix) Session Over Pace",
-                        body: quota.session.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
-                        sound: notifPrefs.playSound
-                    )
-                    sAlerted = true
-                } else if !sPaceHot {
-                    sAlerted = false
-                }
-
-                if wPaceHot && !wAlerted && prev != nil {
-                    post(
-                        title: "\(titlePrefix) Weekly Over Pace",
-                        body: quota.weekly.forecastSummary(from: now, schedule: displaySettings.paceSchedule),
-                        sound: notifPrefs.playSound
-                    )
-                    wAlerted = true
-                } else if !wPaceHot {
-                    wAlerted = false
-                }
-            }
-
-            state[quota.accountID] = ProviderAlertState(
-                sessionLeft: sLeft,
-                weeklyLeft: wLeft,
-                sessionPaceAlerted: sAlerted,
-                weeklyPaceAlerted: wAlerted
-            )
         }
 
         saveState(state)
+    }
+
+    static func evaluateReading(
+        _ quota: ProviderQuota, previous: ProviderAlertState?, notifPrefs: NotificationPreferences,
+        displaySettings: WidgetDisplaySettings, now: Date, notify: (String, String) -> Void
+    ) -> ProviderAlertState? {
+        let provider = quota.provider
+        guard displaySettings.isProviderEnabled(provider) else { return previous }
+        let sessionKnown = provider != .antigravity || quota.isKnown(quota.session, at: now)
+        let weeklyKnown = provider != .antigravity || quota.isKnown(quota.weekly, at: now)
+        let session = sessionKnown ? quota.session : nil
+        let weekly = weeklyKnown ? quota.weekly : nil
+        guard session != nil || weekly != nil else { return previous }
+
+        let sLeft = session?.roundedLeft
+        let wLeft = weekly?.roundedLeft
+        let titlePrefix = quota.displayTitle
+        let thresholds = displaySettings.effectiveThresholds(for: provider)
+
+        if notifPrefs.quotaDepletedAndRestored, let session, let sLeft, let old = previous?.sessionLeft {
+            if old > 0 && sLeft == 0 {
+                notify("\(titlePrefix) Session Depleted",
+                       "Session quota reached 0%. Resets in \(session.countdownString(from: now)).")
+            } else if old == 0 && sLeft > 0 {
+                notify("\(titlePrefix) Session Restored", "Session quota is available again (\(sLeft)% left).")
+            }
+        }
+
+        if notifPrefs.thresholdWarnings, let thr = thresholds {
+            if let session, let sLeft, let old = previous?.sessionLeft {
+                if old > thr.sessionCritical && sLeft <= thr.sessionCritical && sLeft > 0 {
+                    notify("\(titlePrefix) Session Critical (\(sLeft)% left)",
+                           "Crossed \(thr.sessionCritical)% critical threshold · Resets in \(session.countdownString(from: now)).")
+                } else if old > thr.sessionWarning && sLeft <= thr.sessionWarning && sLeft > thr.sessionCritical {
+                    notify("\(titlePrefix) Session Low (\(sLeft)% left)",
+                           "Crossed \(thr.sessionWarning)% warning threshold · Resets in \(session.countdownString(from: now)).")
+                }
+            }
+
+            if let weekly, let wLeft, let old = previous?.weeklyLeft {
+                if old > thr.weeklyCritical && wLeft <= thr.weeklyCritical && wLeft > 0 {
+                    notify("\(titlePrefix) Weekly Critical (\(wLeft)% left)",
+                           "Crossed \(thr.weeklyCritical)% critical threshold · Resets in \(weekly.countdownString(from: now)).")
+                } else if old > thr.weeklyWarning && wLeft <= thr.weeklyWarning && wLeft > thr.weeklyCritical {
+                    notify("\(titlePrefix) Weekly Low (\(wLeft)% left)",
+                           "Crossed \(thr.weeklyWarning)% warning threshold · Resets in \(weekly.countdownString(from: now)).")
+                }
+            }
+        }
+
+        if notifPrefs.resetNotifications {
+            if let sLeft, let old = previous?.sessionLeft, sLeft - old >= 30 {
+                notify("\(titlePrefix) Session Reset", "Session quota refreshed to \(sLeft)% left.")
+            }
+            if let wLeft, let old = previous?.weeklyLeft, wLeft - old >= 30 {
+                notify("\(titlePrefix) Weekly Reset", "Weekly quota refreshed to \(wLeft)% left.")
+            }
+        }
+
+        func paceAlerted(_ window: QuotaWindowMetrics?, name: String, hasPrior: Bool, alerted: Bool) -> Bool {
+            guard notifPrefs.paceWarnings, let window else { return alerted }
+            let schedule = displaySettings.paceSchedule
+            guard window.willRunOutBeforeReset(at: now, schedule: schedule) else { return false }
+            if hasPrior && !alerted {
+                notify("\(titlePrefix) \(name) Over Pace", window.forecastSummary(from: now, schedule: schedule))
+                return true
+            }
+            return alerted
+        }
+
+        return ProviderAlertState(
+            sessionLeft: sLeft ?? previous?.sessionLeft,
+            weeklyLeft: wLeft ?? previous?.weeklyLeft,
+            sessionPaceAlerted: paceAlerted(session, name: "Session", hasPrior: previous?.sessionLeft != nil,
+                                           alerted: previous?.sessionPaceAlerted ?? false),
+            weeklyPaceAlerted: paceAlerted(weekly, name: "Weekly", hasPrior: previous?.weeklyLeft != nil,
+                                          alerted: previous?.weeklyPaceAlerted ?? false)
+        )
     }
 
     func sendTestNotification(playSound: Bool) {

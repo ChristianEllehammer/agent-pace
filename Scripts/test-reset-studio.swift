@@ -50,13 +50,13 @@ enum ResetStudioTests {
     static func main() async {
         do {
             try checkMissingAntigravityWindows()
-            try checkAntigravityAlertEligibility()
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("AgentPace-Studio-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: root) }
             let run = Fixture(root: root)
+            try checkAntigravityAlertWindows(in: Fixture(root: run.makeDirectory("antigravity-alerts")))
             try await supersededCodexQuota(in: Fixture(root: run.makeDirectory("go")), plan: .go,
                                            window: .monthly, duration: 43_200)
             try await supersededCodexQuota(in: Fixture(root: run.makeDirectory("pro")), plan: .pro200,
@@ -155,50 +155,96 @@ enum ResetStudioTests {
         try check(openRouter.isKnown(noCap, at: now), "OpenRouter genuinely reports undated uncapped usage")
     }
 
-    private static func checkAntigravityAlertEligibility() throws {
+    private static func checkAntigravityAlertWindows(in fixture: Fixture) throws {
         let account = ProviderAccount.defaultAccount(for: .antigravity)
-        let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
-        model.accounts = [account]
-        model.clockNow = now
+        let model = fixture.model(accounts: [account])
         let settings = model.displaySettings
+        let preferences = NotificationPreferences(resetNotifications: true)
 
-        func reading(session: Double, sessionReset: Date?, weekly: Double, weeklyReset: Date?,
-                     provider: TrackedProvider = .antigravity) -> ProviderQuota {
+        func reading(_ session: Double?, _ weekly: Double?, sessionReset: Date = t(4 * 3600),
+                     weeklyReset: Date = t(6 * 86_400), provider: TrackedProvider = .antigravity) -> ProviderQuota {
             ProviderQuota(
                 provider: provider,
                 session: .make(label: "Session", shortWindow: "5h", windowMinutes: 300,
-                               leftPercent: session, resetsAt: sessionReset, now: now),
+                               leftPercent: session ?? 100, resetsAt: session == nil ? nil : sessionReset, now: now),
                 weekly: .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
-                              leftPercent: weekly, resetsAt: weeklyReset, now: now),
+                              leftPercent: weekly ?? 100, resetsAt: weekly == nil ? nil : weeklyReset, now: now),
                 updatedAt: now
             )
         }
 
-        func eligible(_ quota: ProviderQuota) -> Bool {
-            QuotaNotificationManager.canEvaluateReading(quota, settings: settings, at: now)
+        typealias State = QuotaNotificationManager.ProviderAlertState
+        func step(_ quota: ProviderQuota, _ previous: State?) -> (state: State?, notices: [String]) {
+            var notices: [String] = []
+            let state = QuotaNotificationManager.evaluateReading(
+                quota, previous: previous, notifPrefs: preferences, displaySettings: settings, now: now
+            ) { title, _ in notices.append(title) }
+            return (state, notices)
         }
 
-        let reset = t(3600)
-        let weeklyReset = t(86_400)
-        let missingSession = reading(session: 100, sessionReset: nil, weekly: 35, weeklyReset: weeklyReset)
-        let missingWeekly = reading(session: 40, sessionReset: reset, weekly: 100, weeklyReset: nil)
+        let oldJSON = Data(#"{"sessionLeft":40,"weeklyLeft":40,"sessionPaceAlerted":false,"weeklyPaceAlerted":true}"#.utf8)
+        let original = try JSONDecoder().decode(State.self, from: oldJSON)
+        let depletion = step(reading(0, nil), original)
+        try check(depletion.notices.contains("Antigravity Session Depleted"),
+                  "A missing weekly reading must not suppress a genuine session depletion")
+        try check(depletion.notices.contains("Antigravity Session Over Pace")
+                  && depletion.state?.sessionLeft == 0 && depletion.state?.weeklyLeft == 40
+                  && depletion.state?.weeklyPaceAlerted == true,
+                  "Only the known session updates its alert history")
 
-        for incomplete in [missingSession, missingWeekly] {
-            let live = model.studioLiveReadingsForAlerts(snapshot([incomplete]), at: now)
-            try check(live.providers[account.id] == incomplete,
-                      "Incomplete Antigravity readings remain live for the Studio provider count")
-            try check(!eligible(incomplete), "An incomplete Antigravity pair must skip alert comparison and history")
-        }
+        let missing = step(reading(nil, nil), depletion.state)
+        let crossed = step(reading(100, nil, sessionReset: now), missing.state)
+        try check(missing.notices.isEmpty && crossed.notices.isEmpty
+                  && crossed.state?.sessionLeft == 0 && crossed.state?.sessionPaceAlerted == true
+                  && crossed.state?.weeklyPaceAlerted == true,
+                  "Absent and crossed windows leave the last comparison and both pace flags intact")
+        let recovered = step(reading(100, nil), crossed.state)
+        try check(recovered.notices == ["Antigravity Session Restored", "Antigravity Session Reset"]
+                  && recovered.state?.sessionLeft == 100 && recovered.state?.sessionPaceAlerted == false,
+                  "A genuine dated full reading restores and resets the session, clearing its pace flag")
 
-        let depleted = reading(session: 0, sessionReset: reset, weekly: 35, weeklyReset: weeklyReset)
-        let refilled = reading(session: 100, sessionReset: reset, weekly: 100, weeklyReset: weeklyReset)
-        let undated = reading(session: 40, sessionReset: nil, weekly: 35, weeklyReset: weeklyReset)
-        let expired = reading(session: 40, sessionReset: now, weekly: 35, weeklyReset: weeklyReset)
-        try check(eligible(depleted) && eligible(refilled) && eligible(undated),
-                  "Known Antigravity pairs remain eligible, including real zero, dated full and undated partial")
-        try check(!eligible(expired), "A crossed reset makes the Antigravity pair ineligible")
-        let openRouter = reading(session: 40, sessionReset: reset, weekly: 100, weeklyReset: nil, provider: .openrouter)
-        try check(eligible(openRouter), "OpenRouter no-cap readings keep their existing alert eligibility")
+        let inverse = step(reading(nil, 8), recovered.state)
+        try check(inverse.notices == ["Antigravity Weekly Critical (8% left)"]
+                  && inverse.state?.sessionLeft == 100 && inverse.state?.weeklyLeft == 8,
+                  "An unavailable session does not block the weekly threshold")
+        let weeklyPace = step(reading(nil, 8), inverse.state)
+        try check(weeklyPace.notices.isEmpty && weeklyPace.state?.weeklyPaceAlerted == true,
+                  "A weekly pace warning is not repeated while its flag is set")
+        let weeklyReset = step(reading(nil, 100), step(reading(nil, nil), weeklyPace.state).state)
+        try check(weeklyReset.notices == ["Antigravity Weekly Reset"]
+                  && weeklyReset.state?.weeklyPaceAlerted == false,
+                  "A known weekly reset still compares after an unavailable reading")
+        let weeklyLow = step(reading(nil, 20), weeklyReset.state)
+        try check(weeklyLow.notices == ["Antigravity Weekly Low (20% left)", "Antigravity Weekly Over Pace"],
+                  "The known weekly window can warn and set its pace flag while session is unavailable")
+
+        let newBaseline = step(reading(nil, 0), nil)
+        let persisted = try JSONEncoder().encode(newBaseline.state)
+        let reloaded = try JSONDecoder().decode(State.self, from: persisted)
+        try check(newBaseline.notices.isEmpty && reloaded.sessionLeft == nil && reloaded.weeklyLeft == 0,
+                  "A new partial baseline persists only the known percentage")
+        let firstSession = step(reading(100, nil), reloaded)
+        try check(firstSession.notices.isEmpty && firstSession.state?.sessionLeft == 100
+                  && firstSession.state?.weeklyLeft == 0,
+                  "The first known session establishes a baseline without a fabricated transition")
+        let allMissing = step(reading(nil, nil), nil)
+        try check(allMissing.notices.isEmpty && allMissing.state == nil,
+                  "Two absent readings cannot establish an alert baseline")
+
+        let liveQuota = reading(0, nil)
+        let partialSnapshot = snapshot([liveQuota])
+        let live = model.studioLiveReadingsForAlerts(partialSnapshot, at: now)
+        try check(live.providers[account.id] == liveQuota, "A partial reading remains live in Studio")
+        let helper = try StandaloneQuotaFetcher.publishHelperSnapshot(
+            partialSnapshot, results: [result(account, liveQuota, source: .antigravityCLI)], previous: nil,
+            accounts: [account], at: now, to: fixture.snapshotURL, forceWrite: true
+        )
+        try check(helper.alertSnapshot.providers[account.id] == liveQuota,
+                  "The sync helper must forward a partial Antigravity reading to the same evaluator")
+
+        let openRouter = reading(40, nil, provider: .openrouter)
+        let uncapped = step(openRouter, original)
+        try check(uncapped.state?.weeklyLeft == 100, "OpenRouter no-cap keeps its existing evaluation")
     }
 
     nonisolated private static func t(_ seconds: TimeInterval) -> Date {
