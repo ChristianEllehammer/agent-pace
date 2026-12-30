@@ -1171,15 +1171,22 @@ public enum SnapshotStore {
               QuotaWindowMetrics.hasValidTiming(windowMinutes: dto.windowMinutes, resetEpoch: dto.resetsAtEpoch, at: now) else {
             return nil
         }
-        // A missing reading is represented as 100% without a reset.
-        // Keep the sibling window usable without turning an invalid amount into a real limit.
-        let hasReading = (0...100).contains(dto.leftPercent)
+        let windowMinutes = min(525_600, dto.windowMinutes)
+        // Schema 1 cannot distinguish an undated full allowance from a reading
+        // that an older decoder normalized after seeing an invalid percentage.
+        let ambiguousFull = dto.leftPercent == 100 && dto.resetsAtEpoch == nil
+        if ambiguousFull || !(0...100).contains(dto.leftPercent) {
+            return QuotaWindowMetrics.make(
+                label: label, shortWindow: shortWindow, windowMinutes: windowMinutes,
+                leftPercent: 100, resetsAt: nil, now: now
+            ).markingUnknown()
+        }
         return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
-            windowMinutes: min(525_600, dto.windowMinutes),
-            leftPercent: hasReading ? dto.leftPercent : 100,
-            resetsAt: hasReading ? dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) } : nil,
+            windowMinutes: windowMinutes,
+            leftPercent: dto.leftPercent,
+            resetsAt: dto.resetsAtEpoch.map { Date(timeIntervalSince1970: $0) },
             now: now
         )
     }

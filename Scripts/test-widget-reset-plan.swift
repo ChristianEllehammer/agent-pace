@@ -117,17 +117,21 @@ struct WidgetResetPlanTests {
         settings.paceSchedule = .calendar7
 
         func decode(_ session: Double, _ weekly: Double, sessionMinutes: Int = 300,
-                    sessionEpoch: Double? = nil, observedAt: Date = now) -> PaceSnapshot? {
-            let sessionWindow: [String: Any] = [
+                    sessionEpoch: Double? = nil, observedAt: Date = now,
+                    provider: TrackedProvider = .codex, weeklyMinutes: Int = 10_080,
+                    undatedSession: Bool = false, undatedWeekly: Bool = false, encodeNullReset: Bool = false) -> PaceSnapshot? {
+            var sessionWindow: [String: Any] = [
                 "leftPercent": session, "resetsAtEpoch": sessionEpoch ?? sessionReset.timeIntervalSince1970,
                 "windowMinutes": sessionMinutes,
             ]
-            let weeklyWindow: [String: Any] = [
-                "leftPercent": weekly, "resetsAtEpoch": weeklyReset.timeIntervalSince1970, "windowMinutes": 10_080,
+            var weeklyWindow: [String: Any] = [
+                "leftPercent": weekly, "resetsAtEpoch": weeklyReset.timeIntervalSince1970, "windowMinutes": weeklyMinutes,
             ]
+            if undatedSession { sessionWindow["resetsAtEpoch"] = encodeNullReset ? NSNull() : nil }
+            if undatedWeekly { weeklyWindow["resetsAtEpoch"] = encodeNullReset ? NSNull() : nil }
             let account: [String: Any] = [
-                "provider": "codex",
-                "accountId": "codex",
+                "provider": provider.rawValue,
+                "accountId": provider.rawValue,
                 "accountLabel": " Synthetic import ",
                 "updatedAtEpoch": observedAt.timeIntervalSince1970,
                 "session": sessionWindow,
@@ -142,43 +146,52 @@ struct WidgetResetPlanTests {
         }
 
         // Feed raw schema-1 numbers directly to the decoder before any model initializer can clamp them.
-        for invalid in [-1.0, 100.01] {
-            for invalidSession in [true, false] {
-                let snapshot = decode(invalidSession ? invalid : 25, invalidSession ? 75 : invalid)!
-                let quota = snapshot.quota(for: .codex)!
-                let corrupt = invalidSession ? quota.session : quota.weekly
-                let sibling = invalidSession ? quota.weekly : quota.session
-                let siblingName = invalidSession ? "Weekly" : "Session"
-                let plan = QuotaResetPlan(quota: quota, now: now)
-                let reading = plan.windows[invalidSession ? 0 : 1]
-                expect(corrupt.leftPercent == 100 && corrupt.resetsAt == nil && reading.state == .unknown,
-                       "imported \(invalid) in \(reading.name) is unknown and gets no reset")
-                expect(sibling.leftPercent == (invalidSession ? 75 : 25)
-                       && sibling.resetsAt == (invalidSession ? weeklyReset : sessionReset),
-                       "the independent valid window preserves its percentage and timing")
-                expect(quota.accountID == "codex" && quota.accountBadgeLabel == "Synthetic import",
-                       "the account is preserved and its label still goes through normalization")
-                expect(!plan.hasCurrentPair && plan.limitingWindow?.metrics == sibling && plan.headline == "\(siblingName) plan",
-                       "invalid usage cannot become a comparable or limiting reading")
-                expect(!reading.exhausted && reading.depletionForecast(schedule: .calendar7) == nil
-                       && plan.weeklyPaceBadge(settings: settings) == nil,
-                       "unknown usage cannot produce false exhaustion, depletion or a weekly badge")
-                expect(plan.compactGuidance(settings: settings).hasPrefix(invalidSession ? "7d budget only" : "5h budget only")
-                       && !plan.guidance(settings: settings).contains("Wait"),
-                       "rectangular advice only budgets the valid sibling")
-                let label = plan.circularAccessibilityLabel(settings: settings)
-                expect(label.contains(invalidSession ? "Weekly, 75% left" : "Session, 25% left") && !label.contains("Wait"),
-                       "circular advice describes the valid sibling instead of telling users to wait")
+        for provider in [TrackedProvider.codex, .copilot] {
+            for invalid in [-1.0, 100.01] {
+                for invalidSession in [true, false] {
+                    let snapshot = decode(invalidSession ? invalid : 25, invalidSession ? 75 : invalid, provider: provider)!
+                    let quota = snapshot.quota(for: provider)!
+                    let corrupt = invalidSession ? quota.session : quota.weekly
+                    let sibling = invalidSession ? quota.weekly : quota.session
+                    let siblingName = invalidSession ? "Weekly" : "Session"
+                    let plan = QuotaResetPlan(quota: quota, now: now)
+                    let reading = plan.windows[invalidSession ? 0 : 1]
+                    expect(corrupt.leftPercent == 100 && corrupt.resetsAt == nil && reading.state == .unknown,
+                           "imported \(invalid) in \(reading.name) is unknown and gets no reset")
+                    expect(!quota.isKnown(corrupt, at: now) && quota.isKnown(sibling, at: now),
+                           "Mac Studio and menu reject the corrupt \(provider.rawValue) window and retain its sibling")
+                    expect(sibling.leftPercent == (invalidSession ? 75 : 25)
+                           && sibling.resetsAt == (invalidSession ? weeklyReset : sessionReset),
+                           "the independent valid window preserves its percentage and timing")
+                    expect(quota.accountID == provider.rawValue && quota.accountBadgeLabel == "Synthetic import",
+                           "the account is preserved and its label still goes through normalization")
+                    expect(!plan.hasCurrentPair && plan.limitingWindow?.metrics == sibling && plan.headline == "\(siblingName) plan",
+                           "invalid usage cannot become a comparable or limiting reading")
+                    expect(!reading.exhausted && reading.depletionForecast(schedule: .calendar7) == nil
+                           && plan.weeklyPaceBadge(settings: settings) == nil,
+                           "unknown usage cannot produce false exhaustion, depletion or a weekly badge")
+                    expect(plan.compactGuidance(settings: settings).hasPrefix(invalidSession ? "7d budget only" : "5h budget only")
+                           && !plan.guidance(settings: settings).contains("Wait"),
+                           "rectangular advice only budgets the valid sibling")
+                    let label = plan.circularAccessibilityLabel(settings: settings)
+                    expect(label.contains(invalidSession ? "Weekly, 75% left" : "Session, 25% left") && !label.contains("Wait"),
+                           "circular advice describes the valid sibling instead of telling users to wait")
 
-                let stored = roundTrip(quota)
-                expect(stored.session == quota.session && stored.weekly == quota.weekly,
-                       "the unknown marker and valid sibling survive normalized encoding and decoding")
-                let displayAt = now.addingTimeInterval(15 * 60)
-                let projected = snapshot.projected(at: displayAt).quota(for: .codex)!
-                let projectedPlan = QuotaResetPlan(quota: projected, now: displayAt)
-                expect(projectedPlan.windows[invalidSession ? 0 : 1].state == .unknown
-                       && (projectedPlan.limitingWindow?.metrics.timeLeftPercent ?? 100) < sibling.timeLeftPercent,
-                       "projection keeps unknown usage undated while advancing the valid reset countdown")
+                    let stored = roundTrip(quota)
+                    expect(corrupt.isUnknown && !sibling.isUnknown
+                           && stored.session == quota.session && stored.weekly == quota.weekly,
+                           "the unknown marker and valid sibling survive normalized encoding and decoding")
+                    let displayAt = now.addingTimeInterval(15 * 60)
+                    let projected = snapshot.projected(at: displayAt).quota(for: provider)!
+                    let projectedPlan = QuotaResetPlan(quota: projected, now: displayAt)
+                    let projectedUnknown = invalidSession ? projected.session : projected.weekly
+                    let projectedSibling = invalidSession ? projected.weekly : projected.session
+                    expect(projectedPlan.windows[invalidSession ? 0 : 1].state == .unknown
+                           && projectedUnknown.isUnknown && !projected.isKnown(projectedUnknown, at: displayAt)
+                           && projected.isKnown(projectedSibling, at: displayAt)
+                           && (projectedPlan.limitingWindow?.metrics.timeLeftPercent ?? 100) < sibling.timeLeftPercent,
+                           "projection keeps unknown usage undated while advancing the valid reset countdown")
+                }
             }
         }
 
@@ -194,6 +207,7 @@ struct WidgetResetPlanTests {
                && controlsPlan.guidance(settings: settings).contains("Wait"),
                "a valid zero still triggers real wait guidance")
         expect(controls.weekly.leftPercent == 100 && controls.weekly.resetsAt == weeklyReset
+               && controls.isKnown(controls.weekly, at: now) && !controls.weekly.isUnknown
                && controlsPlan.windows[1].state == .unverified,
                "a valid full amount retains its scheduled reset and existing caution")
         let fractional = roundTrip(decode(0.125, -1)!.quota(for: .codex)!)
@@ -210,6 +224,46 @@ struct WidgetResetPlanTests {
         expect(decode(-1, 75, sessionMinutes: 0) == nil && decode(-1, 75, sessionEpoch: 0) == nil
                && decode(-1, 75, observedAt: Date(timeIntervalSince1970: 0)) == nil,
                "invalid amounts cannot bypass window duration, reset timestamp or observation timestamp validation")
+
+        for provider in TrackedProvider.builtInCases {
+            let weeklyMinutes = provider == .openrouter ? 43_200 : 10_080
+            let snapshot = decode(25, 101, provider: provider, weeklyMinutes: weeklyMinutes, undatedSession: true)!
+            let decoded = snapshot.quota(for: provider)!
+            expect(decoded.weekly.isUnknown && !decoded.isKnown(decoded.weekly, at: now),
+                   "the raw invalid amount is unknown for \(provider.rawValue)")
+            let quota = roundTrip(decoded)
+            expect(quota.weekly.isUnknown && !quota.isKnown(quota.weekly, at: now),
+                   "the decoded unknown flag survives normalization for \(provider.rawValue)")
+            expect(!quota.session.isUnknown && quota.isKnown(quota.session, at: now) && quota.session.leftPercent == 25,
+                   "a valid undated sibling stays usable for \(provider.rawValue)")
+        }
+
+        let legacy = roundTrip(decode(100, 75, provider: .copilot, undatedSession: true)!.quota(for: .copilot)!)
+        expect(legacy.session.isUnknown && !legacy.isKnown(legacy.session, at: now),
+               "an ambiguous legacy Copilot 100% without a reset stays unknown")
+
+        let openRouterSession = QuotaWindowMetrics.make(label: "Today", shortWindow: "24h", windowMinutes: 1440,
+                                                        leftPercent: 60, resetsAt: sessionReset, now: now)
+        let liveNoCap = QuotaWindowMetrics.make(label: "No cap", shortWindow: "$0.00", windowMinutes: 43_200,
+                                               leftPercent: 100, resetsAt: nil, now: now)
+        let liveOpenRouter = ProviderQuota(provider: .openrouter, session: openRouterSession, weekly: liveNoCap, updatedAt: now)
+        expect(!liveOpenRouter.weekly.isUnknown && liveOpenRouter.isKnown(liveOpenRouter.weekly, at: now),
+               "a verified live OpenRouter no-cap observation remains usable")
+        let storedNoCap = roundTrip(liveOpenRouter)
+        expect(storedNoCap.weekly.isUnknown && !storedNoCap.isKnown(storedNoCap.weekly, at: now)
+               && storedNoCap.isKnown(storedNoCap.session, at: now),
+               "the stored no-cap shape is ambiguous but its daily sibling survives")
+
+        for explicitNull in [false, true] {
+            let fromWriter = decode(25, 100, sessionMinutes: 1440, provider: .openrouter, weeklyMinutes: 43_200,
+                                    undatedSession: true, undatedWeekly: true, encodeNullReset: explicitNull)!
+            let quota = fromWriter.quota(for: .openrouter)!
+            expect(quota.session.leftPercent == 25 && quota.session.resetsAt == nil && !quota.session.isUnknown
+                   && quota.isKnown(quota.session, at: now),
+                   "null and omitted dates both retain valid undated sub-100 readings")
+            expect(quota.weekly == storedNoCap.weekly && !quota.isKnown(quota.weekly, at: now),
+                   "null and omitted dates have the same meaning for saved OpenRouter no-cap")
+        }
     }
 
     private static func testRectangularLockScreenHeaders() {

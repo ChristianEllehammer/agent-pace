@@ -941,6 +941,8 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
     public let timeLeftPercent: Double    // 0...100
     public let resetsAt: Date?
     public let windowMinutes: Int
+    /// The window has no reliable percentage, independently of its sibling.
+    private(set) var isUnknown = false
 
     static func isValidEpoch(_ epoch: Double, at now: Date) -> Bool {
         let latest = min(Double(Int32.max), now.timeIntervalSince1970 + 5 * 366 * 86_400)
@@ -967,6 +969,12 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
         self.timeLeftPercent = timeLeftPercent.isFinite ? max(0, min(100, timeLeftPercent)) : 0
         self.resetsAt = resetsAt
         self.windowMinutes = windowMinutes
+    }
+
+    func markingUnknown() -> QuotaWindowMetrics {
+        var metrics = self
+        metrics.isUnknown = true
+        return metrics
     }
 
     /// Builds window metrics with even-burn time-left derived from the reset date.
@@ -1311,8 +1319,13 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         self.accountID = accountID ?? provider.rawValue
         let trimmedLabel = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.accountLabel = (trimmedLabel?.isEmpty ?? true) ? nil : trimmedLabel
-        self.session = session
-        self.weekly = weekly
+        // Live Antigravity uses the same undated 100% placeholder as saved snapshots.
+        func normalized(_ window: QuotaWindowMetrics) -> QuotaWindowMetrics {
+            guard provider == .antigravity, window.leftPercent == 100, window.resetsAt == nil else { return window }
+            return window.markingUnknown()
+        }
+        self.session = normalized(session)
+        self.weekly = normalized(weekly)
         self.updatedAt = updatedAt
     }
 
@@ -1353,6 +1366,7 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
 
     /// Whether a window has a usable quota level at the given date.
     public func isKnown(_ window: QuotaWindowMetrics, at now: Date) -> Bool {
+        guard !window.isUnknown else { return false }
         if let resetsAt = window.resetsAt { return resetsAt > now }
         // Antigravity uses an undated 100% as the missing bucket marker.
         if provider == .antigravity && window.leftPercent == 100 { return false }
