@@ -51,29 +51,56 @@ absolute_path() {
   esac
 }
 
-mac_needs_build() {
-  local stamp="$DERIVED/.build-ready"
-  [[ ! -x "$EXE" || ! -f "$stamp" ]] && return 0
-  local newer
-  newer="$(find \
-    "$ROOT/App" \
-    "$ROOT/Shared" \
-    "$ROOT/Widget" \
-    "$ROOT/Resources" \
-    "$ROOT/Config" \
-    "$ROOT/AgentPace.xcodeproj" \
-    \( -name '.DS_Store' -o -name 'xcuserdata' -o -path "$ROOT/Config/Local.xcconfig" \) -prune -o \
-    -newer "$stamp" -print -quit)" || return 0
-  [[ -n "$newer" ]]
+build_fingerprint() {
+  python3 - "$ROOT" "$@" <<'PY'
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+
+root, version, *inputs = sys.argv[1:]
+root = Path(root)
+digest = hashlib.sha256()
+for value in (version, os.environ.get("DEVELOPER_DIR", ""), os.environ.get("SDKROOT", "")):
+    digest.update(os.fsencode(value) + b"\0")
+
+
+def add(path):
+    if path.name in (".DS_Store", "xcuserdata"):
+        return
+    mode = path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        for item in sorted(path.iterdir()):
+            add(item)
+    elif stat.S_ISREG(mode):
+        contents = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                contents.update(chunk)
+        digest.update(os.fsencode(path.relative_to(root)) + b"\0" + contents.digest())
+    else:
+        sys.exit(f"dev-headless: unsupported build input: {path}")
+
+
+for item in ("Scripts/dev-headless.sh", "Shared", "Widget", "Resources",
+             "Config", "AgentPace.xcodeproj", *inputs):
+    add(root / item)
+print(digest.hexdigest())
+PY
 }
 
 cmd_build() {
-  local dev_version build_num
+  local dev_version fingerprint build_num
   dev_version="$(resolve_version)"
   [[ -n "$dev_version" ]] || die "could not resolve developer build version"
+  fingerprint="$(build_fingerprint "$dev_version" App Scripts/release_version.py)"
+  if [[ "${1:-}" == "if-needed" && -x "$EXE" ]] && build_is_current "$DERIVED" "$fingerprint"; then
+    return
+  fi
   build_num="$(date -u +%Y%m%d%H%M)"
   echo "Building AgentPace $dev_version into build/headless/ (host app untouched)..."
-  invalidate_build "$DERIVED"
+  invalidate_build "$DERIVED" "$fingerprint"
   touch "$DERIVED/.metadata_never_index"
   local log="$DERIVED/logs/xcodebuild.log"
   if ! xcodebuild \
@@ -103,17 +130,17 @@ cmd_build() {
   echo "Built $APP"
 }
 
-invalidate_build() {
-  local dir="$1"
-  mkdir -p "$dir/logs"
-  rm -f "$dir/.build-ready"
-  touch "$dir/.build-started"
+build_is_current() {
+  local stamp="$1/.build-ready"
+  [[ -f "$stamp" && ! -L "$stamp" && "$(< "$stamp")" == "$2" ]]
 }
 
-ensure_fresh_build() {
-  if mac_needs_build; then
-    cmd_build
-  fi
+invalidate_build() {
+  local dir="$1" fingerprint="$2"
+  mkdir -p "$dir/logs"
+  rm -f "$dir/.build-ready"
+  [[ ! -L "$dir/.build-started" ]] || die "refusing a symlinked build stamp"
+  printf '%s\n' "$fingerprint" > "$dir/.build-started"
 }
 
 cmd_snapshot() {
@@ -121,7 +148,7 @@ cmd_snapshot() {
   local output="${2:-}"
   [[ -n "$surface" && -n "$output" ]] || die "usage: dev-headless.sh snapshot <surface> <output.png> [options]"
   shift 2
-  ensure_fresh_build
+  cmd_build if-needed
   local out
   out="$(absolute_path "$output")"
   mkdir -p "$(dirname "$out")"
@@ -132,7 +159,7 @@ cmd_showcase() {
   local output="${1:-}"
   [[ -n "$output" ]] || die "usage: dev-headless.sh showcase <output.png> [--demo] [--dark] [--icon-only]"
   shift
-  ensure_fresh_build
+  cmd_build if-needed
   local out
   out="$(absolute_path "$output")"
   mkdir -p "$(dirname "$out")"
@@ -141,7 +168,7 @@ cmd_showcase() {
 }
 
 cmd_surfaces() {
-  ensure_fresh_build
+  cmd_build if-needed
   "$EXE" --list-snapshots
 }
 
@@ -171,7 +198,7 @@ import sys
 s, f = float(sys.argv[1]), float(sys.argv[2])
 sys.exit(0 if s > f > 0 else 1)
 PY
-  ensure_fresh_build
+  cmd_build if-needed
   local out frames
   out="$(absolute_path "$output")"
   mkdir -p "$(dirname "$out")"
@@ -210,26 +237,14 @@ PY
   echo "Saved video: $output ($count surface(s), ${seconds}s each)"
 }
 
-ios_needs_build() {
-  local stamp="$IOS_DERIVED/.build-ready"
-  [[ ! -f "$IOS_APP/Info.plist" || ! -f "$stamp" ]] && return 0
-  local newer
-  newer="$(find \
-    "$ROOT/iOSApp" \
-    "$ROOT/Shared" \
-    "$ROOT/Widget" \
-    "$ROOT/iOSWidget" \
-    "$ROOT/Resources" \
-    "$ROOT/Config" \
-    "$ROOT/AgentPace.xcodeproj" \
-    \( -name '.DS_Store' -o -name 'xcuserdata' -o -path "$ROOT/Config/Local.xcconfig" \) -prune -o \
-    -newer "$stamp" -print -quit)" || return 0
-  [[ -n "$newer" ]]
-}
-
 cmd_build_ios() {
+  local fingerprint
+  fingerprint="$(build_fingerprint "" iOSApp iOSWidget)"
+  if [[ "${1:-}" == "if-needed" && -f "$IOS_APP/Info.plist" ]] && build_is_current "$IOS_DERIVED" "$fingerprint"; then
+    return
+  fi
   echo "Building AgentPaceiOS for Simulator into build/headless-ios/..."
-  invalidate_build "$IOS_DERIVED"
+  invalidate_build "$IOS_DERIVED" "$fingerprint"
   touch "$IOS_DERIVED/.metadata_never_index"
   local log="$IOS_DERIVED/logs/xcodebuild.log"
   if ! xcodebuild \
@@ -249,12 +264,6 @@ cmd_build_ios() {
   [[ -f "$IOS_APP/Info.plist" ]] || die "build finished but $IOS_APP/Info.plist is missing"
   mv -f "$IOS_DERIVED/.build-started" "$IOS_DERIVED/.build-ready"
   echo "Built $IOS_APP"
-}
-
-ensure_fresh_ios_build() {
-  if ios_needs_build; then
-    cmd_build_ios
-  fi
 }
 
 headless_ios_device() {
@@ -306,7 +315,7 @@ cmd_ios_screenshot() {
   local output="${1:-}"
   [[ -n "$output" ]] || die "usage: dev-headless.sh ios-screenshot <output.png>"
   lock_ios_device
-  ensure_fresh_ios_build
+  cmd_build_ios if-needed
   local udid out
   udid="$(headless_ios_device)"
   out="$(absolute_path "$output")"
@@ -319,11 +328,6 @@ cmd_ios_screenshot() {
   sleep 2
   xcrun simctl io "$udid" screenshot "$out" >/dev/null
   echo "Saved headless Simulator screenshot: $output (device $udid)"
-}
-
-stop_ios_recording() {
-  kill -INT "$1" 2>/dev/null || true
-  wait "$1" 2>/dev/null || true
 }
 
 cmd_ios_video() {
@@ -339,33 +343,18 @@ cmd_ios_video() {
     shift
   done
   lock_ios_device
-  ensure_fresh_ios_build
+  cmd_build_ios if-needed
   local udid out log
   udid="$(headless_ios_device)"
   out="$(absolute_path "$output")"
   mkdir -p "$(dirname "$out")"
   mkdir -p "$IOS_DERIVED/logs"
   log="$IOS_DERIVED/logs/record-video.log"
-  : >"$log"
   xcrun simctl boot "$udid" >/dev/null 2>&1 || true
   xcrun simctl bootstatus "$udid" -b >/dev/null
   xcrun simctl install "$udid" "$IOS_APP"
   xcrun simctl terminate "$udid" "$IOS_BUNDLE_ID" >/dev/null 2>&1 || true
-  xcrun simctl io "$udid" recordVideo --codec=h264 --mask=ignored --force "$out" 2>"$log" &
-  local rec_pid=$!
-  trap 'stop_ios_recording "$rec_pid"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  local i
-  for ((i = 0; i < 50; i++)); do
-    grep -q 'Recording started' "$log" 2>/dev/null && break
-    sleep 0.1
-  done
-  xcrun simctl launch "$udid" "$IOS_BUNDLE_ID" >/dev/null
-  sleep "$seconds"
-  stop_ios_recording "$rec_pid"
-  trap - EXIT HUP INT TERM
+  python3 "$ROOT/Scripts/record-ios-video.py" "$udid" "$IOS_BUNDLE_ID" "$seconds" "$out" "$log"
   echo "Saved headless Simulator video: $output (device $udid, ${seconds}s)"
 }
 

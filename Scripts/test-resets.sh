@@ -16,15 +16,13 @@ done
 
 build_dir="$(pwd -P)/build/reset-tests"
 lock_build_dir "$build_dir" 9
-for path in "$build_dir/bin" "$build_dir/modules"; do
-    if [[ -L "$path" ]]; then
-        printf 'Refusing a symlinked test output directory: %s\n' "$path" >&2
-        exit 1
-    fi
-done
-mkdir -p "$build_dir/bin"
+if [[ -L "$build_dir/modules" ]]; then
+    printf 'Refusing a symlinked module cache: %s\n' "$build_dir/modules" >&2
+    exit 1
+fi
 temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/agentpace-reset-tests.XXXXXX")"
 trap 'rm -rf -- "$temp_dir"' EXIT
+mkdir "$temp_dir/bin" "$temp_dir/fixtures"
 
 sources=(
     Shared/SnapshotModel.swift
@@ -43,7 +41,11 @@ if [[ $# -eq 0 ]]; then
 fi
 
 for suite in "$@"; do
-    binary="$build_dir/bin/test-reset-$suite"
+    binary="$temp_dir/bin/test-reset-$suite"
+    if [[ -L "$binary" ]]; then
+        printf 'Refusing a symlinked test binary: %s\n' "$binary" >&2
+        exit 1
+    fi
     case "$suite" in
         evidence|forecast|advice)
             xcrun swiftc -parse-as-library -enable-bare-slash-regex -module-cache-path "$build_dir/modules" \
@@ -55,5 +57,5 @@ for suite in "$@"; do
                 App/*.swift Scripts/test-reset-studio.swift -o "$binary"
             ;;
     esac
-    TMPDIR="$temp_dir" "$binary"
+    TMPDIR="$temp_dir/fixtures" "$binary"
 done

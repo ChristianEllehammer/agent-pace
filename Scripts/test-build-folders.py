@@ -57,6 +57,10 @@ if tool == "AgentPace Headless":
     print("synthetic-surface")
 elif tool.startswith("test-reset-"):
     print(os.environ["TMPDIR"])
+    if "MOCK_LINK_BINARY" in os.environ:
+        binary = Path(sys.argv[0])
+        binary.unlink()
+        binary.symlink_to(os.environ["MOCK_LINK_BINARY"])
 elif tool == "getconf" and args == ["DARWIN_USER_TEMP_DIR"]:
     print(os.environ["MOCK_USER_TEMP"])
 elif tool == "xcrun" and args[0] == "swiftc":
@@ -75,11 +79,16 @@ elif tool == "xcrun" and args[:3] == ["simctl", "list", "devices"]:
 elif tool == "xcrun" and args[:3] == ["simctl", "io", "fixture-device"]:
     output = Path(args[-1])
     if args[3] == "recordVideo":
-        def finish(_number, _frame):
-            output.write_text("finished")
-            sys.exit(0)
+        if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+            sys.exit("recorder inherited ignored SIGINT")
+        behavior = os.environ.get("MOCK_RECORD_BEHAVIOR", "success")
 
-        signal.signal(signal.SIGINT, finish)
+        def finish(_number, _frame):
+            if behavior != "missing":
+                output.write_text("finished")
+            sys.exit(7 if behavior == "failure" else 0)
+
+        signal.signal(signal.SIGINT, signal.SIG_IGN if behavior == "hang" else finish)
         print("Recording started", file=sys.stderr, flush=True)
         time.sleep(8)
         sys.exit("recording was left running")
@@ -120,7 +129,8 @@ class BuildFolders(unittest.TestCase):
         repo = self.root / name
         scripts = repo / "Scripts"
         scripts.mkdir(parents=True)
-        for script in ("build-lock.sh", "dev-headless.sh", "test-resets.sh"):
+        for script in ("build-lock.sh", "dev-headless.sh", "record-ios-video.py",
+                       "release_version.py", "test-resets.sh"):
             shutil.copy2(SCRIPTS / script, scripts)
         for directory in ("App", "iOSApp", "Shared", "Widget", "iOSWidget",
                           "Resources", "Config", "AgentPace.xcodeproj"):
@@ -131,10 +141,14 @@ class BuildFolders(unittest.TestCase):
         repo = cwd or self.worktree
         return [str(repo / "Scripts" / args[0]), *args[1:]]
 
-    def run_helper(self, *args, cwd=None, expect=0, **env):
+    def run_helper(self, *args, cwd=None, expect=0, ignore_interrupt=False, **env):
+        def ignore_sigint():
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+
         result = subprocess.run(
             self.command(*args, cwd=cwd), cwd=cwd or self.worktree,
             env={**self.env, **env}, text=True, capture_output=True, timeout=10,
+            preexec_fn=ignore_sigint if ignore_interrupt else None,
         )
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         return result
@@ -169,13 +183,16 @@ class BuildFolders(unittest.TestCase):
 
     def test_repeat_and_refresh(self):
         tree = self.worktree / "build"
+        source = self.worktree / "App/Example.swift"
+        source.write_text("let value = 1\n")
         self.run_helper("dev-headless.sh", "surfaces")
         self.run_helper("dev-headless.sh", "surfaces")
         calls = tree / "headless/calls"
         self.assertEqual(calls.read_text().splitlines(), ["build"])
         stamp = tree / "headless/.build-ready"
-        old = stamp.stat().st_mtime - 5
-        os.utime(stamp, (old, old))
+        old = source.stat()
+        source.write_text("let value = 2\n")
+        os.utime(source, ns=(old.st_atime_ns, old.st_mtime_ns))
         self.run_helper("dev-headless.sh", "surfaces")
         self.assertEqual(calls.read_text().splitlines(), ["build", "build"])
         self.assertTrue((tree / "headless/logs/xcodebuild.log").is_file())
@@ -183,6 +200,34 @@ class BuildFolders(unittest.TestCase):
         self.assertFalse(stamp.exists())
         self.run_helper("dev-headless.sh", "surfaces")
         self.assertEqual(calls.read_text().splitlines(), ["build"] * 4)
+
+    def test_build_records_inputs_before_compilation(self):
+        process, gate = self.start_held(
+            "dev-headless.sh", "build", gate_var="MOCK_BUILD_GATE", gate_name="build",
+        )
+        (self.worktree / "App/Late.swift").write_text("let late = true\n")
+        gate.touch()
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.run_helper("dev-headless.sh", "surfaces")
+        self.assertEqual((self.worktree / "build/headless/calls").read_text(), "build\nbuild\n")
+
+    def test_mac_version_change_rebuilds(self):
+        (self.worktree / ".gitignore").write_text("build/\n")
+        (self.worktree / "AgentPace.xcodeproj/project.pbxproj").write_text(
+            "MARKETING_VERSION = 1.2.3;\n"
+        )
+        commands = (
+            ["init", "-q"],
+            ["add", "."],
+            ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base"],
+        )
+        for args in commands:
+            subprocess.run(["git", *args], cwd=self.worktree, check=True, env=self.env)
+        self.run_helper("dev-headless.sh", "surfaces")
+        subprocess.run(["git", "tag", "v2.0.0"], cwd=self.worktree, check=True, env=self.env)
+        self.run_helper("dev-headless.sh", "surfaces")
+        self.assertEqual((self.worktree / "build/headless/calls").read_text(), "build\nbuild\n")
 
     def test_interruption_keeps_lock_until_writer_exits(self):
         process, gate = self.start_held(
@@ -235,8 +280,29 @@ class BuildFolders(unittest.TestCase):
     def test_video_stops_recording_when_launch_fails(self):
         self.run_helper("dev-headless.sh", "ios-video", "fixture.mp4",
                         expect=3, MOCK_LAUNCH_RESULT="3")
-        self.assertEqual((self.worktree / "fixture.mp4").read_text(), "finished")
+        self.assertFalse((self.worktree / "fixture.mp4").exists())
         self.run_helper("dev-headless.sh", "build-ios")
+
+    def test_video_resets_interrupt_and_publishes_success(self):
+        self.run_helper("dev-headless.sh", "ios-video", "fixture.mp4", "--seconds", "0.01",
+                        ignore_interrupt=True)
+        self.assertEqual((self.worktree / "fixture.mp4").read_text(), "finished")
+
+    def test_video_rejects_missing_failed_or_stuck_recording(self):
+        output = self.worktree / "fixture.mp4"
+        output.write_text("previous")
+        for behavior, detail in (("missing", "produced no video"),
+                                 ("failure", "failed (7)"),
+                                 ("hang", "did not stop after SIGINT")):
+            with self.subTest(behavior=behavior):
+                result = self.run_helper(
+                    "dev-headless.sh", "ios-video", output.name, "--seconds", "0.01",
+                    expect=1, MOCK_RECORD_BEHAVIOR=behavior,
+                )
+                self.assertIn(detail, result.stderr)
+                self.assertNotIn("Saved headless Simulator video", result.stdout)
+                self.assertEqual(output.read_text(), "previous")
+                self.run_helper("dev-headless.sh", "build-ios")
 
     def test_reset_tests_reuse_cache_and_isolate_fixtures(self):
         process, gate = self.start_held(
@@ -250,14 +316,15 @@ class BuildFolders(unittest.TestCase):
         first = self.run_helper("test-resets.sh", "evidence").stdout.strip()
         second = self.run_helper("test-resets.sh", "forecast").stdout.strip()
         self.assertNotEqual(first, second)
-        self.assertEqual(Path(first).parent, Path(self.env["TMPDIR"]))
-        self.assertEqual(Path(second).parent, Path(self.env["TMPDIR"]))
+        self.assertEqual(Path(first).parent.parent, Path(self.env["TMPDIR"]))
+        self.assertEqual(Path(second).parent.parent, Path(self.env["TMPDIR"]))
         self.assertFalse(Path(first).exists())
         self.assertFalse(Path(second).exists())
         reset = self.worktree / "build/reset-tests"
         self.assertEqual((reset / "modules/calls").read_text().splitlines(), ["compile"] * 3)
-        self.assertTrue((reset / "bin/test-reset-evidence").is_file())
-        self.assertTrue((reset / "bin/test-reset-forecast").is_file())
+        self.assertFalse((reset / "bin").exists())
+        self.assertFalse(Path(first).parent.exists())
+        self.assertFalse(Path(second).parent.exists())
 
     def test_rejects_symlinked_build_folder(self):
         other = self.root / "other"
@@ -266,6 +333,14 @@ class BuildFolders(unittest.TestCase):
         result = self.run_helper("dev-headless.sh", "build", expect=1)
         self.assertIn("Refusing a symlinked build directory", result.stderr)
         self.assertEqual(list(other.iterdir()), [])
+
+    def test_reset_tests_refuse_to_write_through_binary_symlink(self):
+        target = self.root / "other-binary"
+        target.write_text("original")
+        result = self.run_helper("test-resets.sh", "evidence", "evidence", expect=1,
+                                 MOCK_LINK_BINARY=str(target))
+        self.assertIn("Refusing a symlinked test binary", result.stderr)
+        self.assertEqual(target.read_text(), "original")
 
 
 if __name__ == "__main__":

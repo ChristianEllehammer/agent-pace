@@ -28,6 +28,17 @@ Scripts/dev-headless.sh build       # macOS app and widgets (ad hoc signing)
 Scripts/dev-headless.sh build-ios   # iOS Simulator app and widgets (unsigned)
 ```
 
+For ordinary unsigned builds of both schemes, use these separate Derived Data folders. Run only one command at a time per folder.
+
+```bash
+xcodebuild -project AgentPace.xcodeproj -scheme AgentPace -configuration Release \
+  -derivedDataPath build/unsigned-macos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+xcodebuild -project AgentPace.xcodeproj -scheme AgentPaceiOS -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/unsigned-ios \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+```
+
 Local install / widget registration:
 
 ```bash
@@ -57,7 +68,7 @@ Each profile gets its own name (`AgentPace DEV feature-x`), bundle id, storage, 
 
 Agents and contributors doing UI/screenshot verification should keep builds and captures off the host desktop and out of `/Applications` by using `Scripts/dev-headless.sh`. It builds `AgentPace Headless.app` into `build/headless/` and renders real SwiftUI/AppKit views in a never-ordered offscreen window with demo data, so nothing appears on screen, the host's running `/Applications/AgentPace.app` (and widgets) is untouched, and no widget/LaunchAgent registration happens.
 
-The helpers use Xcode and Python 3. Capture commands rebuild when the previous build was interrupted or when inputs changed since it started:
+The helpers use Xcode and Python 3. Capture commands compare the source and build inputs with a fingerprint saved by the last successful build:
 
 ```bash
 Scripts/dev-headless.sh build
@@ -101,7 +112,7 @@ Run the evidence, advice, and forecast fixtures together from the repository roo
 Scripts/test-resets.sh
 ```
 
-The runner recompiles the selected suites into `build/reset-tests/bin/` and reuses the worktree's Swift module cache at `build/reset-tests/modules/`. Fixture data uses a separate temporary directory per run.
+The runner recompiles the selected suites into a temporary directory, keeps fixture data separate from binaries, and reuses the worktree's Swift module cache at `build/reset-tests/modules/`.
 
 For offscreen Studio captures, use `Scripts/dev-headless.sh snapshot studio build/screenshots/studio-resets-light.png --light --demo-reset-evidence`. Repeat in dark mode and at narrow widths with the same demo data. Use `--demo-reset-evidence-stale` for a stale Codex credit check. Check account separation with different remaining amounts, stale or missing readings, and unknown credit counts. Headless captures have no live provider connection or writable reset ledger.
 
