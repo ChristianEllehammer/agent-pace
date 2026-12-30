@@ -753,6 +753,7 @@ enum ResetStudioTests {
     private enum HelperEdit: String, CaseIterable {
         case emptyRename, mixedRename, changedProfile
         case settings, unrelatedWrite, mixedClear, ordinaryClear, deletedSnapshot
+        case lastAccountClear, malformedSnapshot
     }
 
     private static func reconcileConcurrentHelperEdits(in run: Fixture) async throws {
@@ -765,7 +766,8 @@ enum ResetStudioTests {
                     switch edit {
                     case .emptyRename, .mixedRename, .changedProfile:
                         try await checkHelperRename(in: fixture, edit: edit, force: force)
-                    case .settings, .unrelatedWrite, .mixedClear, .ordinaryClear, .deletedSnapshot:
+                    case .settings, .unrelatedWrite, .mixedClear, .ordinaryClear, .deletedSnapshot,
+                         .lastAccountClear, .malformedSnapshot:
                         try await checkHelperWriteRace(in: fixture, edit: edit, force: force)
                     }
                     print("Helper edit \(label) passed")
@@ -860,13 +862,15 @@ enum ResetStudioTests {
         let input = try CodexHelperInput(in: fixture)
         try input.brokenLedger.write(to: input.ledgerFile)
         let cursor = ProviderAccount.defaultAccount(for: .cursor)
-        let mixed = edit != .ordinaryClear && edit != .deletedSnapshot
-        let hasCursor = edit == .settings || edit == .unrelatedWrite || edit == .ordinaryClear
+        let mixed = edit == .settings || edit == .unrelatedWrite || edit == .mixedClear
+        let priorHasCursor = edit == .settings || edit == .unrelatedWrite || edit == .ordinaryClear
+        let incomingCursor = edit == .ordinaryClear || edit == .lastAccountClear || edit == .malformedSnapshot
+        let hasCursor = priorHasCursor || incomingCursor
         let accounts = (mixed ? [codex, gemini] : [gemini]) + (hasCursor ? [cursor] : [])
         let oldCodex = quota(codex, weekly: 82, observedAt: t(-71))
         let oldGemini = quota(gemini, weekly: 66, observedAt: t(-16))
         let expiredCursor = quota(cursor, weekly: 58, observedAt: t(-1200))
-        let priorRows = (mixed ? [oldCodex, oldGemini] : [oldGemini]) + (hasCursor ? [expiredCursor] : [])
+        let priorRows = (mixed ? [oldCodex, oldGemini] : [oldGemini]) + (priorHasCursor ? [expiredCursor] : [])
         try fixture.seed(snapshot(priorRows, at: t(-5)))
         let previous = try fixture.read()
         let newCursor = quota(cursor, weekly: 62, observedAt: t(-1))
@@ -874,13 +878,21 @@ enum ResetStudioTests {
         switch edit {
         case .settings, .unrelatedWrite:
             incoming = [result(gemini, quota(gemini, weekly: 65), source: .manualEntry)]
-        case .ordinaryClear:
+        case .ordinaryClear, .lastAccountClear, .malformedSnapshot:
             incoming = [result(cursor, newCursor, source: .manualEntry)]
         default:
             incoming = []
         }
         let collected = await collectHelperEdit(input, accounts: accounts, previous: previous, incoming: incoming)
+        if edit == .lastAccountClear || edit == .malformedSnapshot {
+            try check(Set(previous.providers.keys) == [gemini.id]
+                      && collected.snapshot.quota(forAccountID: gemini.id)?.weekly.leftPercent == 66
+                      && collected.snapshot.quota(forAccountID: cursor.id)?.weekly.leftPercent == 62
+                      && collected.results.first(where: { $0.accountID == cursor.id })?.source == .manualEntry,
+                      "Collection retains the only saved row and independently obtains current Cursor")
+        }
         let studio = fixture.model(accounts: accounts)
+        let malformed = Data("invalid synthetic snapshot written during collection".utf8)
         switch edit {
         case .settings:
             studio.displaySettings.showUsedPercent = true
@@ -894,17 +906,23 @@ enum ResetStudioTests {
                 return PaceSnapshot(generatedAt: stored.generatedAt, providers: providers, settings: stored.settings,
                                     customProviders: stored.customProviders)
             }, "The independent writer published fresh Cursor under the document lock")
-        case .mixedClear, .ordinaryClear, .deletedSnapshot:
+        case .mixedClear, .ordinaryClear, .deletedSnapshot, .lastAccountClear:
             try check(collected.snapshot.quota(forAccountID: gemini.id)?.weekly.leftPercent == 66,
                       "Collection has already retained the Gemini reading before Clear")
             try check(try studio.clearStudioQuota(accountID: gemini.id, at: now, to: fixture.snapshotURL),
                       "The real Clear path removed Gemini from the normalized file")
+        case .malformedSnapshot:
+            try malformed.write(to: fixture.snapshotURL, options: .atomic)
         default:
             throw Failure(description: "Unexpected publication edit")
         }
         let edited = SnapshotStore.loadNormalizedSnapshot(at: fixture.snapshotURL, now: now)
-        if edit == .deletedSnapshot {
-            try check(edited == nil, "The Clear of the sole row deletes the prior file")
+        if edit == .deletedSnapshot || edit == .lastAccountClear {
+            try check(edited == nil && !FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
+                      "The Clear of the sole row deletes the prior file before publication")
+        } else if edit == .malformedSnapshot {
+            try check(edited == nil && (try Data(contentsOf: fixture.snapshotURL)) == malformed,
+                      "The concurrently replaced file exists but cannot be decoded")
         } else {
             try check(edited?.generatedAt == previous.generatedAt,
                       "The edit preserves the generation used by the in-flight collector")
@@ -951,6 +969,18 @@ enum ResetStudioTests {
             try check(!published.changed && !published.shouldReloadWidgets && published.alertSnapshot.providers.isEmpty
                       && stored == nil && !FileManager.default.fileExists(atPath: fixture.snapshotURL.path),
                       "Even a forced sync cannot recreate the just-cleared file from its retained row")
+        case .lastAccountClear:
+            let rows = stored?.providers ?? [:]
+            print("Last account Clear force=\(force) changed=\(published.changed) reload=\(published.shouldReloadWidgets) disk=\(rows.mapValues { $0.weekly.leftPercent }) alerts=\(published.alertSnapshot.providers.keys.sorted())")
+            try check(published.changed && published.shouldReloadWidgets
+                      && Set(rows.keys) == [cursor.id]
+                      && rows[cursor.id]?.weekly.leftPercent == 62 && rows[cursor.id]?.updatedAt == newCursor.updatedAt
+                      && Set(published.alertSnapshot.providers.keys) == [cursor.id],
+                      "Clearing the only saved account must still allow independent Cursor publication and alerts")
+        case .malformedSnapshot:
+            try check(!published.changed && !published.shouldReloadWidgets && published.alertSnapshot.providers.isEmpty
+                      && stored == nil && (try Data(contentsOf: fixture.snapshotURL)) == malformed,
+                      "A concurrent undecodable file must be preserved byte for byte without alerts or reload")
         default:
             throw Failure(description: "Unexpected publication result")
         }
