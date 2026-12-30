@@ -18,7 +18,8 @@
 #   Scripts/dev-headless.sh ios-video <output.mp4> [--seconds N]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+source "$ROOT/Scripts/build-lock.sh"
 DERIVED="$ROOT/build/headless"
 APP="$DERIVED/Build/Products/Release/AgentPace Headless.app"
 EXE="$APP/Contents/MacOS/AgentPace Headless"
@@ -51,7 +52,8 @@ absolute_path() {
 }
 
 mac_needs_build() {
-  [[ ! -x "$EXE" ]] && return 0
+  local stamp="$DERIVED/.build-ready"
+  [[ ! -x "$EXE" || ! -f "$stamp" ]] && return 0
   local newer
   newer="$(find \
     "$ROOT/App" \
@@ -61,7 +63,7 @@ mac_needs_build() {
     "$ROOT/Config" \
     "$ROOT/AgentPace.xcodeproj" \
     \( -name '.DS_Store' -o -name 'xcuserdata' -o -path "$ROOT/Config/Local.xcconfig" \) -prune -o \
-    -newer "$EXE" -print -quit 2>/dev/null || true)"
+    -newer "$stamp" -print -quit)" || return 0
   [[ -n "$newer" ]]
 }
 
@@ -71,9 +73,9 @@ cmd_build() {
   [[ -n "$dev_version" ]] || die "could not resolve developer build version"
   build_num="$(date -u +%Y%m%d%H%M)"
   echo "Building AgentPace $dev_version into build/headless/ (host app untouched)..."
-  mkdir -p "$DERIVED"
+  invalidate_build "$DERIVED"
   touch "$DERIVED/.metadata_never_index"
-  local log="$DERIVED/xcodebuild.log"
+  local log="$DERIVED/logs/xcodebuild.log"
   if ! xcodebuild \
     -project "$ROOT/AgentPace.xcodeproj" \
     -scheme AgentPace \
@@ -96,7 +98,16 @@ cmd_build() {
     tail -n 80 "$log" >&2
     exit 1
   fi
+  [[ -x "$EXE" ]] || die "build finished but $EXE is missing"
+  mv -f "$DERIVED/.build-started" "$DERIVED/.build-ready"
   echo "Built $APP"
+}
+
+invalidate_build() {
+  local dir="$1"
+  mkdir -p "$dir/logs"
+  rm -f "$dir/.build-ready"
+  touch "$dir/.build-started"
 }
 
 ensure_fresh_build() {
@@ -200,8 +211,8 @@ PY
 }
 
 ios_needs_build() {
-  [[ ! -d "$IOS_APP" ]] && return 0
-  local stamp="$IOS_APP/Info.plist"
+  local stamp="$IOS_DERIVED/.build-ready"
+  [[ ! -f "$IOS_APP/Info.plist" || ! -f "$stamp" ]] && return 0
   local newer
   newer="$(find \
     "$ROOT/iOSApp" \
@@ -212,15 +223,15 @@ ios_needs_build() {
     "$ROOT/Config" \
     "$ROOT/AgentPace.xcodeproj" \
     \( -name '.DS_Store' -o -name 'xcuserdata' -o -path "$ROOT/Config/Local.xcconfig" \) -prune -o \
-    -newer "$stamp" -print -quit 2>/dev/null || true)"
+    -newer "$stamp" -print -quit)" || return 0
   [[ -n "$newer" ]]
 }
 
 cmd_build_ios() {
   echo "Building AgentPaceiOS for Simulator into build/headless-ios/..."
-  mkdir -p "$IOS_DERIVED"
+  invalidate_build "$IOS_DERIVED"
   touch "$IOS_DERIVED/.metadata_never_index"
-  local log="$IOS_DERIVED/xcodebuild.log"
+  local log="$IOS_DERIVED/logs/xcodebuild.log"
   if ! xcodebuild \
     -project "$ROOT/AgentPace.xcodeproj" \
     -scheme AgentPaceiOS \
@@ -235,6 +246,8 @@ cmd_build_ios() {
     tail -n 80 "$log" >&2
     exit 1
   fi
+  [[ -f "$IOS_APP/Info.plist" ]] || die "build finished but $IOS_APP/Info.plist is missing"
+  mv -f "$IOS_DERIVED/.build-started" "$IOS_DERIVED/.build-ready"
   echo "Built $IOS_APP"
 }
 
@@ -282,9 +295,17 @@ print(udid)
 PY
 }
 
+lock_ios_device() {
+  local device_lock_root
+  device_lock_root="$(getconf DARWIN_USER_TEMP_DIR)"
+  [[ "$device_lock_root" == /* ]] || die "could not locate the macOS user temporary directory"
+  lock_build_dir "${device_lock_root%/}/agentpace-headless-simulator" 8
+}
+
 cmd_ios_screenshot() {
   local output="${1:-}"
   [[ -n "$output" ]] || die "usage: dev-headless.sh ios-screenshot <output.png>"
+  lock_ios_device
   ensure_fresh_ios_build
   local udid out
   udid="$(headless_ios_device)"
@@ -300,6 +321,11 @@ cmd_ios_screenshot() {
   echo "Saved headless Simulator screenshot: $output (device $udid)"
 }
 
+stop_ios_recording() {
+  kill -INT "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+
 cmd_ios_video() {
   local output="${1:-}"
   [[ -n "$output" ]] || die "usage: dev-headless.sh ios-video <output.mp4> [--seconds N]"
@@ -312,12 +338,14 @@ cmd_ios_video() {
     esac
     shift
   done
+  lock_ios_device
   ensure_fresh_ios_build
   local udid out log
   udid="$(headless_ios_device)"
   out="$(absolute_path "$output")"
   mkdir -p "$(dirname "$out")"
-  log="$IOS_DERIVED/record-video.log"
+  mkdir -p "$IOS_DERIVED/logs"
+  log="$IOS_DERIVED/logs/record-video.log"
   : >"$log"
   xcrun simctl boot "$udid" >/dev/null 2>&1 || true
   xcrun simctl bootstatus "$udid" -b >/dev/null
@@ -325,6 +353,10 @@ cmd_ios_video() {
   xcrun simctl terminate "$udid" "$IOS_BUNDLE_ID" >/dev/null 2>&1 || true
   xcrun simctl io "$udid" recordVideo --codec=h264 --mask=ignored --force "$out" 2>"$log" &
   local rec_pid=$!
+  trap 'stop_ios_recording "$rec_pid"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   local i
   for ((i = 0; i < 50; i++)); do
     grep -q 'Recording started' "$log" 2>/dev/null && break
@@ -332,8 +364,8 @@ cmd_ios_video() {
   done
   xcrun simctl launch "$udid" "$IOS_BUNDLE_ID" >/dev/null
   sleep "$seconds"
-  kill -INT "$rec_pid" 2>/dev/null || true
-  wait "$rec_pid" 2>/dev/null || true
+  stop_ios_recording "$rec_pid"
+  trap - EXIT HUP INT TERM
   echo "Saved headless Simulator video: $output (device $udid, ${seconds}s)"
 }
 
@@ -343,6 +375,10 @@ usage() {
 
 command="${1:-}"
 shift || true
+case "$command" in
+  build|snapshot|showcase|surfaces|video) lock_build_dir "$DERIVED" 9 ;;
+  build-ios|ios-screenshot|ios-video) lock_build_dir "$IOS_DERIVED" 9 ;;
+esac
 case "$command" in
   build) cmd_build ;;
   snapshot) cmd_snapshot "$@" ;;
