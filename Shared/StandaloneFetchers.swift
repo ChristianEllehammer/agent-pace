@@ -1104,10 +1104,27 @@ public enum StandaloneQuotaFetcher {
         struct Snapshots: Decodable {
             let chat: QuotaSnap?
             let premium_interactions: QuotaSnap?
+
+            private enum CodingKeys: String, CodingKey { case chat, premium_interactions }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                // A missing or malformed bucket must not discard the independent limit.
+                chat = try? values.decode(QuotaSnap.self, forKey: .chat)
+                premium_interactions = try? values.decode(QuotaSnap.self, forKey: .premium_interactions)
+            }
         }
         struct QuotaSnap: Decodable {
             let percent_remaining: Double?
             let unlimited: Bool?
+
+            private enum CodingKeys: String, CodingKey { case percent_remaining, unlimited }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                percent_remaining = try? values.decode(Double.self, forKey: .percent_remaining)
+                unlimited = try? values.decode(Bool.self, forKey: .unlimited)
+            }
         }
     }
 
@@ -1201,27 +1218,46 @@ public enum StandaloneQuotaFetcher {
             maxBytes: 65_536
         ),
            response.statusCode == 200,
-           let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: response.data),
-           let snaps = decoded.quota_snapshots {
-            let resetsAt = decoded.quota_reset_date_utc.flatMap(parseISO8601Date)
-            let monthMins = 43200
-            let timeLeftPct: Double = {
-                guard let resetsAt else { return 50 }
-                return max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / Double(monthMins * 60)) * 100.0))
-            }()
-            let chatLeft = (snaps.chat?.unlimited == true) ? 100.0 : (snaps.chat?.percent_remaining ?? 100.0)
-            let premLeft = (snaps.premium_interactions?.unlimited == true) ? 100.0 : (snaps.premium_interactions?.percent_remaining ?? 100.0)
-            let q = ProviderQuota(
-                provider: .copilot,
-                accountID: accountID,
-                accountLabel: accountLabel,
-                session: QuotaWindowMetrics(label: "Chat", shortWindow: "30d", leftPercent: chatLeft, timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins),
-                weekly: QuotaWindowMetrics(label: "Premium", shortWindow: "30d", leftPercent: premLeft, timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins),
-                updatedAt: now
-            )
+           let q = parseCopilotAPIUsage(response.data, account: account, now: now) {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: q, source: .copilotAPI, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
         return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
+    }
+
+    static func parseCopilotAPIUsage(_ data: Data, account: ProviderAccount, now: Date) -> ProviderQuota? {
+        guard let decoded = try? JSONDecoder().decode(CopilotInternalUser.self, from: data),
+              let snaps = decoded.quota_snapshots else { return nil }
+        let accountID = account.id
+        let accountLabel = account.isDefault ? nil : account.displayName
+        let resetsAt = decoded.quota_reset_date_utc.flatMap(parseISO8601Date)
+        let monthMins = 43200
+        let timeLeftPct: Double = {
+            guard let resetsAt else { return 50 }
+            return max(0, min(100, (max(0, resetsAt.timeIntervalSince(now)) / Double(monthMins * 60)) * 100.0))
+        }()
+
+        func window(_ label: String, _ bucket: CopilotInternalUser.QuotaSnap?) -> QuotaWindowMetrics {
+            let percent = bucket?.unlimited == true ? 100 : bucket?.percent_remaining
+            guard let percent, (0...100).contains(percent) else {
+                return QuotaWindowMetrics.make(
+                    label: label, shortWindow: "30d", windowMinutes: monthMins,
+                    leftPercent: 100, resetsAt: nil, now: now
+                ).markingUnknown()
+            }
+            return QuotaWindowMetrics(
+                label: label, shortWindow: "30d", leftPercent: percent,
+                timeLeftPercent: timeLeftPct, resetsAt: resetsAt, windowMinutes: monthMins
+            )
+        }
+
+        return ProviderQuota(
+            provider: .copilot,
+            accountID: accountID,
+            accountLabel: accountLabel,
+            session: window("Chat", snaps.chat),
+            weekly: window("Premium", snaps.premium_interactions),
+            updatedAt: now
+        )
     }
 
     // MARK: 4b. In-App Usage (Gemini, Cursor, Windsurf)
@@ -1674,7 +1710,6 @@ public enum StandaloneQuotaFetcher {
         }
 
         func build(label: String, defaultMins: Int, left: Double?, resetsStr: String?, mins: Int?) -> QuotaWindowMetrics? {
-            let l = max(0, min(100, left ?? 100))
             let m = mins ?? defaultMins
             if let resetsStr, resetsStr.utf8.count > 64 { return nil }
             let r = resetsStr.flatMap(parseISO8601Date)
@@ -1682,11 +1717,18 @@ public enum StandaloneQuotaFetcher {
                   QuotaWindowMetrics.hasValidTiming(windowMinutes: m, resetEpoch: r?.timeIntervalSince1970, at: now) else {
                 return nil
             }
+            let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
+            if provider == .copilot, left.map({ !(0...100).contains($0) }) ?? true {
+                return QuotaWindowMetrics.make(
+                    label: label, shortWindow: short, windowMinutes: m,
+                    leftPercent: 100, resetsAt: nil, now: now
+                ).markingUnknown()
+            }
+            let l = max(0, min(100, left ?? 100))
             let tl: Double = {
                 guard let r else { return l }
                 return max(0, min(100, (max(0, r.timeIntervalSince(now)) / (Double(m) * 60.0)) * 100.0))
             }()
-            let short = m >= 40000 ? "30d" : m >= 1440 ? "\(m / 1440)d" : "\(max(1, m / 60))h"
             return QuotaWindowMetrics(label: label, shortWindow: short, leftPercent: l, timeLeftPercent: tl, resetsAt: r, windowMinutes: m)
         }
 
