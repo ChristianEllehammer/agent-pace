@@ -589,8 +589,11 @@ public enum StandaloneQuotaFetcher {
         var publishedSettings = snapshot.settings
         let changed = try SnapshotStore.updateStudioSnapshot(at: destination, now: now, forceWrite: forceWrite,
                                                              preserveUnchanged: true) { existing in
-            // A writer that removed the whole file may have just cleared its last account.
-            if previous != nil, existing == nil { return nil }
+            if previous != nil, existing == nil {
+                // Clear can remove the file. Only a missing file lets per-account checks proceed.
+                var info = stat()
+                guard lstat(destination.path, &info) == -1, errno == ENOENT else { return nil }
+            }
             let diskRows = existing?.providers ?? [:]
             let current = Dictionary((currentAccounts?() ?? accounts).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             if let existing, existing.settings != previous?.settings { publishedSettings = existing.settings }
