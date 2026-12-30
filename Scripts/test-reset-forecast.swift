@@ -19,8 +19,13 @@ enum ResetForecastTests {
         expect(forecast.matchingValidation == Forecast.Coverage(eligibleDays: 12, possibleDays: 12, bonusDays: 10),
                "report coverage for the forecast weekday")
         if let evaluation = forecast.evaluation {
-            expect(evaluation.modelBrierScore < evaluation.historicalBrierScore, "beat the frozen historical rate")
-            expect(evaluation.modelBrierScore < evaluation.noBonusBrierScore, "beat assuming no bonus")
+            let rate = 10.0 / 84
+            expect(abs(evaluation.modelBrierScore - 1.75 / 84) < 0.000_001, "score 10 hits and 2 misses at 0.75")
+            expect(abs(evaluation.historicalBrierScore - rate * (1 - rate)) < 0.000_001,
+                   "score the frozen pooled training rate")
+            expect(abs(evaluation.noBonusBrierScore - rate) < 0.000_001, "score zero probability on every day")
+            expect(abs(evaluation.maximumCalibrationError - (10.0 / 12 - 0.75)) < 0.000_001,
+                   "measure the maximum weekday calibration error")
             expect(abs(evaluation.falsePositiveRate - 2.0 / 74) < 0.000_001, "measure false positives among negatives")
             expect(abs(evaluation.falseAlarmShare - 2.0 / 12) < 0.000_001, "measure false alarms among alarms")
         } else {
@@ -44,6 +49,17 @@ enum ResetForecastTests {
         }
         expect(predict(stable + lateTrainingRevisions + futureRecords) == forecast,
                "freeze training labels at the split and ignore future knowledge and incomplete days")
+        let splitDelayed = stable.filter { $0.start != date(-85) } + [
+            record(-85, events: [], recordedAt: split.addingTimeInterval(1))
+        ]
+        let delayed = predict(splitDelayed)
+        expect(delayed.training.eligibleDays == 83 && delayed.validation == forecast.validation,
+               "exclude a day with no evidence at the split even if known by the forecast")
+        let holdoutCorrection = record(-7, events: [event(-7, .unknown)], recordedAt: target)
+        let revisedHoldout = predict(stable + [holdoutCorrection])
+        expect(revisedHoldout.training == forecast.training && revisedHoldout.validation.eligibleDays == 83 &&
+               revisedHoldout.validation.bonusDays == 9,
+               "apply a holdout revision available at query time to scoring only")
         expect(predict(Array(duplicates.reversed())) == forecast, "deduplicate both observations and events")
 
         let otherScopes = [
@@ -97,6 +113,16 @@ enum ResetForecastTests {
                "suppress a history without confirmed bonuses")
         expect(predict(stable.filter { $0.start < date(-7) }).outcome == .suppressed(.insufficientCoverage),
                "suppress stale coverage")
+        expect(predict(stable.filter { $0.start < date(-3) }).outcome == forecast.outcome,
+               "retain a stable forecast with four eligible days in the last week")
+        expect(predict(stable.filter { $0.start < date(-4) }).outcome == .suppressed(.insufficientCoverage),
+               "suppress when a recent gap leaves only three eligible days in the last week")
+        let announcementsOnly = stable.filter { !$0.events.isEmpty }
+        let announcementResult = predict(announcementsOnly)
+        expect(announcementResult.outcome == .suppressed(.insufficientCoverage) &&
+               announcementResult.training == Forecast.Coverage(eligibleDays: 10, possibleDays: 84, bonusDays: 10) &&
+               announcementResult.evaluation == nil,
+               "a list of even confirmed positives supplies no negatives or estimate")
 
         let drifted = history(weeklyBonus: { $0 < 12 ? $0 % 6 != 0 : $0 < 20 })
         expect(predict(drifted).outcome == .suppressed(.driftingHistory), "suppress a pattern that vanished recently")
@@ -106,10 +132,14 @@ enum ResetForecastTests {
         expect(predict(uniform).outcome == .suppressed(.uninformative), "suppress when the weekday adds no value")
 
         let miscalibrated = history(weeklyBonus: { $0 < 12 ? $0 % 3 != 0 : $0 % 6 != 0 })
-        expect(predict(miscalibrated).outcome == .suppressed(.poorCalibration),
+        let calibration = predict(miscalibrated)
+        expect(calibration.outcome == .suppressed(.poorCalibration) &&
+               (calibration.evaluation?.maximumCalibrationError ?? 0) > 0.15,
                "suppress when predicted probabilities disagree with held-out frequencies")
         let falseAlarms = history(weeklyBonus: { $0 % 3 != 0 })
-        expect(predict(falseAlarms).outcome == .suppressed(.excessiveFalseAlarms),
+        let falseAlarmResult = predict(falseAlarms)
+        expect(falseAlarmResult.outcome == .suppressed(.excessiveFalseAlarms) &&
+               (falseAlarmResult.evaluation?.falseAlarmShare ?? 0) > 0.30,
                "suppress an informative, calibrated signal that still raises too many false alarms")
 
         try dailySummary()
