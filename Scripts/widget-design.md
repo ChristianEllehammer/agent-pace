@@ -8,10 +8,10 @@ python3 Scripts/widget-design.py
 
 Open the printed `build/widget-design/index.html` path in a desktop browser or design tool. The page uses offscreen SwiftUI renders of the two all-accounts widgets, including a narrow Medium size. Choose a scenario, theme or variant, then click a widget element to see its file and line. With the preview focused, the arrow keys cycle through picks and Escape clears the selection. Double-click recognized text to try a temporary edit in the page. Rerun the command and reload after editing Swift.
 
-The built-in **Headers** variation lets you compare the same widgets with the column labels shown or hidden. To compare a SwiftUI change, edit your trusted local `Shared/WidgetViews.swift` in a scratch checkout and add a temporary expression like this one.
+The built-in **Headers** variation lets you compare the same widgets with the column labels shown or hidden. To try a larger percentage in the large all-accounts widget, edit the font on `Text(reading.percent(showUsed: s.showUsedPercent))` in `LargeAllWidgetView.column` in a scratch checkout.
 
 ```swift
-.font(.system(size: DesignVariant["numbers"] == "large" ? 16 : 12.5))
+.font(.system(size: DesignVariant["numbers"] == "large" ? 15 + 3 : 15, weight: .semibold).monospacedDigit())
 ```
 
 ```sh

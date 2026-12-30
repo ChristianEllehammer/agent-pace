@@ -5,6 +5,7 @@ import argparse
 import base64
 import hashlib
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,10 +40,19 @@ def check_generator():
         script = fixture / "Scripts" / SCRIPT.name
         views = fixture / "Shared" / "WidgetViews.swift"
         source = views.read_text()
-        stock = 'size: 12.5, weight: .semibold).monospacedDigit()'
-        variant = 'size: DesignVariant["numbers"] == "large" ? 16 : 12.5, weight: .semibold).monospacedDigit()'
-        assert stock in source
-        views.write_text(source.replace(stock, variant, 1))
+        columns = list(re.finditer(r"^    private func column\(.*?^    }", source, re.MULTILINE | re.DOTALL))
+        assert len(columns) == 1, "Expected one large all-accounts column in WidgetViews.swift"
+        column = columns[0]
+        fonts = list(re.finditer(
+            r"Text\(reading\.percent\(showUsed: s\.showUsedPercent\)\)\s+"
+            r"\.font\(\.system\(size: (\d+(?:\.\d+)?), weight: \.semibold\)\.monospacedDigit\(\)\)",
+            column[0],
+        ))
+        assert len(fonts) == 1, "Expected one monospaced percentage font in the large all-accounts column"
+        stock_size = fonts[0][1]
+        start, end = (column.start() + offset for offset in fonts[0].span(1))
+        variant_size = f'DesignVariant["numbers"] == "large" ? {stock_size} + 3 : {stock_size}'
+        views.write_text(source[:start] + variant_size + source[end:])
         output = fixture / "preview.html"
         command = [sys.executable, str(script), "--out", str(output)]
         subprocess.run([*command, "--variant-set", "numbers", "--variant", "large"], check=True, timeout=420)
