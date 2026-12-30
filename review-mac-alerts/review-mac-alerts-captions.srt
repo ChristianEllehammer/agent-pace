@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:06,644
+In this eligibility test, a missing session reaches the reset and
+restore comparisons as a hundred percent.
+
+2
+00:00:08,320 --> 00:00:13,857
+The incomplete pair is skipped. It cannot replace the last known value
+used in the next comparison.
+
+3
+00:00:15,320 --> 00:00:19,903
+A missing weekly reading could also reach the reset comparison as a
+hundred percent.
+
+4
+00:00:21,320 --> 00:00:26,591
+The gate now skips the weekly case too. This test does not send system
+notifications.

@@ -1,0 +1,31 @@
+1
+00:00:00,167 --> 00:00:05,533
+Before. After hiding the reminder, provider setup still points to
+the sidebar.
+
+2
+00:00:06,100 --> 00:00:08,933
+The sidebar has no Continue Setup Guide button.
+
+3
+00:00:09,500 --> 00:00:15,367
+With the reminder hidden, the provider step now tells you to use
+Settings, General, Setup Guide.
+
+4
+00:00:15,933 --> 00:00:19,633
+Open Settings from the sidebar after leaving to set up a provider.
+
+5
+00:00:20,200 --> 00:00:23,267
+In General, choose Resume Guide under Setup Guide.
+
+6
+00:00:23,833 --> 00:00:27,833
+The guide returns to Connect Providers, with the reminder still
+hidden.
+
+7
+00:00:28,400 --> 00:00:32,567
+If the reminder is visible, Continue Setup Guide still takes you
+back.

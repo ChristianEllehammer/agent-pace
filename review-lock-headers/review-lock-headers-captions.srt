@@ -1,0 +1,29 @@
+1
+00:00:00,320 --> 00:00:06,496
+Column headers are off, but the old rectangular widget still labels
+the two rows five hours and seven days.
+
+2
+00:00:08,320 --> 00:00:14,578
+The row headings now disappear and the bars use the space. The five
+hour budget still identifies its own limit.
+
+3
+00:00:16,320 --> 00:00:22,412
+Pace labels are on in the bottom right example. The old widget misses
+the badge when provider names are hidden.
+
+4
+00:00:23,320 --> 00:00:29,625
+The weekly pace badge is back with names off. It describes the weekly
+limit while the budget below is for the session.
+
+5
+00:00:31,320 --> 00:00:38,263
+The large widget also misses its pace badge. The first account shows a
+session budget, but has no weekly pace label.
+
+6
+00:00:39,320 --> 00:00:45,857
+The first account shows weekly pace beside the session budget. The
+exhausted and stale rows still have no pace badge.

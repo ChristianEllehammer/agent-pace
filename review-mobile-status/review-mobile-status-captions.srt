@@ -1,0 +1,29 @@
+1
+00:00:00,320 --> 00:00:05,728
+Show used percentage is on. The Providers session row still says
+twenty-five percent left.
+
+2
+00:00:07,320 --> 00:00:13,462
+The same session now says seventy-five percent used. The reset time
+and hourly budget stay the same.
+
+3
+00:00:14,320 --> 00:00:19,402
+At exhaustion, the old row still says zero percent left with used
+percentages on.
+
+4
+00:00:20,320 --> 00:00:24,870
+The exhausted row now says one hundred percent used and keeps the Used
+up warning.
+
+5
+00:00:26,320 --> 00:00:32,532
+The circular widget shows twenty-five percent left. Its computed
+accessibility label only gives the budget.
+
+6
+00:00:34,320 --> 00:00:39,359
+The label now names the session and says twenty-five percent left
+before giving the same budget.

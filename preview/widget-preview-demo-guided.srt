@@ -1,0 +1,14 @@
+1
+00:00:01,556 --> 00:00:04,332
+Click a widget cell to find its Swift
+source.
+
+2
+00:00:05,998 --> 00:00:09,695
+Switch to Old readings to inspect stale
+and missing values.
+
+3
+00:00:10,657 --> 00:00:14,001
+Choose Hidden to compare the widgets
+without column labels.

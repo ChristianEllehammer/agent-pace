@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:05,046
+The session falls to zero. A missing weekly reading blocks the old
+alert decision.
+
+2
+00:00:06,320 --> 00:00:10,593
+The session depletion is eligible. The last known weekly value is
+kept.
+
+3
+00:00:12,320 --> 00:00:16,860
+The weekly limit really refills, but an unavailable session blocks the
+decision.
+
+4
+00:00:18,320 --> 00:00:23,046
+The weekly reset is now eligible. The missing session keeps its last
+known zero.

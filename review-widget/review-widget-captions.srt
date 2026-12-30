@@ -1,0 +1,38 @@
+1
+00:00:00,300 --> 00:00:06,822
+A delayed reload leaves the widget showing its twelve twenty-eight entry,
+even after the session reset and freshness cutoff.
+
+2
+00:00:08,300 --> 00:00:14,415
+A fallback entry at twelve thirty-five marks the session reset as passed.
+The weekly budget is still available.
+
+3
+00:00:15,300 --> 00:00:21,965
+The next fallback entry arrives after forty-five minutes. The weekly
+reading is now stale and its budget disappears.
+
+4
+00:00:23,300 --> 00:00:29,984
+At twelve forty-four, the old forecast says the quota now lasts until
+reset. There has been no new usage reading.
+
+5
+00:00:31,300 --> 00:00:37,847
+The estimate keeps the rate observed at noon. With forty-four minutes gone,
+two hours and sixteen minutes remain.
+
+6
+00:00:39,300 --> 00:00:45,916
+This Antigravity bucket claims both the session and weekly limit. The old
+widget shows twenty-five percent in both.
+
+7
+00:00:47,300 --> 00:00:50,354
+The conflicting bucket now leaves both windows unknown.
+
+8
+00:00:53,300 --> 00:00:57,801
+An independent valid weekly bucket still supplies its own forecast and
+budget.

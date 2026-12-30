@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:07,226
+Percentage numbers are off. The rectangular Lock Screen widget still
+shows one hundred percent for an unverified limit.
+
+2
+00:00:08,320 --> 00:00:13,034
+The row now says Limit unverified. It keeps the warning and hides the
+percentage.
+
+3
+00:00:14,320 --> 00:00:21,342
+Show used percentage is on. The session has no reset time, and the old
+widget still says twenty-five percent left.
+
+4
+00:00:22,320 --> 00:00:27,615
+The same reading now shows seventy-five percent used. The reset time
+remains unknown.

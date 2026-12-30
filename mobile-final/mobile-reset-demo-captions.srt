@@ -1,0 +1,48 @@
+1
+00:00:00,300 --> 00:00:06,202
+Before, the phone opens to the widget gallery. The bars show the remaining quota and
+scheduled resets.
+
+2
+00:00:07,300 --> 00:00:14,918
+Weekly is the tighter limit. With twelve percent left across four days, the plan
+budgets three percent of that limit per calendar day.
+
+3
+00:00:16,300 --> 00:00:22,547
+The scheduled session reset has passed. The old bars widget still shows thirty-nine
+percent and says resetting.
+
+4
+00:00:24,300 --> 00:00:31,034
+The session reading now says reset passed. The weekly budget applies to that limit
+alone until the other reading is confirmed.
+
+5
+00:00:32,300 --> 00:00:38,144
+Both limits are zero. The widget shows their scheduled times, and the phone opens on
+the same gallery.
+
+6
+00:00:39,300 --> 00:00:44,900
+Both limits are used up. Wait for the later scheduled reset, then refresh to confirm
+the refill.
+
+7
+00:00:46,300 --> 00:00:52,489
+The session response carries a reset time but no usage value. The old screen still
+shows a full session.
+
+8
+00:00:54,300 --> 00:00:59,955
+The missing session reading now says usage unknown. The valid weekly reading still
+has its own budget.
+
+9
+00:01:01,300 --> 00:01:04,830
+The detailed bars used this setting to show a budget for each window.
+
+10
+00:01:07,300 --> 00:01:13,976
+The depletion forecast is available again in the detailed bars. The budget
+recommendation remains below both windows.

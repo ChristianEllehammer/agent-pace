@@ -1,0 +1,28 @@
+1
+00:00:00,320 --> 00:00:07,902
+The snapshot reports minus one percent for the session. The old
+rectangular widget takes it as zero and says the session is used up.
+
+2
+00:00:09,320 --> 00:00:15,451
+The session now reads Usage unknown. The rectangular widget can still
+show a budget for the valid weekly limit.
+
+3
+00:00:16,320 --> 00:00:20,314
+The same invalid session previously made the circular widget say Wait.
+
+4
+00:00:22,320 --> 00:00:27,313
+The circular widget now shows the valid weekly reading, seventy-five
+percent left.
+
+5
+00:00:28,320 --> 00:00:35,379
+The second snapshot reports one hundred and one percent weekly. The
+old widget displays it as one hundred percent reported.
+
+6
+00:00:36,320 --> 00:00:42,276
+The weekly reading now says Usage unknown. The valid session still
+drives the budget and the circular widget.

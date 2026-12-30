@@ -1,0 +1,25 @@
+1
+00:00:00,000 --> 00:00:04,090
+Before, enter a weekly reset that is
+already recorded.
+
+2
+00:00:04,090 --> 00:00:08,007
+Saving creates two local entries for the
+same reset.
+
+3
+00:00:08,007 --> 00:00:12,593
+After, enter that same weekly reset for
+the same Claude account.
+
+4
+00:00:12,593 --> 00:00:18,568
+Saving asks you to confirm a separate
+grant. The existing entry stays in place.
+
+5
+00:00:18,568 --> 00:00:25,156
+Cancel the duplicate. Studio keeps one
+local record and the provider balance
+stays unknown.

@@ -1,0 +1,16 @@
+1
+00:00:00,000 --> 00:00:07,000
+Turning column headers off used to leave Chat and Premium in the cells.
+
+2
+00:00:07,000 --> 00:00:14,000
+Now those headings disappear while percentages and reset times stay visible.
+
+3
+00:00:14,000 --> 00:00:21,000
+The hidden label style used to leave the same names visible at compact width.
+
+4
+00:00:21,000 --> 00:00:28,000
+The hidden style now removes both cell headings, preserving the reset information.
+

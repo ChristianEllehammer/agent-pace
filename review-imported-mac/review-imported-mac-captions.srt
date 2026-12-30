@@ -1,0 +1,24 @@
+1
+00:00:00,320 --> 00:00:05,046
+The malformed session value looks full in the old menu. The weekly
+reading is real.
+
+2
+00:00:06,320 --> 00:00:10,976
+The menu now withholds the session percentage and still shows the real
+weekly value.
+
+3
+00:00:12,320 --> 00:00:17,791
+Studio and the helper report only the genuine weekly reset. Both
+retain the session history.
+
+4
+00:00:19,320 --> 00:00:25,220
+With the corrupt weekly value, Studio reports a false reset and the
+helper drops the real depletion.
+
+5
+00:00:26,320 --> 00:00:31,003
+Both paths now report the real session depletion and keep the last
+known weekly value.

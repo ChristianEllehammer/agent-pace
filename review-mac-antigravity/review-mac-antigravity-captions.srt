@@ -1,0 +1,28 @@
+1
+00:00:00,320 --> 00:00:05,489
+One row claims both windows. The old widget counts it twice and gives
+a five-hour budget.
+
+2
+00:00:07,320 --> 00:00:10,643
+With both readings unknown, the widget withholds the budget.
+
+3
+00:00:13,320 --> 00:00:18,100
+At zero percent, that same row makes the old widget say both limits
+are used up.
+
+4
+00:00:19,320 --> 00:00:24,104
+The widget reports an incomplete reading. It has no evidence either
+limit is exhausted.
+
+5
+00:00:25,320 --> 00:00:29,396
+The conflicting row also takes precedence over a separate weekly
+reading.
+
+6
+00:00:31,320 --> 00:00:36,208
+The separate weekly reading survives. The budget now applies only to
+the weekly limit.

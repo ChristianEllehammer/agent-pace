@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:06,077
+Copilot reports minus one percent for Chat. The old widget treats it
+as zero and says to wait.
+
+2
+00:00:07,320 --> 00:00:12,684
+The widget withholds the invalid Chat reading. Premium still has
+seventy-five percent left.
+
+3
+00:00:14,320 --> 00:00:19,104
+The same error also occurred in the local quota file when the Premium
+value was invalid.
+
+4
+00:00:20,320 --> 00:00:25,034
+The file now keeps the valid Chat budget and withholds the invalid
+Premium reading.

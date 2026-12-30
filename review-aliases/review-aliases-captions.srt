@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:06,915
+The session reports both zero and seventy-five percent. The old widget
+takes zero and says the session is used up.
+
+2
+00:00:08,320 --> 00:00:12,953
+The session reading is unknown. The widget can still show a budget for
+the weekly limit.
+
+3
+00:00:14,320 --> 00:00:21,019
+The session reports two reset times. The old widget picks two p.m. and
+uses that time for its forecast and budget.
+
+4
+00:00:22,320 --> 00:00:29,228
+The widget keeps the reliable twenty-five percent and marks the reset
+unknown. The available budget applies to the weekly limit.

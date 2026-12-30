@@ -1,0 +1,16 @@
+1
+00:00:00,000 --> 00:00:07,000
+At compact width, the Premium window name is truncated beside Sunday.
+
+2
+00:00:07,000 --> 00:00:14,000
+Both window names now fit above their percentages and reset times.
+
+3
+00:00:14,000 --> 00:00:21,000
+The compact layout also fits countdowns, five accounts, and the summary.
+
+4
+00:00:21,000 --> 00:00:28,000
+At regular width, both names and full reset times fit on one line.
+

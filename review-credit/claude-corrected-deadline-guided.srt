@@ -1,0 +1,20 @@
+1
+00:00:00,000 --> 00:00:05,262
+Before, keep the same noon grant time and
+change the deadline to nine p.m.
+
+2
+00:00:05,262 --> 00:00:09,137
+Saving creates two weekly credits for the
+same grant.
+
+3
+00:00:09,137 --> 00:00:13,595
+After, enter that same grant time and
+corrected deadline.
+
+4
+00:00:13,595 --> 00:00:20,382
+Saving flags a matching grant. One local
+credit remains unless you confirm a
+separate grant.

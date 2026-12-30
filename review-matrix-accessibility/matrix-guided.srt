@@ -1,0 +1,16 @@
+1
+00:00:00,000 --> 00:00:07,000
+Medium shows Sunday. The original label ends at seventy percent left.
+
+2
+00:00:07,000 --> 00:00:14,000
+Medium now adds the full reset time, Sunday at eleven thirty.
+
+3
+00:00:14,000 --> 00:00:21,000
+Large also shows Sunday, but its original label omits the reset time.
+
+4
+00:00:21,000 --> 00:00:28,000
+Large now includes Sunday at eleven thirty in the weekly label.
+

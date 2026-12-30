@@ -1,0 +1,16 @@
+1
+00:00:00,000 --> 00:00:07,000
+At regular width, the Premium reset time is hidden behind an ellipsis.
+
+2
+00:00:07,000 --> 00:00:14,000
+Premium now has its own line, leaving room for Sunday at eleven thirty.
+
+3
+00:00:14,000 --> 00:00:21,000
+At compact width, the Chat name and percentage crowd out the reset.
+
+4
+00:00:21,000 --> 00:00:28,000
+Chat now has its own line and the reset time is readable.
+

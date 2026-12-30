@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:06,522
+When the session reading is missing, the old menu bar says one hundred
+percent left or zero percent used.
+
+2
+00:00:08,320 --> 00:00:13,379
+A dash now marks the missing session. The weekly reading still shows
+forty percent left.
+
+3
+00:00:14,320 --> 00:00:18,265
+The old menu bar makes the same mistake when the weekly reading is
+missing.
+
+4
+00:00:20,320 --> 00:00:25,173
+The weekly reading now shows a dash. The session still shows sixty
+percent left.

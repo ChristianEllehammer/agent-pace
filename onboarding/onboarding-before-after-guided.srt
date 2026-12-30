@@ -1,0 +1,52 @@
+1
+00:00:00,167 --> 00:00:05,033
+Before. The setup guide opens with a quota preview and a general Get Started
+button.
+
+2
+00:00:05,600 --> 00:00:08,833
+The Providers step can open a provider and pause the guide.
+
+3
+00:00:09,400 --> 00:00:12,333
+Menu bar controls show you how quota can appear.
+
+4
+00:00:12,900 --> 00:00:17,167
+Refresh, background sync, and launch at login are already optional.
+
+5
+00:00:17,733 --> 00:00:22,267
+The guide ends with a recap. It leaves out where to find reset credits and
+history.
+
+6
+00:00:22,833 --> 00:00:26,567
+After. Find Providers tells you where the guide goes next.
+
+7
+00:00:27,133 --> 00:00:34,733
+Choose a provider now or go to Menu Bar Options. If you open a provider, use
+Continue Setup Guide in the sidebar to return.
+
+8
+00:00:35,300 --> 00:00:39,600
+Choose a menu bar style. Refresh Options takes you to the next step.
+
+9
+00:00:40,167 --> 00:00:44,667
+Background sync remains optional. Review Setup takes you to reset planning.
+
+10
+00:00:45,233 --> 00:00:52,267
+Under Providers, choose your Codex or Claude account for reset credits. Use the
+provider to confirm and spend credits.
+
+11
+00:00:52,833 --> 00:00:58,700
+From Overview, open Pacing and choose an account and time window. History builds
+from local readings.
+
+12
+00:00:59,267 --> 00:01:02,967
+Open Overview finishes the guide and takes you to your quota readings.

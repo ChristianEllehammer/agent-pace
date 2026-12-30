@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:06,334
+The standard widget says On pace, even though its session forecast
+predicts running out an hour before reset.
+
+2
+00:00:07,320 --> 00:00:13,067
+The same forecast now shows At risk in the warning colour. The
+countdown and reset time stay the same.
+
+3
+00:00:14,320 --> 00:00:20,439
+The narrow sculpted layout had the same conflicting badge, with
+seventy-five percent of the session quota left.
+
+4
+00:00:21,320 --> 00:00:27,005
+At risk fits in the narrow layout. The session label and the projected
+time to depletion are both visible.

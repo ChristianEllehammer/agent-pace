@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:06,381
+The custom file reports minus one percent for the session. The old
+widget turns that into a false wait.
+
+2
+00:00:07,320 --> 00:00:13,021
+The widget leaves the invalid session aside. The weekly reading still
+has seventy-five percent left.
+
+3
+00:00:14,320 --> 00:00:19,533
+The same error appeared with Gemini when the local file supplied an
+invalid weekly percentage.
+
+4
+00:00:21,320 --> 00:00:27,752
+The widget now uses the valid Gemini session budget. The invalid
+weekly reading leaves alert history unchanged.

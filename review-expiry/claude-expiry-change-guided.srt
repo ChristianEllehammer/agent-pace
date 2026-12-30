@@ -1,0 +1,19 @@
+1
+00:00:00,000 --> 00:00:05,917
+Before, keep the noon grant time and change No
+expiry to an eight p.m. deadline.
+
+2
+00:00:05,917 --> 00:00:09,792
+Saving creates two weekly credits for the same
+grant.
+
+3
+00:00:09,792 --> 00:00:14,500
+After, enter the same grant time and the same
+eight p.m. deadline.
+
+4
+00:00:14,500 --> 00:00:19,752
+Studio finds the existing grant and asks before
+saving a separate one.

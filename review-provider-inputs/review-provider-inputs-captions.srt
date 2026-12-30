@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:05,764
+The old Gemini reader turns a negative saved percentage into a dated
+zero and advises waiting.
+
+2
+00:00:07,320 --> 00:00:13,509
+The circular widget keeps the measured weekly budget. The invalid
+session also leaves alert history unchanged.
+
+3
+00:00:15,320 --> 00:00:20,195
+The old OpenRouter reader turns a negative request count into an empty
+daily allowance.
+
+4
+00:00:21,320 --> 00:00:25,930
+The daily count is unknown. The independent monetary budget remains
+available.

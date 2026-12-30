@@ -1,0 +1,19 @@
+1
+00:00:00,320 --> 00:00:05,799
+The old Claude reader turns a session utilization over one hundred
+into an empty quota and saves it.
+
+2
+00:00:07,320 --> 00:00:12,988
+Studio withholds the invalid session. The weekly reading still has
+seventy-five percent left.
+
+3
+00:00:14,320 --> 00:00:19,406
+The same error can affect the weekly reading. Here the saved widget
+advises a false wait.
+
+4
+00:00:20,320 --> 00:00:25,674
+Studio keeps the measured session. The incomplete reading stays out of
+the shared snapshot.
