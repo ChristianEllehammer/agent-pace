@@ -282,7 +282,7 @@ struct OnboardingOverlay: View {
                 panel
                     .frame(
                         width: max(760, min(1000, proxy.size.width - 48)),
-                        height: max(560, min(664, proxy.size.height - 48))
+                        height: max(560, min(584, proxy.size.height - 48))
                     )
                     .scaleEffect((appeared || SnapshotRendering.isActive) ? 1 : 0.965)
                     .opacity((appeared || SnapshotRendering.isActive) ? 1 : 0)
@@ -377,7 +377,7 @@ private struct OnboardingStepRail: View {
 
             Spacer(minLength: 16)
 
-            Text("Resume from the sidebar or Settings > General.")
+            Text("Resume in the sidebar or Settings › General.")
                 .font(.system(size: 11))
                 .foregroundStyle(OnboardingTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
