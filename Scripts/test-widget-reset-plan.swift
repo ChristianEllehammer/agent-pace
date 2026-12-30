@@ -97,8 +97,45 @@ struct WidgetResetPlanTests {
         testMobileUsageParsing()
         testAntigravityBucketClassification()
         testAntigravityFieldAliases()
+        testWidgetStatusSettings()
 
         print("PASS widget reset planning")
+    }
+
+    private static func testWidgetStatusSettings() {
+        var left = WidgetDisplaySettings()
+        left.showPercentageText = true
+        left.showUsedPercent = false
+        var used = left
+        used.showUsedPercent = true
+        var hiddenLeft = left
+        hiddenLeft.showPercentageText = false
+        var hiddenUsed = used
+        hiddenUsed.showPercentageText = false
+
+        let current = window(left: 25, minutes: 300, seconds: 7200)
+        let staleAt = now.addingTimeInterval(-2701)
+        let cases: [(QuotaResetPlan.Window, String, String, String)] = [
+            (.init(window(left: 100, minutes: 300, seconds: 7200), observedAt: now, now: now),
+             "100% reported · Check limit", "100% reported · Check limit", "Limit unverified"),
+            (.init(window(left: 25, minutes: 300, seconds: nil), observedAt: now, now: now),
+             "25% left · Reset unknown", "75% used · Reset unknown", "Reset unknown"),
+            (.init(current, observedAt: now, now: now), "25% left", "75% used", "Current"),
+            (.init(window(left: 0, minutes: 300, seconds: 7200), observedAt: now, now: now),
+             "0% left", "100% used", "Used up"),
+            (.init(window(left: 100, minutes: 300, seconds: nil), observedAt: now, now: now),
+             "Usage unknown", "Usage unknown", "Usage unknown"),
+            (.init(current, observedAt: staleAt, now: now), "Stale reading", "Stale reading", "Stale reading"),
+            (.init(current, observedAt: nil, now: now), "Reading unavailable", "Reading unavailable", "Reading unavailable"),
+            (.init(window(left: 25, minutes: 300, seconds: 0), observedAt: now, now: now),
+             "Reset passed", "Reset passed", "Reset passed"),
+        ]
+        for (reading, leftStatus, usedStatus, hiddenStatus) in cases {
+            expect(reading.status(settings: left) == leftStatus, "\(reading.state): show the amount left when known")
+            expect(reading.status(settings: used) == usedStatus, "\(reading.state): show the amount used when known")
+            expect(reading.status(settings: hiddenLeft) == hiddenStatus && reading.status(settings: hiddenUsed) == hiddenStatus,
+                   "\(reading.state): hiding percentages keeps status independent of direction")
+        }
     }
 
     private static func testPaceTickBadge() {

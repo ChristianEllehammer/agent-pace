@@ -679,12 +679,23 @@ struct QuotaResetPlan {
         }
 
         var status: String {
-            switch state {
-            case .current: return exhausted ? "Used up" : "\(percent(showUsed: false)) left"
-            case .unscheduled: return "\(percent(showUsed: false)) left · Reset unknown"
-            case .unverified: return "100% reported · Check limit"
-            default: return timingStatus
+            exhausted ? "Used up" : status(showPercentage: true, showUsed: false)
+        }
+
+        func status(settings: WidgetDisplaySettings) -> String {
+            status(showPercentage: settings.showPercentageText, showUsed: settings.showUsedPercent)
+        }
+
+        private func status(showPercentage: Bool, showUsed: Bool) -> String {
+            if state == .unverified {
+                return showPercentage ? "100% reported · Check limit" : timingStatus
             }
+            guard hasPercentage else { return timingStatus }
+            let level = showPercentage ? "\(percent(showUsed: showUsed)) \(showUsed ? "used" : "left")" : nil
+            if state == .unscheduled {
+                return level.map { "\($0) · \(timingStatus)" } ?? timingStatus
+            }
+            return level ?? (exhausted ? "Used up" : "Current")
         }
 
         var timingStatus: String {
@@ -1010,17 +1021,9 @@ private struct PlannedQuotaWidget<Face: View>: View {
     }
 
     private func fallbackStatus(_ window: QuotaResetPlan.Window) -> String {
-        if window.state == .unscheduled {
-            guard settings.showPercentageText else { return window.timingStatus }
-            return "\(window.percent(showUsed: settings.showUsedPercent)) \(settings.showUsedPercent ? "used" : "left") · Reset unknown"
-        }
-        if window.state == .unverified {
-            return settings.showPercentageText ? window.status : window.timingStatus
-        }
-        guard window.state == .current else { return window.status }
-        let level = settings.showPercentageText
-            ? "\(window.percent(showUsed: settings.showUsedPercent)) \(settings.showUsedPercent ? "used" : "left")"
-            : "Current"
+        let status = window.status(settings: settings)
+        guard window.state == .current else { return status }
+        let level = settings.showPercentageText ? status : "Current"
         let reset = settings.showResetTime ? " · \(window.resetTime(settings: settings, compact: true))" : ""
         return level + reset
     }
@@ -1860,7 +1863,7 @@ public struct CompactAllWidgetView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(reading.name), \(reading.status)")
+        .accessibilityLabel("\(reading.name), \(reading.status(settings: s))")
     }
 }
 
@@ -1951,7 +1954,7 @@ public struct LargeAllWidgetView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(reading.name), \(reading.status)")
+        .accessibilityLabel("\(reading.name), \(reading.status(settings: s))")
     }
 }
 
@@ -1990,6 +1993,7 @@ public struct LockScreenRectangularWidgetView: View {
         let w = reading.metrics
         let pct = w.displayedPercent(showUsed: settings.showUsedPercent)
         let tgt = w.displayedTargetPercent(showUsed: settings.showUsedPercent, schedule: settings.paceSchedule, now: now)
+        let status = reading.status(settings: settings)
         return HStack(spacing: 5) {
             Text(reading.shortName)
                 .font(.system(size: 9, weight: .semibold))
@@ -2018,14 +2022,14 @@ public struct LockScreenRectangularWidgetView: View {
                         .font(.system(size: 10, weight: .bold).monospacedDigit())
                 }
             } else {
-                Text(reading.state == .unscheduled && !settings.showPercentageText ? reading.timingStatus : reading.status)
+                Text(status)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(reading.name), \(reading.status)")
+        .accessibilityLabel("\(reading.name), \(status)")
     }
 }
 
