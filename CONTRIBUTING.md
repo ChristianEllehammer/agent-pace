@@ -110,11 +110,13 @@ See the [widget design preview guide](Scripts/widget-design.md) for comparing wi
 
 Keep reset evidence scoped by account, provider, plan, and quota window. Exercise missing and partial Codex credit lists, Claude manual records, identity changes, stale checks, and gaps using synthetic provider replies and temporary ledgers. Keep advice based on observed usage and scheduled refills. Evaluate the weekly automatic-refill experiment on later observations, using only eligible coverage and keeping grants, redemptions, and ambiguous refills out of its positive examples. Keep all writes local and all redemption in the provider.
 
-Run the evidence, advice, and forecast fixtures together from the repository root:
+Run the evidence, forecast, advice, Studio, widget reset planning, and Mac onboarding suites together from the repository root:
 
 ```bash
 Scripts/test-resets.sh
 ```
+
+To run either of the new suites on its own, use `Scripts/test-resets.sh widget` or `Scripts/test-resets.sh onboarding`.
 
 The runner recompiles the selected suites into a temporary directory, keeps fixture data separate from binaries, and reuses the worktree's Swift module cache at `build/reset-tests/modules/`.
 
@@ -124,7 +126,7 @@ Use the [offline reset forecast validation guide](Scripts/validate-reset-forecas
 
 ## macOS Release Acceptance
 
-The [release workflow](.github/workflows/release.yml) packages ad-hoc-signed ZIPs for both channels. The tested beta passed signature verification and failed Gatekeeper’s execution assessment. Stable distribution is blocked until the final package meets Apple’s Developer ID and notarization requirements and passes the download check. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+The [release workflow](.github/workflows/release.yml) packages an ad-hoc-signed macOS app in a ZIP for both channels. The tested beta passed signature verification and failed Gatekeeper’s execution assessment. Stable distribution is blocked until the final package meets Apple’s Developer ID and notarization requirements and passes the download check. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
 Before approving stable distribution, download the exact candidate ZIP through a browser on a clean test Mac or VM with default Gatekeeper settings. Extract the ZIP and run the checks below against the extracted app from its containing directory.
 

@@ -64,11 +64,12 @@ AgentPace is built around **least privilege, zero browser cookie access, and min
    - No analytics, crash reporters, or silent background update checks. The opt-in automatic update check is off by default and only updates the sidebar button state.
    - The website has no external scripts, fonts, or trackers and ships a strict Content-Security-Policy.
    - CI/CD workflows pin every GitHub Action to a full commit SHA, scope write permissions to the release job, and disable persisted checkout credentials; release metadata generation validates versions, commit SHAs, and GitHub output values.
-   - Update checks are manual by default and carry no telemetry; when the user opts in, they run on launch and at most once a day. The release workflow only builds unsigned artifacts and attaches them to GitHub Releases.
+   - Update checks are manual by default and carry no telemetry. When the user opts in, they run on launch and at most once a day.
+   - The release workflow builds and verifies an ad-hoc-signed macOS app and attaches its ZIP to GitHub Releases in both channels. Stable distribution requires Developer ID signing, notarization, and the [macOS release acceptance checks](CONTRIBUTING.md#macos-release-acceptance).
 
 ## Local reset history
 
-Studio and the macOS sync helper share `~/Library/Application Support/AgentPace/ResetHistory/ledger.json`. The ledger uses atomic `0600` writes, owner-only reads, symlink checks, backup exclusion, and a `0600` file lock in the reset-history directory, which the app sets to `0700`. Reset history stays out of widget snapshots, preference exports, the snapshot server, and iPhone sync. Demo captures use synthetic evidence.
+Studio and the macOS sync helper share `~/Library/Application Support/AgentPace/ResetHistory/ledger.json`. The ledger uses atomic `0600` writes, owner-only reads, symlink checks, backup exclusion, and a `0600` file lock in the reset-history directory, which the app sets to `0700`. Reset history, including manual Claude credit records, stays out of widget snapshots, preference exports, the snapshot server, and iPhone sync. The iPhone app and widgets calculate their even-use budgets from quota readings and scheduled reset times. Demo captures use synthetic evidence.
 
 The ledger stores quota percentages, dates, source and continuity markers, plan classifications, and credit and refill records. Profile keys and available Codex account and credit identifiers are hashed. Unrecognized Codex plan strings are hashed for separation. Claude uses a locally generated identifier when you mark a new login. Raw provider responses, credentials, emails, account labels, config paths, and prompt transcripts are excluded. The identifiers link observations within this local ledger.
 
