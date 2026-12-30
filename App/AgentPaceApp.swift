@@ -6,7 +6,9 @@ import WidgetKit
 
 // MARK: - Entry Point (CLI + Studio + Menu Bar)
 
+#if !AGENTPACE_STUDIO_TESTS
 @main
+#endif
 enum AgentPaceEntryPoint {
     static func main() {
         let args = CommandLine.arguments
@@ -33,32 +35,45 @@ enum AgentPaceEntryPoint {
                 }
 
                 let start = CFAbsoluteTimeGetCurrent()
-                let (snapshot, results) = await StandaloneQuotaFetcher.fetchAll(preferences: prefs, forceRefresh: forceReload)
+                let fetchNow = Date()
+                let accounts = ProviderAccountStore.loadFromDefaults()
+                let destination = SnapshotPaths.hostNormalizedSnapshotURL
+                // The host can read other candidates, but can prune only its normalized widget destination.
+                let previous = SnapshotStore.loadNormalizedSnapshot(at: destination, now: fetchNow)
+                let (snapshot, results) = await StandaloneQuotaFetcher.fetchAll(
+                    preferences: prefs, now: fetchNow, forceRefresh: forceReload, accounts: accounts
+                )
                 let totalMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                let published = Date()
+                let publication: (changed: Bool, shouldReloadWidgets: Bool, alertSnapshot: PaceSnapshot)
+                do {
+                    publication = try StandaloneQuotaFetcher.publishHelperSnapshot(
+                        snapshot, results: results, previous: previous, accounts: accounts, at: published,
+                        to: destination, forceWrite: forceReload, currentAccounts: ProviderAccountStore.loadFromDefaults,
+                        currentSettings: WidgetDisplaySettings.loadFromDefaults
+                    )
+                } catch {
+                    fputs("AgentPace: could not update the quota snapshot: \(error.localizedDescription)\n", stderr)
+                    return
+                }
 
                 if snapshot.isLiveData {
-                    let changed: Bool
-                    do {
-                        changed = try SnapshotStore.saveNormalizedSnapshot(snapshot, forceWrite: forceReload, names: ProviderAccountStore.loadFromDefaults)
-                    } catch {
-                        fputs("AgentPace: fetched quotas but could not save the snapshot: \(error.localizedDescription)\n", stderr)
-                        return
+                    if publication.alertSnapshot.isLiveData {
+                        QuotaNotificationManager.shared.evaluate(
+                            snapshot: publication.alertSnapshot,
+                            notifPrefs: NotificationPreferences.loadFromDefaults(),
+                            displaySettings: publication.alertSnapshot.settings, now: published
+                        )
                     }
-                    QuotaNotificationManager.shared.evaluate(
-                        snapshot: snapshot,
-                        notifPrefs: NotificationPreferences.loadFromDefaults(),
-                        displaySettings: snapshot.settings
-                    )
-                    if changed || forceReload {
-                        reloadWidgetsBeforeExit()
-                    }
+                    if publication.shouldReloadWidgets { reloadWidgetsBeforeExit() }
                     let summary = results.map { r in
                         "\(r.provider.rawValue)=\(r.source.rawValue)(\(Int(r.elapsedMs))ms)"
                     }.joined(separator: " ")
-                    print("AgentPace synced in \(Int(totalMs))ms [\(summary)] written=\(changed)")
+                    print("AgentPace synced in \(Int(totalMs))ms [\(summary)] written=\(publication.changed)")
                     fflush(stdout)
                     exitCode = 0
                 } else {
+                    if publication.shouldReloadWidgets { reloadWidgetsBeforeExit() }
                     fputs("AgentPace: no provider quota available.\n", stderr)
                     exitCode = 1
                 }
@@ -172,6 +187,10 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         syncStatusBar()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        StudioViewModel.shared.refreshResetEvidenceOnActivation()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         appearanceObserver?.invalidate()
         appearanceObserver = nil
@@ -244,31 +263,19 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             statusItem?.button?.toolTip = "\(AppVariant.displayName): No quota data"
             return
         }
-        let sPct = quota.session.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
-        let wPct = quota.weekly.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
-        let sDelta = quota.session.signedPaceDeltaString(
-            reserveIsPositive: model.menuBarPrefs.reserveIsPositive,
-            at: model.clockNow,
-            schedule: model.displaySettings.paceSchedule
-        )
-        let wDelta = quota.weekly.signedPaceDeltaString(
-            reserveIsPositive: model.menuBarPrefs.reserveIsPositive,
-            at: model.clockNow,
-            schedule: model.displaySettings.paceSchedule
-        )
-        let key = "\(quota.accountID)|\(quota.displayTitle)|\(model.menuBarPrefs.style.rawValue)|\(model.menuBarPrefs.showPaceDelta)|\(model.menuBarPrefs.colorPaceIndicator)|\(sPct)|\(wPct)|\(sDelta)|\(wDelta)|\(isDark)"
-        guard key != lastRenderKey else { return }
-        lastRenderKey = key
+        let label = model.menuBarLabelPresentation(for: quota, isDark: isDark)
+        guard label.renderKey != lastRenderKey else { return }
+        lastRenderKey = label.renderKey
 
         let img = MenuBarLabelRenderer.render(
             quota: quota,
-            prefs: model.menuBarPrefs,
+            prefs: label.preferences,
             displaySettings: model.displaySettings,
             now: model.clockNow,
             forDarkBackground: isDark
         )
         statusItem?.button?.title = ""
-        statusItem?.button?.toolTip = DevBuild.isMarked ? "\(DevBuild.label)\n\(quota.displayTitle)" : quota.displayTitle
+        statusItem?.button?.toolTip = DevBuild.isMarked ? "\(DevBuild.label)\n\(label.toolTip)" : label.toolTip
         statusItem?.button?.image = DevBuild.isMarked ? MenuBarLabelRenderer.devTagged(img) : img
     }
 
@@ -532,6 +539,22 @@ struct StudioSnapshotCacheEntry {
     let value: PaceSnapshot
 }
 
+struct StudioQuotaRefresh: Sendable {
+    fileprivate let id = UUID()
+    fileprivate let profiles: [String: ResetProfileKey]
+    fileprivate let revisions: [String: UUID]
+    let excludingCachedAccountIDs: Set<String>
+    let dropInCutoffs: [String: Date]
+    fileprivate(set) var codexHistoryFailureIDs: Set<String> = []
+    fileprivate let codexGeneration: UUID
+}
+
+private struct StudioCodexReplacement {
+    let observedAt: Date
+    let windows: [ResetWindow: QuotaWindowMetrics]
+    var supportedWindows: Set<ResetWindow>?
+}
+
 @MainActor
 final class StudioViewModel: ObservableObject {
     static let shared = AppVariant.isDev
@@ -544,9 +567,30 @@ final class StudioViewModel: ObservableObject {
     @Published var settingsPage: SettingsPage = .general
     @Published var sidebarSearch: String = ""
 
-    @Published var liveSnapshot: PaceSnapshot = .unavailable
+    @Published var liveSnapshot: PaceSnapshot = .unavailable {
+        didSet {
+            if oldValue.providers != liveSnapshot.providers { reconcileStudioCodexSnapshot() }
+            // Partial sync results share a single ledger reload at completion.
+            if !isSyncing, oldValue.generatedAt != liveSnapshot.generatedAt || oldValue.providers != liveSnapshot.providers {
+                reloadResetEvidence()
+            }
+        }
+    }
     @Published var fetchResults: [ProviderFetchResult] = []
-    @Published var accounts: [ProviderAccount] = []
+    @Published var accounts: [ProviderAccount] = [] {
+        didSet {
+            reconcileStudioQuotaProfiles(previous: oldValue)
+            if oldValue != accounts { invalidateResetEvidence() }
+        }
+    }
+    @Published private(set) var quotaAccountsAwaitingProfileReading: Set<String> = [] {
+        didSet { studioSnapshotCacheEntry = nil }
+    }
+    @Published var resetEvidence: [String: ResetAccountEvidence] = [:] {
+        didSet { rememberStudioCodexReplacementPlans() }
+    }
+    @Published private var studioCodexPartials: [ResetProfileKey: CodexPartialQuota] = [:]
+    @Published private var studioClaudePartials: [ResetProfileKey: ProviderPartialQuota] = [:]
     @Published var detailAccountID = ""
     @Published var managingAccounts = false
     @Published var nameRequest: AccountNameRequest?
@@ -555,7 +599,14 @@ final class StudioViewModel: ObservableObject {
     @Published var pacingReturn: SidebarDestination = .overview
     @Published var widgetKind: ShowcaseWidgetKind = .paceTickBars
     @Published var lastCheck: Date?
-    @Published var dataMode: DataPreviewMode = .live
+    @Published var dataMode: DataPreviewMode = .live {
+        didSet {
+            guard oldValue != dataMode else { return }
+            invalidateResetEvidence()
+            clearStudioCodexPartials()
+            studioClaudePartials.removeAll()
+        }
+    }
     @Published var backdrop: StageBackdrop = .sequoia
     @Published var appearance: WidgetAppearanceMode = .light
     @Published var isSyncing: Bool = false
@@ -564,10 +615,29 @@ final class StudioViewModel: ObservableObject {
     @Published var launchAgentInstalled: Bool = false
     @Published var launchAtLogin: Bool = false
 
-    @Published var allowClaudeKeychainOAuth: Bool = false
-    @Published var disableKeychainAccess: Bool = false
+    @Published var allowClaudeKeychainOAuth: Bool = false {
+        didSet { if oldValue != allowClaudeKeychainOAuth { invalidateResetEvidence() } }
+    }
+    @Published var disableKeychainAccess: Bool = false {
+        didSet {
+            guard oldValue != disableKeychainAccess else { return }
+            invalidateResetEvidence()
+            clearStudioCodexPartials()
+        }
+    }
 
-    @Published var displaySettings: WidgetDisplaySettings = .defaultInstance
+    @Published var displaySettings: WidgetDisplaySettings = .defaultInstance {
+        didSet {
+            if oldValue.isProviderEnabled(.codex) != displaySettings.isProviderEnabled(.codex) {
+                clearStudioCodexPartials()
+            }
+            if [.codex, .claude].contains(where: {
+                oldValue.isProviderEnabled($0) != displaySettings.isProviderEnabled($0)
+            }) {
+                invalidateResetEvidence()
+            }
+        }
+    }
     @Published var menuBarPrefs: MenuBarPreferences = .defaultInstance
     @Published var notificationPrefs: NotificationPreferences = .defaultInstance
     @Published var generalPrefs: GeneralPreferences = .defaultInstance
@@ -585,6 +655,24 @@ final class StudioViewModel: ObservableObject {
     @Published var toastMessage: String?
     @Published var clockNow: Date = Date()
 
+    private let usesLiveData: Bool
+    private static let partialQuotaFreshFor: TimeInterval = 10 * 60
+    private var studioCodexGeneration = UUID()
+    private var studioCodexFullDates: [ResetProfileKey: Date] = [:]
+    private var codexFullQuotaCutoffs: [ResetProfileKey: Date] = [:]
+    private var codexProfilesWithUnreadableHistory: Set<ResetProfileKey> = []
+    private var codexServerQuotasDuringHistoryFailure: [ResetProfileKey: ProviderQuota] = [:]
+    private var studioCodexReplacements: [ResetProfileKey: StudioCodexReplacement] = [:]
+    private var quotaProfileRevisions: [String: UUID] = [:]
+    private var invalidatedSavedQuotaIDs: Set<String> = []
+    private var remappedQuotaIDs: Set<String> = []
+    private var reverifiedSavedQuotas: [String: ProviderQuota] = [:]
+    private var firstQuotaVerificationAfterChange: [String: Date] = [:]
+    private var clearedQuotaBefore: [String: Date] = [:]
+    private var activeStudioQuotaRefresh: UUID?
+    private var completedStudioQuotaRefresh: UUID?
+    private var resetEvidenceLoad: Task<Void, Never>?
+    private var lastResetEvidenceRequest: Date?
     private let watcher = SnapshotDirectoryWatcher()
     private var clockTimer: Timer?
     private var autoRefreshTimer: Timer?
@@ -599,9 +687,10 @@ final class StudioViewModel: ObservableObject {
     /// deterministic offscreen rendering that must not read the user's prefs,
     /// snapshots, timers, or local HTTP server.
     init(loadStoredState: Bool = true, startBackgroundServices: Bool = true) {
-        if loadStoredState {
-            liveSnapshot = SnapshotStore.loadSnapshot() ?? .unavailable
+        usesLiveData = loadStoredState && !AppVariant.isDev && !SnapshotRendering.isActive
+        if usesLiveData {
             accounts = ProviderAccountStore.loadFromDefaults()
+            installUnboundStartupQuota(SnapshotStore.loadSnapshot() ?? .unavailable)
             launchAtLogin = SystemIntegrationHelper.isLaunchAtLoginEnabled
             let fetch = FetchPreferences.loadFromDefaults()
             allowClaudeKeychainOAuth = fetch.allowClaudeKeychainOAuth
@@ -614,8 +703,10 @@ final class StudioViewModel: ObservableObject {
             onboarding = .loadFromDefaults()
             onboardingPrefs = .loadFromDefaults()
             httpServerToken = LocalSnapshotHTTPServer.shared.currentToken()
+            reconcileStudioCodexSnapshot()
+            reloadResetEvidence()
         }
-        if startBackgroundServices {
+        if usesLiveData && startBackgroundServices {
             checkLaunchAgent()
             startWatchers()
             if generalPrefs.httpServerEnabled {
@@ -625,13 +716,246 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshOnLaunchIfNeeded() async {
-        guard !hasRunInitialLaunchSync else { return }
+        guard usesLiveData, !hasRunInitialLaunchSync else { return }
         hasRunInitialLaunchSync = true
         QuotaNotificationManager.shared.requestAuthorizationIfNeeded()
         // Respect the recent-snapshot reuse window at launch: the LaunchAgent
         // usually synced seconds ago, and a forced refetch would stall startup
         // on slow CLI/network round trips for identical data.
         await refreshNow(forceReload: false)
+    }
+
+    /// Manual reset actions must obtain the ledger here at the time of the action.
+    var resetHistoryStore: ResetHistoryStore? {
+        guard usesLiveData, dataMode == .live else { return nil }
+        return .shared
+    }
+
+    /// Re-read the local ledger after a quota sync or a manual change.
+    func reloadResetEvidence() {
+        resetEvidenceLoad?.cancel()
+        guard let store = resetHistoryStore else { return }
+        let resetAccounts = enabledAccounts.filter { $0.provider == .codex || $0.provider == .claude }
+        let preferences = fetchPreferences
+        let now = Date()
+        lastResetEvidenceRequest = now
+        resetEvidenceLoad = Task.detached(priority: .utility) { [weak self] in
+            var evidence: [String: ResetAccountEvidence] = [:]
+            for account in resetAccounts {
+                guard !Task.isCancelled else { return }
+                evidence[account.id] = try? store.evidence(
+                    for: account, credentialUseAllowed: preferences.credentialUseAllowed, at: now
+                )
+            }
+            let loaded = evidence
+            await MainActor.run { [weak self] in
+                // Input changes cancel this exact task, even if a disk read is already in progress.
+                guard !Task.isCancelled, let self else { return }
+                if self.clockNow < now { self.clockNow = now }
+                self.resetEvidence = loaded
+            }
+        }
+    }
+
+    private func invalidateResetEvidence() {
+        guard usesLiveData else { return }
+        resetEvidence = [:]
+        reloadResetEvidence()
+    }
+
+    func refreshResetEvidenceOnActivation() {
+        let now = Date()
+        guard resetHistoryStore != nil,
+              lastResetEvidenceRequest.map({ !(0..<15).contains(now.timeIntervalSince($0)) }) ?? true else { return }
+        reloadResetEvidence()
+    }
+
+    /// Studio-only quota from one observation. An expired or missing sibling stays unknown.
+    func studioPartialQuota(for accountID: String) -> CodexPartialQuota? {
+        guard let profile = studioCodexProfile(for: accountID), let reading = studioCodexPartials[profile],
+              (0...Self.partialQuotaFreshFor).contains(clockNow.timeIntervalSince(reading.observedAt)) else { return nil }
+        func currentWindow(_ metric: QuotaWindowMetrics?) -> QuotaWindowMetrics? {
+            guard let metric, metric.resetsAt.map({ $0 > clockNow }) ?? true,
+                  QuotaWindowMetrics.hasValidTiming(windowMinutes: metric.windowMinutes,
+                                                    resetEpoch: metric.resetsAt?.timeIntervalSince1970, at: clockNow) else { return nil }
+            return metric.projected(at: clockNow)
+        }
+        let session = currentWindow(reading.session)
+        let weekly = currentWindow(reading.weekly)
+        guard session != nil || weekly != nil else { return nil }
+        return CodexPartialQuota(profile: profile, session: session, weekly: weekly,
+                                 observedAt: reading.observedAt, source: reading.source)
+    }
+
+    func studioClaudePartialQuota(for accountID: String) -> ProviderPartialQuota? {
+        guard dataMode == .live, displaySettings.isProviderEnabled(.claude),
+              let account = accounts.first(where: { $0.id == accountID && $0.provider == .claude }),
+              let profile = ResetProfileKey(account: account), let reading = studioClaudePartials[profile],
+              (0..<7 * 86_400).contains(clockNow.timeIntervalSince(reading.observedAt)) else { return nil }
+        return ProviderPartialQuota(profile: profile, session: reading.session?.projected(at: clockNow),
+            weekly: reading.weekly?.projected(at: clockNow), observedAt: reading.observedAt, source: reading.source)
+    }
+
+    func seedDemoStudioPartialQuota(_ reading: CodexPartialQuota, accountID: String) {
+        guard !usesLiveData, let profile = studioCodexProfile(for: accountID) else { return }
+        acceptStudioCodexPartial(reading, profile: profile, at: clockNow)
+    }
+
+    private func quotaProfiles(in accounts: [ProviderAccount]) -> [String: ResetProfileKey] {
+        Dictionary(accounts.compactMap { account in
+            guard let profile = ResetProfileKey(account: account) else { return nil }
+            return (account.id, profile)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func codexProfile(for account: ProviderAccount) -> ResetProfileKey? {
+        guard account.provider == .codex, account.isDefault || account.expandedConfigDirectoryURL != nil else { return nil }
+        return ResetProfileKey(account: account)
+    }
+
+    private func studioCodexProfile(for accountID: String) -> ResetProfileKey? {
+        guard dataMode == .live, displaySettings.isProviderEnabled(.codex),
+              let account = accounts.first(where: { $0.id == accountID }) else { return nil }
+        return codexProfile(for: account)
+    }
+
+    func installUnboundStartupQuota(_ snapshot: PaceSnapshot) {
+        // The persisted format cannot distinguish a dedicated profile from a prior default profile.
+        quotaAccountsAwaitingProfileReading.formUnion(quotaProfiles(in: accounts).keys)
+        liveSnapshot = snapshotWithQuotas(snapshot.providers.filter {
+            !quotaAccountsAwaitingProfileReading.contains($0.key)
+        }, from: snapshot)
+    }
+
+    private func reconcileStudioQuotaProfiles(previous: [ProviderAccount]) {
+        let old = quotaProfiles(in: previous)
+        let current = quotaProfiles(in: accounts)
+        let removed = Set(previous.map(\.id)).subtracting(accounts.map(\.id))
+        let changedUnscoped = previous.filter { prior in
+            guard old[prior.id] == nil, let next = accounts.first(where: { $0.id == prior.id }) else { return false }
+            return prior.provider != next.provider || prior.configDirectory != next.configDirectory
+                || prior.customDropInPath != next.customDropInPath
+        }.map(\.id)
+        let changed = Set(old.keys).union(usesLiveData ? Set(current.keys) : []).filter { old[$0] != current[$0] }
+            .union(removed).union(changedUnscoped)
+        guard !changed.isEmpty else { return }
+        let invalidated = changed.filter { old[$0] != nil || removed.contains($0) || changedUnscoped.contains($0) }
+        invalidatedSavedQuotaIDs.formUnion(invalidated)
+        remappedQuotaIDs.formUnion(invalidated)
+        for id in changed {
+            // A new revision also rejects an in-flight reply after switching away and back.
+            quotaProfileRevisions[id] = UUID()
+            clearedQuotaBefore.removeValue(forKey: id)
+            reverifiedSavedQuotas.removeValue(forKey: id)
+            firstQuotaVerificationAfterChange.removeValue(forKey: id)
+            if let profile = old[id] {
+                studioCodexPartials.removeValue(forKey: profile)
+                studioClaudePartials.removeValue(forKey: profile)
+                studioCodexFullDates.removeValue(forKey: profile)
+                studioCodexReplacements.removeValue(forKey: profile)
+                codexFullQuotaCutoffs.removeValue(forKey: profile)
+                codexProfilesWithUnreadableHistory.remove(profile)
+                codexServerQuotasDuringHistoryFailure.removeValue(forKey: profile)
+            }
+        }
+        quotaAccountsAwaitingProfileReading.formUnion(changed)
+        fetchResults.removeAll { changed.contains($0.accountID) }
+        liveSnapshot = snapshotWithQuotas(liveSnapshot.providers.filter { !changed.contains($0.key) }, from: liveSnapshot)
+        if isSyncing { pendingRefresh = true }
+    }
+
+    private func clearStudioCodexPartials() {
+        studioCodexGeneration = UUID()
+        studioCodexPartials.removeAll()
+        studioCodexFullDates.removeAll()
+        reconcileStudioCodexSnapshot()
+    }
+
+    private func reconcileStudioCodexSnapshot() {
+        let now = usesLiveData ? Date() : clockNow
+        for (id, quota) in liveSnapshot.providers where quota.provider == .codex
+            && !quotaAccountsAwaitingProfileReading.contains(id) && !studioQuotaWasSuperseded(quota) {
+            guard let profile = studioCodexProfile(for: id), let observedAt = quota.updatedAt, observedAt <= now else { continue }
+            acceptStudioCodexFull(at: observedAt, profile: profile)
+        }
+    }
+
+    private func acceptStudioCodexFull(at observedAt: Date, profile: ResetProfileKey) {
+        guard studioCodexFullDates[profile].map({ $0 < observedAt }) ?? true,
+              studioCodexReplacements[profile].map({ $0.observedAt < observedAt }) ?? true else { return }
+        studioCodexFullDates[profile] = observedAt
+        studioCodexReplacements[profile]?.supportedWindows = nil
+        if let partial = studioCodexPartials[profile], partial.observedAt <= observedAt {
+            studioCodexPartials.removeValue(forKey: profile)
+        }
+    }
+
+    private func acceptStudioCodexPartial(_ reading: CodexPartialQuota, profile: ResetProfileKey, at now: Date) {
+        guard reading.profile == profile,
+              reading.source == .codexSessionLog || (reading.source == .codexAppServer && fetchPreferences.credentialUseAllowed),
+              reading.session != nil || reading.weekly != nil,
+              (0...Self.partialQuotaFreshFor).contains(now.timeIntervalSince(reading.observedAt)),
+              studioCodexFullDates[profile].map({ $0 < reading.observedAt }) ?? true,
+              studioCodexReplacements[profile].map({ $0.observedAt < reading.observedAt }) ?? true else { return }
+        if clockNow < reading.observedAt { clockNow = reading.observedAt }
+        var windows: [ResetWindow: QuotaWindowMetrics] = [:]
+        if let primary = reading.session {
+            let window: ResetWindow = (28 * 1440...31 * 1440).contains(primary.windowMinutes) ? .monthly : .session
+            windows[window] = primary
+        }
+        windows[.weekly] = reading.weekly
+        studioCodexReplacements[profile] = StudioCodexReplacement(observedAt: reading.observedAt, windows: windows)
+        rememberStudioCodexReplacementPlans()
+        studioCodexPartials[profile] = reading
+    }
+
+    private func rememberStudioCodexReplacementPlans() {
+        for (id, profile) in quotaProfiles(in: accounts) {
+            guard var replacement = studioCodexReplacements[profile],
+                  studioCodexFullDates[profile].map({ $0 <= replacement.observedAt }) ?? true,
+                  let evidence = studioResetEvidence(for: id), let scope = evidence.activeScope,
+                  let expected = ResetAdvice.expectedWindows(for: scope),
+                  let history = evidence.activeHistory, history.samples.last?.observedAt == replacement.observedAt else { continue }
+            let samples = history.samples.filter { $0.observedAt == replacement.observedAt }
+            guard Set(samples.map(\.window)) == Set(replacement.windows.keys),
+                  samples.allSatisfy({ sample in
+                      guard let metric = replacement.windows[sample.window] else { return false }
+                      return metric.windowMinutes == sample.windowMinutes && metric.resetsAt == sample.resetsAt
+                          && abs(metric.leftPercent - sample.leftPercent) < 0.01
+                  }) else { continue }
+            replacement.supportedWindows = expected
+            studioCodexReplacements[profile] = replacement
+        }
+    }
+
+    func studioReplacementWindows(for accountID: String) -> Set<ResetWindow>? {
+        guard let profile = studioCodexProfile(for: accountID) else { return nil }
+        return studioCodexReplacements[profile]?.supportedWindows
+    }
+
+    func studioQuotaWasSuperseded(_ quota: ProviderQuota) -> Bool {
+        guard let account = accounts.first(where: { $0.id == quota.id && $0.provider == quota.provider }),
+              let profile = ResetProfileKey(account: account) else { return false }
+        let observedAt = quota.updatedAt ?? .distantPast
+        if quota.provider == .claude { return studioClaudePartials[profile].map { observedAt <= $0.observedAt } == true }
+        if codexProfilesWithUnreadableHistory.contains(profile),
+           !fetchPreferences.credentialUseAllowed
+            || codexServerQuotasDuringHistoryFailure[profile].map({ SnapshotStore.sameStoredQuota(quota, $0) }) != true { return true }
+        return codexFullQuotaCutoffs[profile].map { observedAt <= $0 } == true
+            || studioCodexReplacements[profile].map { observedAt <= $0.observedAt } == true
+    }
+
+    private func acceptStudioCodexResult(
+        _ result: ProviderFetchResult, profile: ResetProfileKey?, generation: UUID, at now: Date
+    ) {
+        guard generation == studioCodexGeneration, result.provider == .codex, let profile,
+              studioCodexProfile(for: result.accountID) == profile else { return }
+        if let reading = result.codexPartialQuota,
+           codexFullQuotaCutoffs[profile].map({ reading.observedAt > $0
+               || (reading.observedAt == $0 && reading.source == .codexAppServer) }) ?? true,
+           clearedQuotaBefore[result.accountID].map({ $0 < reading.observedAt }) ?? true {
+            acceptStudioCodexPartial(reading, profile: profile, at: now)
+        }
     }
 
     var activeSnapshot: PaceSnapshot {
@@ -659,6 +983,30 @@ final class StudioViewModel: ObservableObject {
             return targetQuota
         }
         return snapshot.orderedProviders.first
+    }
+
+    func menuBarLabelPresentation(for quota: ProviderQuota, isDark: Bool)
+        -> (preferences: MenuBarPreferences, toolTip: String, renderKey: String) {
+        var preferences = menuBarPrefs
+        let isNumeric = preferences.style != .iconOnly && preferences.style != .appIcon
+        let savedOnly = isNumeric && StudioAccountQuota(quota, model: self).isStale(at: clockNow)
+        var toolTip = quota.displayTitle
+        if savedOnly {
+            preferences.showPaceDelta = false
+            preferences.colorPaceIndicator = false
+            toolTip += " · Saved reading"
+            if let checked = quota.updatedAt { toolTip += " · \(checked.formatted(date: .abbreviated, time: .shortened))" }
+        }
+        let windows = [quota.session, quota.weekly]
+        let known = windows.map { quota.isKnown($0, at: clockNow) }
+        let amounts = windows.map { $0.displayedRoundedPercent(showUsed: displaySettings.showUsedPercent) }
+        let deltas = preferences.showPaceDelta ? zip(windows, known).map { window, isKnown in
+            isKnown ? window.signedPaceDeltaString(reserveIsPositive: preferences.reserveIsPositive, at: clockNow,
+                                                   schedule: displaySettings.paceSchedule) : ""
+        } : []
+        let key = "\(quota.id)|\(toolTip)|\(preferences.style.rawValue)|\(preferences.showPaceDelta)|"
+            + "\(preferences.colorPaceIndicator)|\(amounts)|\(known)|\(deltas)|\(savedOnly)|\(isDark)"
+        return (preferences, toolTip, key)
     }
 
     var allProviders: [TrackedProvider] {
@@ -691,11 +1039,410 @@ final class StudioViewModel: ObservableObject {
     }
 
     func result(for provider: TrackedProvider, accountID: String? = nil) -> ProviderFetchResult? {
+        let result: ProviderFetchResult?
         if let accountID {
-            return fetchResults.first(where: { $0.accountID == accountID })
+            result = fetchResults.first { $0.accountID == accountID }
+        } else {
+            result = fetchResults.first(where: { $0.provider == provider && $0.accountID == provider.rawValue })
+                ?? fetchResults.first(where: { $0.provider == provider })
         }
-        return fetchResults.first(where: { $0.provider == provider && $0.accountID == provider.rawValue })
-            ?? fetchResults.first(where: { $0.provider == provider })
+        guard let result, result.provider == .codex, result.source.isStandalone,
+              let fallback = liveSnapshot.quota(forAccountID: result.accountID),
+              result.quota == nil || result.quota?.updatedAt != fallback.updatedAt else { return result }
+        // The source of a new partial observation is unrelated to the saved full quota.
+        return ProviderFetchResult(provider: .codex, accountID: result.accountID, accountLabel: result.accountLabel,
+                                   quota: fallback, source: .cached, elapsedMs: result.elapsedMs, note: result.note)
+    }
+
+    private func snapshotWithQuotas(_ quotas: [String: ProviderQuota], from snapshot: PaceSnapshot) -> PaceSnapshot {
+        PaceSnapshot(generatedAt: snapshot.generatedAt, providers: quotas,
+                     isLiveData: snapshot.isLiveData && !quotas.isEmpty, settings: snapshot.settings,
+                     customProviders: snapshot.customProviders)
+    }
+
+    func beginStudioQuotaRefresh(accounts: [ProviderAccount]) -> StudioQuotaRefresh {
+        let profiles = quotaProfiles(in: accounts)
+        let dropInCutoffs = clearedQuotaBefore.filter { id, _ in
+            profiles[id] == nil && !remappedQuotaIDs.contains(id)
+        }
+        let request = StudioQuotaRefresh(profiles: profiles, revisions: quotaProfileRevisions,
+                                         excludingCachedAccountIDs: quotaAccountsAwaitingProfileReading,
+                                         dropInCutoffs: dropInCutoffs,
+                                         codexGeneration: studioCodexGeneration)
+        activeStudioQuotaRefresh = request.id
+        return request
+    }
+
+    func beginStudioQuotaRefresh(accounts: [ProviderAccount], historyStore: ResetHistoryStore?) async -> StudioQuotaRefresh {
+        var request = beginStudioQuotaRefresh(accounts: accounts)
+        guard let historyStore else { return request }
+        guard displaySettings.isProviderEnabled(.codex) else { return request }
+        let profiles = request.profiles.filter { $0.value.provider == .codex }
+        let history = await Task.detached(priority: .utility) {
+            profiles.mapValues { CodexQuotaHistoryCheck.read(for: $0, store: historyStore) }
+        }.value
+        for (id, check) in history where acceptsStudioQuota(accountID: id, provider: .codex, request: request) {
+            guard let profile = profiles[id] else { continue }
+            if check.readFailed {
+                request.codexHistoryFailureIDs.insert(id)
+                suppressCodexFallbacks(for: profile, restarting: true)
+            } else {
+                codexProfilesWithUnreadableHistory.remove(profile)
+                codexServerQuotasDuringHistoryFailure.removeValue(forKey: profile)
+            }
+            if let cutoff = check.cutoff { rememberCodexFullQuotaCutoff(cutoff, for: profile, accountID: id) }
+        }
+        if activeStudioQuotaRefresh == request.id {
+            liveSnapshot = snapshotWithQuotas(liveSnapshot.providers.filter { !studioQuotaWasSuperseded($0.value) },
+                                             from: liveSnapshot)
+            fetchResults.removeAll { $0.quota.map(studioQuotaWasSuperseded) == true }
+        }
+        return request
+    }
+
+    private func suppressCodexFallbacks(for profile: ResetProfileKey, restarting: Bool = false) {
+        let newlyBlocked = codexProfilesWithUnreadableHistory.insert(profile).inserted
+        guard newlyBlocked || restarting else { return }
+        codexServerQuotasDuringHistoryFailure.removeValue(forKey: profile)
+        studioCodexPartials.removeValue(forKey: profile)
+        studioCodexFullDates.removeValue(forKey: profile)
+        studioCodexReplacements.removeValue(forKey: profile)
+        studioSnapshotCacheEntry = nil
+    }
+
+    private func rememberCodexFullQuotaCutoff(_ cutoff: Date, for profile: ResetProfileKey, accountID: String) {
+        guard codexFullQuotaCutoffs[profile].map({ $0 < cutoff }) ?? true else { return }
+        codexFullQuotaCutoffs[profile] = cutoff
+        if studioCodexFullDates[profile].map({ $0 <= cutoff }) == true { studioCodexFullDates.removeValue(forKey: profile) }
+        if let partial = studioCodexPartials[profile],
+           partial.observedAt < cutoff || (partial.observedAt == cutoff && partial.source != .codexAppServer) {
+            studioCodexPartials.removeValue(forKey: profile)
+        }
+        if let quota = reverifiedSavedQuotas[accountID], studioQuotaWasSuperseded(quota) {
+            reverifiedSavedQuotas.removeValue(forKey: accountID)
+        }
+        studioSnapshotCacheEntry = nil
+    }
+
+    private func acceptsStudioQuota(accountID: String, provider: TrackedProvider, request: StudioQuotaRefresh) -> Bool {
+        activeStudioQuotaRefresh == request.id && quotaRequestStillMatches(accountID: accountID, provider: provider, request: request)
+    }
+
+    private func quotaRequestStillMatches(accountID: String, provider: TrackedProvider, request: StudioQuotaRefresh) -> Bool {
+        guard request.revisions[accountID] == quotaProfileRevisions[accountID] else { return false }
+        let account = accounts.first { $0.id == accountID }
+        if provider == .codex || provider == .claude {
+            guard let account, account.provider == provider, let profile = request.profiles[accountID] else { return false }
+            return ResetProfileKey(account: account) == profile && displaySettings.isProviderEnabled(provider)
+        }
+        return request.profiles[accountID] == nil && (account == nil || account?.provider == provider)
+    }
+
+    private func quotaWasCleared(_ quota: ProviderQuota) -> Bool {
+        guard let clearedAt = clearedQuotaBefore[quota.id] else { return false }
+        return quota.updatedAt.map { $0 <= clearedAt } ?? true
+    }
+
+    private func profileBoundStudioQuota(_ result: ProviderFetchResult, account: ProviderAccount, at now: Date) -> ProviderQuota? {
+        guard let quota = result.quota, quota.provider == account.provider, quota.accountID == account.id,
+              quota.hasValidTiming(at: now), let observedAt = quota.updatedAt, observedAt <= now,
+              !studioQuotaWasSuperseded(quota), !quotaWasCleared(quota) else { return nil }
+        switch (account.provider, result.source) {
+        case (.codex, .codexAppServer), (.codex, .codexSessionLog), (.claude, .claudeCodeUsage), (.claude, .claudeOAuthAPI):
+            return quota
+        case (.claude, .claudeLocalCache):
+            // ClaudeSources uses the explicit directory first, even for the primary ID.
+            let scoped = account.isDefault || account.expandedConfigDirectoryURL != nil
+            let age = now.timeIntervalSince(observedAt)
+            let savedCurrentWeek = age < 7 * 86_400 && quota.weekly.resetsAt.map { $0 > now } == true
+            return scoped && (age < StandaloneQuotaFetcher.claudeUsageInterval || savedCurrentWeek) ? quota : nil
+        default:
+            return nil
+        }
+    }
+
+    private func applyStudioQuotaResult(_ result: ProviderFetchResult, request: StudioQuotaRefresh,
+                                        quotas: inout [String: ProviderQuota], at now: Date) -> ProviderFetchResult? {
+        let id = result.accountID
+        guard acceptsStudioQuota(accountID: id, provider: result.provider, request: request) else { return nil }
+        guard let profile = request.profiles[id], let account = accounts.first(where: { $0.id == id }) else {
+            guard let quota = result.quota else {
+                if result.source == .unavailable, invalidatedSavedQuotaIDs.contains(id), let visible = quotas[id],
+                   reusableReverifiedQuota(visible, at: now) == nil {
+                    quotas.removeValue(forKey: id)
+                }
+                return result
+            }
+            guard quota.id == id, quota.provider == result.provider, !quotaWasCleared(quota) else { return nil }
+            if invalidatedSavedQuotaIDs.contains(id) {
+                guard displayAccounts.contains(where: { $0.id == id && $0.provider == quota.provider }),
+                      let observedAt = quota.updatedAt, observedAt <= now, quota.hasValidTiming(at: now) else { return nil }
+                if result.source == .cached {
+                    guard let witness = reverifiedSavedQuotas[id],
+                          let verified = reusableReverifiedQuota(witness, at: now) else { return nil }
+                    quotas[id] = verified
+                    return ProviderFetchResult(provider: result.provider, accountID: id, accountLabel: result.accountLabel,
+                                               quota: verified, source: .cached, elapsedMs: result.elapsedMs, note: result.note)
+                }
+                guard result.source.isStandalone,
+                      result.source != .localDropIn || request.dropInCutoffs[id].map({ observedAt > $0 }) == true,
+                      reverifiedSavedQuotas[id]?.updatedAt.map({ $0 <= observedAt }) ?? true else { return nil }
+                rememberReverifiedSavedQuota(quota, at: now)
+                quotas[id] = StandaloneQuotaFetcher.newerReading(quota, quotas[id])
+            }
+            if result.source != .cached { quotaAccountsAwaitingProfileReading.remove(id) }
+            guard !quotaAccountsAwaitingProfileReading.contains(id) else { return nil }
+            return result
+        }
+        if account.provider == .codex {
+            if let cutoff = result.codexFullQuotaCutoff {
+                rememberCodexFullQuotaCutoff(cutoff, for: profile, accountID: id)
+            }
+            if result.codexHistoryReadFailed { suppressCodexFallbacks(for: profile) }
+            if codexProfilesWithUnreadableHistory.contains(profile) {
+                guard fetchPreferences.credentialUseAllowed, result.verifiedCodexServerProfile == profile,
+                      result.source == .codexAppServer else {
+                    if let existing = quotas[id], studioQuotaWasSuperseded(existing) { quotas.removeValue(forKey: id) }
+                    return ProviderFetchResult(provider: .codex, accountID: id, accountLabel: result.accountLabel,
+                                               quota: nil, source: .unavailable, elapsedMs: result.elapsedMs, note: result.note)
+                }
+                if let quota = result.quota, quota.provider == .codex, quota.id == id,
+                   quota.hasValidTiming(at: now), let observedAt = quota.updatedAt, observedAt <= now, !quotaWasCleared(quota) {
+                    codexServerQuotasDuringHistoryFailure[profile] = quota
+                }
+            }
+            if let existing = quotas[id], studioQuotaWasSuperseded(existing) { quotas.removeValue(forKey: id) }
+        }
+        let full = profileBoundStudioQuota(result, account: account, at: now)
+        if full == nil, let fallback = quotas[id], !canReuseStudioQuota(fallback, at: now) {
+            quotas.removeValue(forKey: id)
+        }
+        if let full {
+            quotas[id] = StandaloneQuotaFetcher.newerReading(full, quotas[id])
+            quotaAccountsAwaitingProfileReading.remove(id)
+            rememberReverifiedSavedQuota(full, at: now)
+            if result.provider == .codex, let observedAt = quotas[id]?.updatedAt {
+                acceptStudioCodexFull(at: observedAt, profile: profile)
+            }
+            if result.provider == .claude { studioClaudePartials.removeValue(forKey: profile) }
+        }
+        if let reading = result.claudePartialQuota,
+           account.provider == .claude, reading.profile == profile, dataMode == .live,
+           (reading.source == .claudeLocalCache || fetchPreferences.effectiveClaudeOAuth),
+           reading.observedAt <= now, clearedQuotaBefore[id].map({ $0 < reading.observedAt }) ?? true,
+           quotas[id]?.updatedAt.map({ $0 <= reading.observedAt }) ?? true,
+           studioClaudePartials[profile].map({ $0.observedAt < reading.observedAt }) ?? true {
+            if clockNow < reading.observedAt { clockNow = reading.observedAt }
+            studioClaudePartials[profile] = reading
+            studioSnapshotCacheEntry = nil
+        }
+        acceptStudioCodexResult(result, profile: profile, generation: request.codexGeneration, at: now)
+        if let latest = quotas[id], studioQuotaWasSuperseded(latest) { quotas.removeValue(forKey: id) }
+        if let saved = reverifiedSavedQuotas[id], studioQuotaWasSuperseded(saved) { reverifiedSavedQuotas.removeValue(forKey: id) }
+        let isSavedClaude = result.source == .claudeLocalCache && full?.updatedAt.map {
+            now.timeIntervalSince($0) >= StandaloneQuotaFetcher.claudeUsageInterval
+        } == true
+        guard result.quota != nil, isSavedClaude || full == nil || full?.updatedAt != quotas[id]?.updatedAt else { return result }
+        // The fetcher's ID-keyed cache cannot establish the profile of a reading.
+        let trusted = quotas[id]
+        return ProviderFetchResult(provider: result.provider, accountID: id, accountLabel: result.accountLabel,
+                                   quota: trusted, source: trusted == nil ? .unavailable : .cached,
+                                   elapsedMs: result.elapsedMs, note: nil)
+    }
+
+    func applyStudioQuotaProgress(_ result: ProviderFetchResult, request: StudioQuotaRefresh, at now: Date) {
+        var quotas = liveSnapshot.providers
+        guard let accepted = applyStudioQuotaResult(result, request: request, quotas: &quotas, at: now) else { return }
+        if request.profiles[result.accountID] == nil, !invalidatedSavedQuotaIDs.contains(result.accountID),
+           let quota = accepted.quota, quota.hasValidTiming(at: now) {
+            quotas[result.accountID] = quota
+        }
+        if quotas != liveSnapshot.providers {
+            liveSnapshot = PaceSnapshot(generatedAt: liveSnapshot.generatedAt ?? now, providers: quotas,
+                                        isLiveData: !quotas.isEmpty, settings: displaySettings,
+                                        customProviders: liveSnapshot.customProviders)
+        }
+        fetchResults.removeAll { $0.accountID == accepted.accountID }
+        fetchResults.append(accepted)
+    }
+
+    func finishStudioQuotaRefresh(_ snapshot: PaceSnapshot, results: [ProviderFetchResult],
+                                          request: StudioQuotaRefresh, at now: Date) -> PaceSnapshot? {
+        guard activeStudioQuotaRefresh == request.id else { return nil }
+        defer { activeStudioQuotaRefresh = nil }
+        completedStudioQuotaRefresh = request.id
+        // Only in-process full readings are available as fallback for these providers.
+        var quotas = liveSnapshot.providers.filter { id, quota in
+            guard !quotaAccountsAwaitingProfileReading.contains(id),
+                  request.profiles[id] != nil, !studioQuotaWasSuperseded(quota), !quotaWasCleared(quota),
+                  acceptsStudioQuota(accountID: id, provider: quota.provider, request: request) else { return false }
+            return canReuseStudioQuota(quota, at: now)
+        }
+        let accepted = results.compactMap { applyStudioQuotaResult($0, request: request, quotas: &quotas, at: now) }
+        fetchResults = accepted
+        for (id, quota) in snapshot.providers where quota.provider != .codex && quota.provider != .claude
+            && !quotaAccountsAwaitingProfileReading.contains(id) && !quotaWasCleared(quota)
+            && acceptsStudioQuota(accountID: id, provider: quota.provider, request: request) {
+            if invalidatedSavedQuotaIDs.contains(id) {
+                // This was an outage fallback from the fetcher's merge. Keep the failed source.
+                guard quotas[id] == nil, accepted.contains(where: {
+                    $0.accountID == id && $0.provider == quota.provider && $0.source == .unavailable && $0.quota == nil
+                }) else { continue }
+                if let verified = reusableReverifiedQuota(quota, at: now) {
+                    quotas[id] = verified
+                } else if canPreserveNewerPublication(quota, generatedAt: snapshot.generatedAt, at: now),
+                          let witness = reverifiedSavedQuotas[id] {
+                    quotas[id] = reusableReverifiedQuota(witness, at: now)
+                }
+            } else {
+                quotas[id] = quota
+            }
+        }
+        return PaceSnapshot(generatedAt: snapshot.generatedAt, providers: quotas, isLiveData: !quotas.isEmpty,
+                            settings: displaySettings, customProviders: snapshot.customProviders).naming(accounts)
+    }
+
+    func studioLiveReadingsForAlerts(_ snapshot: PaceSnapshot, at now: Date) -> PaceSnapshot {
+        let readings = snapshot.providers.filter { id, quota in
+            guard !studioQuotaWasSuperseded(quota),
+                  StandaloneQuotaFetcher.canEvaluateAlerts(quota, results: fetchResults, at: now) else { return false }
+            guard invalidatedSavedQuotaIDs.contains(id), quota.provider != .codex, quota.provider != .claude else { return true }
+            return fetchResults.contains { result in
+                result.accountID == id && result.source.isStandalone
+                    && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true
+            }
+        }
+        return snapshotWithQuotas(readings, from: snapshot)
+    }
+
+    func showsSavedQuotaOnly(_ quota: ProviderQuota) -> Bool {
+        guard quota.provider != .codex, quota.provider != .claude, invalidatedSavedQuotaIDs.contains(quota.id) else {
+            return false
+        }
+        return fetchResults.contains { result in
+            guard result.accountID == quota.id, result.provider == quota.provider else { return false }
+            if result.source == .cached { return result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true }
+            return result.source == .unavailable && result.quota == nil && matchingReverifiedQuota(quota) != nil
+        }
+    }
+
+    private func rememberReverifiedSavedQuota(_ quota: ProviderQuota, at now: Date) {
+        guard invalidatedSavedQuotaIDs.contains(quota.id) else { return }
+        reverifiedSavedQuotas[quota.id] = StandaloneQuotaFetcher.newerReading(quota, reverifiedSavedQuotas[quota.id])
+        if firstQuotaVerificationAfterChange[quota.id] == nil { firstQuotaVerificationAfterChange[quota.id] = now }
+    }
+
+    private func savedStudioQuotas(in snapshot: PaceSnapshot?, at now: Date) -> [String: ProviderQuota] {
+        guard let snapshot else { return [:] }
+        return snapshot.providers.filter { id, quota in
+            guard !quotaWasCleared(quota), !studioQuotaWasSuperseded(quota) else { return false }
+            guard invalidatedSavedQuotaIDs.contains(id) else { return true }
+            return matchingReverifiedQuota(quota) != nil
+                || canPreserveNewerPublication(quota, generatedAt: snapshot.generatedAt, at: now)
+        }
+    }
+
+    // A newer publication can survive a write, but the file cannot verify a Studio mapping.
+    private func canPreserveNewerPublication(_ quota: ProviderQuota, generatedAt: Date?, at now: Date) -> Bool {
+        guard quota.provider != .codex, quota.provider != .claude,
+              !quotaAccountsAwaitingProfileReading.contains(quota.id), !quotaWasCleared(quota),
+              displayAccounts.contains(where: { $0.id == quota.id && $0.provider == quota.provider }),
+              let witness = reverifiedSavedQuotas[quota.id], let verifiedAt = witness.updatedAt,
+              let firstVerified = firstQuotaVerificationAfterChange[quota.id], let observed = quota.updatedAt,
+              let generatedAt, generatedAt <= now, observed <= generatedAt else { return false }
+        return observed.timeIntervalSince1970 > max(verifiedAt.timeIntervalSince1970, firstVerified.timeIntervalSince1970)
+    }
+
+    private func matchingReverifiedQuota(_ quota: ProviderQuota) -> ProviderQuota? {
+        guard displayAccounts.contains(where: { $0.id == quota.id && $0.provider == quota.provider }),
+              let verified = reverifiedSavedQuotas[quota.id], SnapshotStore.sameStoredQuota(quota, verified) else { return nil }
+        return verified
+    }
+
+    private func reusableReverifiedQuota(_ quota: ProviderQuota, at now: Date) -> ProviderQuota? {
+        guard !quotaAccountsAwaitingProfileReading.contains(quota.id), !quotaWasCleared(quota),
+              let verified = matchingReverifiedQuota(quota), canReuseStudioQuota(verified, at: now) else { return nil }
+        return verified
+    }
+
+    private func canReuseStudioQuota(_ quota: ProviderQuota, at now: Date) -> Bool {
+        guard let observedAt = quota.updatedAt, observedAt <= now, quota.hasValidTiming(at: now) else { return false }
+        return StandaloneQuotaFetcher.canRetainReading(quota, snapshotDate: nil, at: now)
+    }
+
+    @discardableResult
+    func persistStudioQuotaRefresh(
+        _ verified: PaceSnapshot, results: [ProviderFetchResult], request: StudioQuotaRefresh, at now: Date,
+        to destination: URL = SnapshotPaths.hostNormalizedSnapshotURL, forceWrite: Bool = false
+    ) throws -> Bool {
+        guard activeStudioQuotaRefresh == nil, completedStudioQuotaRefresh == request.id else { return false }
+        // Consume this publication once. A later refresh, forget or remap cannot replay it.
+        completedStudioQuotaRefresh = nil
+        return try SnapshotStore.updateStudioSnapshot(at: destination, now: now, forceWrite: forceWrite) { existing in
+            let configuredIDs = Set(accounts.map(\.id) + verified.customProviders.map(\.id))
+            let previous = existing.map { snapshotWithQuotas(savedStudioQuotas(in: $0, at: now), from: $0) }
+            var quotas = StandaloneQuotaFetcher.mergedQuotaReadings([], previous: previous, configuredIDs: configuredIDs,
+                                                                   excludingCachedAccountIDs: [], now: now)
+            // A legacy hook can supply the shared snapshot for an unchanged account, without certifying a Studio profile.
+            for result in results where result.source == .localDropIn && !invalidatedSavedQuotaIDs.contains(result.accountID) {
+                guard let quota = result.quota, quota.id == result.accountID, quota.provider == result.provider,
+                      verified.providers[quota.id] == nil, !studioQuotaWasSuperseded(quota),
+                      !quotaWasCleared(quota), quota.hasValidTiming(at: now),
+                      quotaRequestStillMatches(accountID: quota.id, provider: quota.provider, request: request) else { continue }
+                quotas[quota.id] = StandaloneQuotaFetcher.newerReading(quota, quotas[quota.id])
+            }
+            for (id, quota) in verified.providers {
+                guard quotaRequestStillMatches(accountID: id, provider: quota.provider, request: request),
+                      !quotaWasCleared(quota), !studioQuotaWasSuperseded(quota) else { continue }
+                quotas[id] = StandaloneQuotaFetcher.newerReading(quota, quotas[id])
+            }
+            guard !quotas.isEmpty else { return nil }
+            let names = accounts.filter { account in
+                guard let prior = existing?.providers[account.id], let selected = quotas[account.id],
+                      canPreserveNewerPublication(prior, generatedAt: existing?.generatedAt, at: now) else { return true }
+                return !SnapshotStore.sameStoredQuota(prior, selected)
+            }
+            let generatedAt = max(verified.generatedAt ?? now, existing?.generatedAt ?? .distantPast)
+            return PaceSnapshot(generatedAt: generatedAt, providers: quotas, isLiveData: true,
+                                settings: displaySettings, customProviders: verified.customProviders).naming(names)
+        }
+    }
+
+    @discardableResult
+    func persistStudioDisplaySettings(at now: Date, to destination: URL = SnapshotPaths.hostNormalizedSnapshotURL) throws -> Bool {
+        liveSnapshot = liveSnapshot.withSettings(displaySettings)
+        return try SnapshotStore.updateStudioSnapshot(at: destination, now: now) { existing in
+            guard let existing else { return nil }
+            let quotas = savedStudioQuotas(in: existing, at: now)
+            guard !quotas.isEmpty else { return nil }
+            return snapshotWithQuotas(quotas, from: existing).withSettings(displaySettings)
+        }
+    }
+
+    @discardableResult
+    func clearStudioQuota(accountID: String, at now: Date, to destination: URL = SnapshotPaths.hostNormalizedSnapshotURL) throws -> Bool {
+        clearedQuotaBefore[accountID] = now
+        invalidatedSavedQuotaIDs.insert(accountID)
+        reverifiedSavedQuotas.removeValue(forKey: accountID)
+        firstQuotaVerificationAfterChange.removeValue(forKey: accountID)
+        quotaProfileRevisions[accountID] = UUID()
+        quotaAccountsAwaitingProfileReading.insert(accountID)
+        if let account = accounts.first(where: { $0.id == accountID }), let profile = codexProfile(for: account) {
+            studioCodexPartials.removeValue(forKey: profile)
+            studioCodexFullDates.removeValue(forKey: profile)
+            studioCodexReplacements.removeValue(forKey: profile)
+            codexServerQuotasDuringHistoryFailure.removeValue(forKey: profile)
+        }
+        if let account = accounts.first(where: { $0.id == accountID && $0.provider == .claude }),
+           let profile = ResetProfileKey(account: account) { studioClaudePartials.removeValue(forKey: profile) }
+        fetchResults.removeAll { $0.accountID == accountID }
+        liveSnapshot = snapshotWithQuotas(liveSnapshot.providers.filter { $0.key != accountID }, from: liveSnapshot)
+        return try SnapshotStore.updateStudioSnapshot(at: destination, now: now) { existing in
+            guard let existing else { return nil }
+            let quotas = savedStudioQuotas(in: existing, at: now).filter { $0.key != accountID }
+            guard !quotas.isEmpty else { return nil }
+            return snapshotWithQuotas(quotas, from: existing)
+        }
     }
 
     @discardableResult
@@ -735,6 +1482,7 @@ final class StudioViewModel: ObservableObject {
 
     func updateAccount(_ account: ProviderAccount) {
         guard let idx = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        let previousProfile = ResetProfileKey(account: accounts[idx])
         accounts[idx] = ProviderAccount(
             id: account.id,
             provider: account.provider,
@@ -744,6 +1492,14 @@ final class StudioViewModel: ObservableObject {
         )
         accounts = ProviderAccountStore.sorted(accounts)
         ProviderAccountStore.saveToDefaults(accounts)
+        if usesLiveData, previousProfile != accounts.first(where: { $0.id == account.id }).flatMap(ResetProfileKey.init(account:)) {
+            // Remove the previous profile's shared quota even if Studio closes before the next refresh.
+            do {
+                if try persistStudioDisplaySettings(at: Date()) { WidgetCenter.shared.reloadAllTimelines() }
+            } catch {
+                showToast("Could not clear previous profile quota: \(error.localizedDescription)")
+            }
+        }
     }
 
     func removeAccount(id: String) {
@@ -756,6 +1512,7 @@ final class StudioViewModel: ObservableObject {
         }
         accounts = ProviderAccountStore.removeAccount(id: id, from: accounts)
         ProviderAccountStore.saveToDefaults(accounts)
+        if usesLiveData { forgetQuota(accountID: id) }
         if menuBarPrefs.selectedAccountID == id {
             menuBarPrefs.selectedAccountID = target.provider.rawValue
             saveMenuBarPrefs()
@@ -767,36 +1524,25 @@ final class StudioViewModel: ObservableObject {
     /// Drops an account's reading immediately so an explicit Disconnect/Clear is not
     /// resurrected by the fetcher's 15-minute transient-failure fallback.
     func forgetQuota(accountID: String) {
-        var providers = liveSnapshot.providers
-        providers.removeValue(forKey: accountID)
-        if providers.isEmpty {
-            liveSnapshot = .unavailable
-            SnapshotStore.removeSnapshot()
-        } else {
-            liveSnapshot = PaceSnapshot(
-                generatedAt: liveSnapshot.generatedAt,
-                providers: providers,
-                isLiveData: true,
-                settings: displaySettings,
-                customProviders: liveSnapshot.customProviders
-            )
-            _ = try? SnapshotStore.saveNormalizedSnapshot(liveSnapshot, forceWrite: true, names: ProviderAccountStore.loadFromDefaults)
+        guard usesLiveData else { return }
+        do {
+            if try clearStudioQuota(accountID: accountID, at: Date()) { WidgetCenter.shared.reloadAllTimelines() }
+        } catch {
+            showToast("Could not clear saved quota: \(error.localizedDescription)")
         }
-        WidgetCenter.shared.reloadAllTimelines()
         StatusBarBridge.shared.notifyChanged()
     }
 
     func applyDisplaySettings() {
+        guard usesLiveData else {
+            liveSnapshot = liveSnapshot.withSettings(displaySettings)
+            return
+        }
         displaySettings.saveToDefaults()
-        let updated = liveSnapshot.withSettings(displaySettings)
-        liveSnapshot = updated
-        if updated.isLiveData {
-            do {
-                try SnapshotStore.saveNormalizedSnapshot(updated, forceWrite: true, names: ProviderAccountStore.loadFromDefaults)
-                WidgetCenter.shared.reloadAllTimelines()
-            } catch {
-                showToast("Snapshot save failed: \(error.localizedDescription)")
-            }
+        do {
+            if try persistStudioDisplaySettings(at: Date()) { WidgetCenter.shared.reloadAllTimelines() }
+        } catch {
+            showToast("Snapshot save failed: \(error.localizedDescription)")
         }
         StatusBarBridge.shared.notifyChanged()
     }
@@ -843,7 +1589,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func refreshNow(forceReload: Bool = false) async {
-        if AppVariant.isDev { return }
+        guard usesLiveData else { return }
         if isSyncing {
             // Coalesce overlapping requests (watcher + timer) instead of dropping them,
             // and preserve whether the queued request actually needs a forced fetch.
@@ -853,6 +1599,7 @@ final class StudioViewModel: ObservableObject {
         }
         isSyncing = true
         defer {
+            activeStudioQuotaRefresh = nil
             isSyncing = false
             if pendingRefresh {
                 let force = pendingForceRefresh
@@ -866,28 +1613,20 @@ final class StudioViewModel: ObservableObject {
 
         let start = CFAbsoluteTimeGetCurrent()
         let fetchNow = Date()
+        let refreshAccounts = accounts
+        let request = await beginStudioQuotaRefresh(accounts: refreshAccounts, historyStore: resetHistoryStore)
         let (snap, results) = await StandaloneQuotaFetcher.fetchAll(
             preferences: fetchPreferences,
             now: fetchNow,
             forceRefresh: forceReload,
+            accounts: refreshAccounts,
+            excludingCachedAccountIDs: request.excludingCachedAccountIDs,
+            excludingUnboundInputsAccountIDs: invalidatedSavedQuotaIDs,
+            dropInCutoffs: request.dropInCutoffs,
+            codexHistoryFailureIDs: request.codexHistoryFailureIDs,
             onPartial: { [weak self] result in
-                guard let quota = result.quota, quota.hasValidTiming(at: fetchNow) else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.isSyncing else { return }
-                    var providers = self.liveSnapshot.providers
-                    providers[result.accountID] = quota
-                    self.liveSnapshot = PaceSnapshot(
-                        generatedAt: self.liveSnapshot.generatedAt ?? fetchNow,
-                        providers: providers,
-                        isLiveData: true,
-                        settings: self.displaySettings,
-                        customProviders: self.liveSnapshot.customProviders
-                    )
-                    if let idx = self.fetchResults.firstIndex(where: { $0.accountID == result.accountID }) {
-                        self.fetchResults[idx] = result
-                    } else {
-                        self.fetchResults.append(result)
-                    }
+                    self?.applyStudioQuotaProgress(result, request: request, at: Date())
                 }
             }
         )
@@ -895,35 +1634,34 @@ final class StudioViewModel: ObservableObject {
 
         clockNow = Date()
         lastCheck = clockNow
-        fetchResults = results
+        guard let withSettings = finishStudioQuotaRefresh(snap, results: results, request: request, at: clockNow) else { return }
         lastSyncMs = totalMs
-
-        if snap.isLiveData {
-            let withSettings = snap.withSettings(displaySettings).naming(accounts)
-            liveSnapshot = withSettings
-            let activeCount = results.filter { $0.quota != nil }.count
-            let clock = String(formatClockSeconds(clockNow).prefix(5))
-            lastSyncSummary = "\(activeCount) live · updated \(clock)"
-            do {
-                let changed = try SnapshotStore.saveNormalizedSnapshot(withSettings, forceWrite: forceReload, names: ProviderAccountStore.loadFromDefaults)
-                if changed {
-                    WidgetCenter.shared.reloadAllTimelines()
-                }
-            } catch {
-                lastSyncSummary += " · Snapshot save failed: \(error.localizedDescription)"
+        liveSnapshot = withSettings
+        do {
+            if try persistStudioQuotaRefresh(withSettings, results: results, request: request, at: clockNow, forceWrite: forceReload) {
+                WidgetCenter.shared.reloadAllTimelines()
             }
-            QuotaNotificationManager.shared.evaluate(
-                snapshot: withSettings,
-                notifPrefs: notificationPrefs,
-                displaySettings: displaySettings,
-                now: clockNow
-            )
+        } catch {
+            showToast("Snapshot save failed: \(error.localizedDescription)")
+        }
+
+        if withSettings.isLiveData {
+            let alertSnapshot = studioLiveReadingsForAlerts(withSettings, at: clockNow)
+            let activeCount = fetchResults.filter { $0.quota != nil && alertSnapshot.providers[$0.accountID] != nil }.count
+            let clock = String(formatClockSeconds(clockNow).prefix(5))
+            lastSyncSummary = activeCount > 0 ? "\(activeCount) live · updated \(clock)" : "No live provider detected"
+            if alertSnapshot.isLiveData {
+                QuotaNotificationManager.shared.evaluate(
+                    snapshot: alertSnapshot,
+                    notifPrefs: notificationPrefs,
+                    displaySettings: displaySettings,
+                    now: clockNow
+                )
+            }
         } else {
-            // The fetcher has already applied its 15-minute fallback policy.
-            // Expired readings must not linger in Studio after a failed sync.
-            liveSnapshot = .unavailable
             lastSyncSummary = "No live provider detected"
         }
+        reloadResetEvidence()
         checkLaunchAgent()
         StatusBarBridge.shared.notifyChanged()
     }
@@ -1377,11 +2115,11 @@ struct StudioRootView: View {
         case .pacing:
             PacingLabPane(model: model, onBack: { model.selection = model.pacingReturn })
         case .overview:
-            OverviewPane(model: model)
+            OverviewPane(model: model, resetEvidence: model.resetEvidence)
         case .widgets:
             WidgetsGalleryPane(model: model)
         case .customize:
-            OverviewPane(model: model)
+            OverviewPane(model: model, resetEvidence: model.resetEvidence)
         case .provider(let prov):
             ProviderDetailPane(model: model, provider: prov)
         }

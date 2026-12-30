@@ -11,6 +11,26 @@ enum SnapshotRendering {
 enum OffscreenSnapshots {
     static let fixtureNow = Date(timeIntervalSince1970: 1_767_225_600)
 
+    enum CodexFixture {
+        case standard, partial, go, proWeekly
+
+        var plan: ResetPlan {
+            switch self {
+            case .standard, .partial: .plus
+            case .go: .go
+            case .proWeekly: .pro200
+            }
+        }
+
+        var supportedWindow: ResetWindow? {
+            switch self {
+            case .standard, .partial: nil
+            case .go: .monthly
+            case .proWeekly: .weekly
+            }
+        }
+    }
+
     static let usage = """
     usage: AgentPace --export-snapshot <surface> <output.png> [options]
     surfaces:
@@ -33,6 +53,13 @@ enum OffscreenSnapshots {
       --width <pt> --height <pt>
       --scale <factor>     output scale (default: 2)
       --demo-accounts      name the primary Codex account and add a second one
+      --demo-reset-evidence  add synthetic reset history and divergent named accounts
+                             select with provider:<account-id> or pacing:<account-id>
+      --demo-reset-evidence-stale  use that fixture with a stale primary Codex credit check
+      --demo-partial-codex  use the reset fixture with only a Weekly reading for primary Codex
+      --demo-codex-go      use the reset fixture with a verified Go Monthly reading
+      --demo-codex-pro-weekly  use the reset fixture with a verified Pro 200 Weekly reading
+      --weekly             start Pacing snapshots on the Weekly window
     """
 
     static func run(arguments: [String]) -> Int32 {
@@ -58,6 +85,10 @@ enum OffscreenSnapshots {
         var height: CGFloat?
         var scale: CGFloat = 2.0
         var demoAccounts = false
+        var demoResetEvidence = false
+        var staleResetCredits = false
+        var codexFixture: CodexFixture = .standard
+        var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
         var index = 0
@@ -94,6 +125,22 @@ enum OffscreenSnapshots {
                 break
             case "--demo-accounts":
                 demoAccounts = true
+            case "--demo-reset-evidence":
+                demoResetEvidence = true
+            case "--demo-reset-evidence-stale":
+                demoResetEvidence = true
+                staleResetCredits = true
+            case "--demo-partial-codex":
+                demoResetEvidence = true
+                codexFixture = .partial
+            case "--demo-codex-go":
+                demoResetEvidence = true
+                codexFixture = .go
+            case "--demo-codex-pro-weekly":
+                demoResetEvidence = true
+                codexFixture = .proWeekly
+            case "--weekly":
+                startPacingWeekly = true
             default:
                 return fail("unknown option: \(option)")
             }
@@ -129,13 +176,19 @@ enum OffscreenSnapshots {
         }
 
         let model = makeDemoModel(snapshot: snapshot, appearance: appearance)
-        if demoAccounts { addDemoAccounts(to: model, provider: .codex) }
+        if demoResetEvidence {
+            do { try seedResetEvidence(into: model, staleCredits: staleResetCredits, codexFixture: codexFixture) }
+            catch { return fail("invalid synthetic reset evidence: \(error)") }
+        } else if demoAccounts {
+            addDemoAccounts(to: model, provider: .codex)
+        }
         guard let surfaceView = makeView(
             for: surface,
             model: model,
             scheme: scheme,
             width: width,
-            height: height
+            height: height,
+            startPacingWeekly: startPacingWeekly
         ) else {
             return fail("unknown surface: \(surface)\n\n\(usage)")
         }
@@ -311,6 +364,154 @@ enum OffscreenSnapshots {
         )
     }
 
+    static func seedResetEvidence(into model: StudioViewModel, staleCredits: Bool = false, codexFixture: CodexFixture = .standard) throws {
+        let now = model.clockNow
+        let hour: TimeInterval = 3_600
+        func at(_ hours: Double) -> Date { now.addingTimeInterval(hours * hour) }
+
+        let codex = ProviderAccount(id: "codex", provider: .codex, label: "Personal development & research")
+        let work = ProviderAccount(id: "codex-work", provider: .codex, label: "Work release engineering review",
+                                   configDirectory: "/demo/codex-work")
+        let claude = ProviderAccount.defaultAccount(for: .claude)
+        let archive = ProviderAccount(id: "claude-archive", provider: .claude, label: "Archive without a quota snapshot",
+                                      configDirectory: "/demo/claude-archive")
+        let resetAccounts = [codex, work, claude, archive]
+        let resetIDs = Set(resetAccounts.map(\.id))
+        model.accounts = ProviderAccountStore.sorted(model.accounts.filter { !resetIDs.contains($0.id) } + resetAccounts)
+
+        let snapshot = model.liveSnapshot
+        let primaryQuota = snapshot.quota(forAccountID: codex.id)
+        let singleWindow: (ResetWindow, QuotaWindowMetrics)?
+        switch codexFixture {
+        case .go:
+            singleWindow = (.monthly, .make(label: "Monthly", shortWindow: "30d", windowMinutes: 43_200,
+                                          leftPercent: 4, resetsAt: at(9 * 24), now: now))
+        case .proWeekly:
+            singleWindow = (.weekly, .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                                         leftPercent: 4, resetsAt: at(3 * 24), now: now))
+        case .partial:
+            singleWindow = primaryQuota.map { (.weekly, $0.weekly) }
+        case .standard:
+            singleWindow = nil
+        }
+        var quotas = snapshot.providers
+        if quotas[codex.id] != nil {
+            // The work reading is two hours old and its Session renewal has already passed.
+            quotas[work.id] = ProviderQuota(
+                provider: .codex, accountID: work.id, accountLabel: work.displayName,
+                session: .make(label: "Session", shortWindow: "5h", windowMinutes: 300,
+                               leftPercent: 28, resetsAt: at(-1), now: at(-2)),
+                weekly: .make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                              leftPercent: 82, resetsAt: at(24), now: at(-2)),
+                updatedAt: at(-2)
+            )
+        }
+        if codexFixture != .standard { quotas.removeValue(forKey: codex.id) }
+        model.liveSnapshot = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: quotas,
+                                         isLiveData: snapshot.isLiveData, settings: snapshot.settings,
+                                         customProviders: snapshot.customProviders).naming(model.accounts)
+        model.fetchResults.removeAll { resetIDs.contains($0.accountID) }
+        for account in resetAccounts {
+            let quota = model.liveSnapshot.quota(forAccountID: account.id)
+            let hasPartial = account.id == codex.id && singleWindow != nil
+            let source: ProviderDataSource = if hasPartial { .codexAppServer }
+                else if quota == nil { .unavailable }
+                else if account.id == work.id { .cached }
+                else if account.provider == .codex { .codexAppServer }
+                else { .claudeCodeUsage }
+            model.fetchResults.append(ProviderFetchResult(provider: account.provider, accountID: account.id,
+                                                         accountLabel: account.customName, quota: quota, source: source,
+                                                         elapsedMs: 24, note: hasPartial && codexFixture == .partial
+                                                            ? "One Codex quota window is unavailable" : nil))
+        }
+
+        func history(for account: ProviderAccount, plan: ResetPlan) throws -> ResetHistory {
+            guard let profile = ResetProfileKey(account: account) else { throw ResetHistoryError.invalidEvidence }
+            let login = profile.provider == .codex ? resetEvidenceKey("demo-provider-account", account.id) : nil
+            return ResetHistory(scope: ResetScope(profile: profile, providerAccountKey: login, plan: plan))
+        }
+        let refillCoverage = codexFixture.supportedWindow.map(ResetCoverage.init(window:)) ?? .weekly
+        let availableCoverage = codexFixture.supportedWindow.map(ResetCoverage.init(window:)) ?? .sessionAndWeekly
+        let expired = ResetCredit(id: "demo-expired", coverage: refillCoverage, grantedAt: at(-72),
+                                  expiry: .deadline(at(-2)), source: .codexAppServer)
+        let available = [
+            ResetCredit(id: "demo-credit", coverage: availableCoverage, grantedAt: at(-3),
+                        expiry: .deadline(at(18)), source: .codexAppServer),
+            ResetCredit(id: "demo-unknown", coverage: .unknown, grantedAt: nil,
+                        expiry: .unknown, source: .codexAppServer),
+        ]
+        let checkedAt = staleCredits ? now.addingTimeInterval(-15 * 60) : now
+        let primaryCheck = ResetCreditCheck(checkedAt: checkedAt, availableCount: available.count,
+                                            detailCompleteness: .complete, details: available)
+        var primary = try history(for: codex, plan: codexFixture.plan)
+        primary.observe(ResetCreditCheck(checkedAt: at(-6), availableCount: 1,
+                                         detailCompleteness: .complete, details: [expired]))
+        try primary.confirm(.providerRefill, id: UUID(), coverage: refillCoverage, from: at(-5.25), through: at(-5),
+                            recordedAt: at(-4), creditID: nil, replacing: nil)
+        primary.observe(primaryCheck)
+        let windows: [(ResetWindow, QuotaWindowMetrics, Double, Double)]
+        if codexFixture.supportedWindow != nil, let (window, metric) = singleWindow {
+            windows = [(window, metric, 23, 12)]
+        } else if let quota = primaryQuota {
+            windows = [(.session, quota.session, 2, 1), (.weekly, quota.weekly, 23, 12)]
+        } else {
+            windows = []
+        }
+        if !windows.isEmpty {
+            // Sample the same time of day on two matching past days and the current day.
+            let calendar = Calendar.current
+            let past = [-14, -7].compactMap { calendar.date(byAdding: .day, value: $0, to: now) }.map {
+                max($0, calendar.startOfDay(for: $0).addingTimeInterval(30 * 60))
+            }
+            let continuousWindows = Set(windows.map { $0.0 })
+            for sampleEnd in past + [now] {
+                let isCurrent = sampleEnd == now
+                for step in (0...6).reversed() {
+                    let elapsedHours = Double(step) / 12
+                    let observed = sampleEnd.addingTimeInterval(-elapsedHours * hour)
+                    let readings = windows.compactMap { window, metric, currentRate, pastRate -> ResetWindowReading? in
+                        if isCurrent, codexFixture == .partial, window == .session { return nil }
+                        let due = isCurrent ? metric.resetsAt : sampleEnd.addingTimeInterval(hour)
+                        guard let due, observed >= due.addingTimeInterval(-Double(metric.windowMinutes) * 60) else { return nil }
+                        let left = isCurrent ? metric.leftPercent + elapsedHours * currentRate : 35 + elapsedHours * pastRate
+                        return ResetWindowReading(window: window, leftPercent: min(100, left),
+                                                  windowMinutes: metric.windowMinutes, resetsAt: due, observedAt: observed)
+                    }
+                    primary.observe(readings, at: observed, source: .codexAppServer,
+                                    activeSince: at(-21 * 24), continuousWindows: continuousWindows)
+                }
+            }
+        }
+
+        let secondary = try history(for: work, plan: .pro)
+        let workCheck = ResetCreditCheck(checkedAt: now, availableCount: 0, detailCompleteness: .complete, details: [])
+        var manual = try history(for: claude, plan: .max5x)
+        let used = try manual.recordGrant(id: UUID(), coverage: .weekly, expiry: .none,
+                                          grantedAt: at(-30), recordedAt: at(-30))
+        try manual.confirm(.confirmedUse, id: UUID(), coverage: .weekly, from: at(-24), through: at(-24),
+                           recordedAt: at(-23), creditID: used.id, replacing: nil)
+        try manual.recordGrant(id: UUID(), coverage: .weekly, expiry: .unknown, grantedAt: at(-12), recordedAt: at(-12))
+        var missing = try history(for: archive, plan: .pro)
+        try missing.recordGrant(id: UUID(), coverage: .session, expiry: .deadline(at(6)),
+                                grantedAt: at(-8), recordedAt: at(-8))
+
+        model.resetEvidence = [
+            codex.id: .init(activeScope: primary.scope, histories: [primary],
+                            providerCredits: staleCredits ? .stale(primaryCheck) : .current(primaryCheck)),
+            work.id: .init(activeScope: secondary.scope, histories: [secondary], providerCredits: .current(workCheck)),
+            claude.id: .init(activeScope: manual.scope, histories: [manual], providerCredits: .manualOnly),
+            archive.id: .init(activeScope: missing.scope, histories: [missing], providerCredits: .manualOnly),
+        ]
+        if let (window, metric) = singleWindow {
+            let reading = CodexPartialQuota(profile: primary.scope.profile,
+                                           session: window == .monthly ? metric : nil, weekly: window == .weekly ? metric : nil,
+                                           observedAt: now, source: .codexAppServer)
+            model.seedDemoStudioPartialQuota(reading, accountID: codex.id)
+        }
+        model.lastCheck = now
+        model.labAccountID = codex.id
+    }
+
     private static func source(for provider: TrackedProvider) -> ProviderDataSource {
         switch provider {
         case .codex: return .codexSessionLog
@@ -360,7 +561,8 @@ enum OffscreenSnapshots {
         model: StudioViewModel,
         scheme: ColorScheme,
         width: CGFloat?,
-        height: CGFloat?
+        height: CGFloat?,
+        startPacingWeekly: Bool
     ) -> AnyView? {
         let lower = surface.lowercased()
         let parts = lower.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
@@ -378,10 +580,11 @@ enum OffscreenSnapshots {
             model.selection = .providers
             content = AnyView(StudioRootView(model: model))
         case "provider":
-            guard let raw = argument, let provider = TrackedProvider(rawValue: raw) else {
+            guard let raw = argument,
+                  let provider = model.accounts.first(where: { $0.id == raw })?.provider ?? TrackedProvider(rawValue: raw) else {
                 return nil
             }
-            model.detailAccountID = provider.rawValue
+            model.detailAccountID = raw
             model.selection = .provider(provider)
             content = AnyView(StudioRootView(model: model))
         case "accounts":
@@ -409,8 +612,14 @@ enum OffscreenSnapshots {
             model.selection = .widgets
             content = AnyView(StudioRootView(model: model))
         case "pacing":
+            if let argument {
+                guard model.studioSnapshot.quota(forAccountID: argument) != nil
+                    || model.studioPartialQuota(for: argument) != nil
+                    || model.resetEvidence[argument] != nil else { return nil }
+                model.labAccountID = argument
+            }
             model.selection = .pacing
-            content = AnyView(StudioRootView(model: model))
+            content = AnyView(StudioRootView(model: model).environment(\.studioPacingStartsWeekly, startPacingWeekly))
         case "settings":
             let page: SettingsPage
             if let argument {
@@ -482,9 +691,10 @@ enum OffscreenSnapshots {
         case "menubar":
             guard let quota = model.menuBarQuota else { return nil }
             let dark = scheme == .dark
+            let label = model.menuBarLabelPresentation(for: quota, isDark: dark)
             var image = MenuBarLabelRenderer.render(
-                quota: quota, prefs: model.menuBarPrefs, displaySettings: model.displaySettings,
-                now: fixtureNow, forDarkBackground: dark
+                quota: quota, prefs: label.preferences, displaySettings: model.displaySettings,
+                now: model.clockNow, forDarkBackground: dark
             )
             if DevBuild.isMarked { image = MenuBarLabelRenderer.devTagged(image) }
             fullWindow = false

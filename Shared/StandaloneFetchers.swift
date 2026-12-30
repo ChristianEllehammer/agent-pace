@@ -24,6 +24,35 @@ public enum ProviderDataSource: String, Codable, Sendable {
     }
 }
 
+/// A macOS observation whose sibling window was unavailable.
+struct ProviderPartialQuota: Sendable {
+    let profile: ResetProfileKey
+    let session: QuotaWindowMetrics?
+    let weekly: QuotaWindowMetrics?
+    let observedAt: Date
+    let source: ProviderDataSource
+}
+
+typealias CodexPartialQuota = ProviderPartialQuota
+
+struct CodexQuotaHistoryCheck: Sendable {
+    var cutoff: Date?
+    var readFailed = false
+
+    static func read(for profile: ResetProfileKey, store: ResetHistoryStore?) -> Self {
+        do {
+            return Self(cutoff: try store?.codexFullQuotaCutoff(for: profile))
+        } catch {
+            return Self(readFailed: true)
+        }
+    }
+
+    mutating func combine(_ latest: Self) {
+        cutoff = [cutoff, latest.cutoff].compactMap { $0 }.max()
+        readFailed = readFailed || latest.readFailed
+    }
+}
+
 public struct ProviderFetchResult: Sendable {
     public let provider: TrackedProvider
     public let accountID: String
@@ -32,6 +61,11 @@ public struct ProviderFetchResult: Sendable {
     public let source: ProviderDataSource
     public let elapsedMs: Double
     public let note: String?
+    fileprivate(set) var codexPartialQuota: CodexPartialQuota?
+    fileprivate(set) var claudePartialQuota: ProviderPartialQuota?
+    fileprivate(set) var codexFullQuotaCutoff: Date?
+    fileprivate(set) var codexHistoryReadFailed = false
+    fileprivate(set) var verifiedCodexServerProfile: ResetProfileKey?
 
     public init(
         provider: TrackedProvider,
@@ -493,22 +527,180 @@ public enum StandaloneQuotaFetcher {
     /// (often multi-second) CLI/network fetch would return effectively the same numbers.
     private static let freshReuseWindow: TimeInterval = 60
 
+    private static func applyingCodexHistory(_ history: CodexQuotaHistoryCheck, to raw: ProviderFetchResult) -> ProviderFetchResult {
+        guard raw.provider == .codex else { return raw }
+        let failed = history.readFailed || raw.codexHistoryReadFailed
+        let cutoff = [history.cutoff, raw.codexFullQuotaCutoff].compactMap { $0 }.max()
+        var result = raw
+        let partial = raw.codexPartialQuota.flatMap { reading -> CodexPartialQuota? in
+            let server = reading.source == .codexAppServer
+            guard !failed || (server && raw.verifiedCodexServerProfile == reading.profile),
+                  cutoff.map({ reading.observedAt > $0 || (reading.observedAt == $0 && server) }) ?? true else { return nil }
+            return reading
+        }
+        let expiredFull = raw.quota.map { quota in
+            (failed && (raw.source != .codexAppServer || raw.verifiedCodexServerProfile == nil))
+                || cutoff.map { (quota.updatedAt ?? .distantPast) <= $0 } == true
+        } ?? false
+        let expiredPartial = raw.codexPartialQuota != nil && partial == nil && raw.quota == nil
+        if expiredFull || expiredPartial {
+            result = ProviderFetchResult(provider: .codex, accountID: raw.accountID, accountLabel: raw.accountLabel,
+                quota: nil, source: partial?.source ?? .unavailable, elapsedMs: raw.elapsedMs, note: nil)
+        }
+        result.codexPartialQuota = partial
+        result.codexFullQuotaCutoff = cutoff
+        result.codexHistoryReadFailed = failed
+        result.verifiedCodexServerProfile = raw.verifiedCodexServerProfile
+        return result
+    }
+
     /// A fallback source (such as an old session log) must not replace a more recent reading.
     static func newerReading(_ fetched: ProviderQuota, _ previous: ProviderQuota?) -> ProviderQuota {
         guard let previous, let old = previous.updatedAt, let new = fetched.updatedAt, old > new else { return fetched }
         return previous
     }
 
-    private static func fetchOrReuse(
+    static func canEvaluateAlerts(_ quota: ProviderQuota, results: [ProviderFetchResult], at now: Date) -> Bool {
+        guard quota.provider == .claude else { return true }
+        guard let observedAt = quota.updatedAt, (0..<claudeUsageInterval).contains(now.timeIntervalSince(observedAt)),
+              quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
+              let result = results.first(where: { $0.accountID == quota.id && $0.provider == .claude }),
+              result.source.isStandalone, result.quota?.updatedAt == observedAt else { return false }
+        return true
+    }
+
+    static func publishHelperSnapshot(
+        _ snapshot: PaceSnapshot, results: [ProviderFetchResult], previous: PaceSnapshot?, accounts: [ProviderAccount],
+        at now: Date, to destination: URL, forceWrite: Bool = false, currentAccounts: (() -> [ProviderAccount])? = nil,
+        currentSettings: (() -> WidgetDisplaySettings)? = nil
+    ) throws -> (changed: Bool, shouldReloadWidgets: Bool, alertSnapshot: PaceSnapshot) {
+        let hasQuota = snapshot.isLiveData && !snapshot.providers.isEmpty
+        let priorRows = previous?.providers ?? [:]
+        let targets = Set(results.compactMap { result -> String? in
+            guard result.provider == .codex, !hasQuota || snapshot.providers[result.accountID] == nil else { return nil }
+            if result.codexHistoryReadFailed { return result.accountID }
+            guard let cutoff = result.codexFullQuotaCutoff,
+                  let prior = priorRows[result.accountID], (prior.updatedAt ?? .distantPast) <= cutoff else { return nil }
+            return result.accountID
+        })
+        guard hasQuota || (!targets.isEmpty && previous != nil) else { return (false, false, .unavailable) }
+
+        let originalAccounts = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var admitted: [String: ProviderQuota] = [:]
+        var publishedSettings = snapshot.settings
+        let changed = try SnapshotStore.updateStudioSnapshot(at: destination, now: now, forceWrite: forceWrite,
+                                                             preserveUnchanged: true) { existing in
+            if previous != nil, existing == nil {
+                // Clear can remove the file. Only a missing file lets per-account checks proceed.
+                var info = stat()
+                guard lstat(destination.path, &info) == -1, errno == ENOENT else { return nil }
+            }
+            let diskRows = existing?.providers ?? [:]
+            let current = Dictionary((currentAccounts?() ?? accounts).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if let existing, existing.settings != previous?.settings {
+                publishedSettings = existing.settings
+            } else if let currentSettings {
+                publishedSettings = currentSettings()
+            }
+
+            func mappingUnchanged(_ quota: ProviderQuota) -> Bool {
+                let id = quota.id
+                if quota.provider.isCustom, originalAccounts[id] == nil, current[id] == nil { return true }
+                guard let original = originalAccounts[id], let account = current[id],
+                      original.provider == quota.provider, account.provider == quota.provider else { return false }
+                return original.expandedConfigDirectoryURL?.standardizedFileURL == account.expandedConfigDirectoryURL?.standardizedFileURL
+                    && original.customDropInPath == account.customDropInPath
+            }
+
+            func matchesPrior(_ quota: ProviderQuota) -> Bool {
+                priorRows[quota.id].map { SnapshotStore.sameStoredQuota($0, quota) } == true
+            }
+
+            let rejected = targets.filter { id in
+                guard let quota = diskRows[id], quota.provider == .codex,
+                      let original = originalAccounts[id], missingCodexConfig(for: original) == nil else { return false }
+                return mappingUnchanged(quota) && matchesPrior(quota)
+            }
+
+            if hasQuota {
+                for (id, quota) in snapshot.providers where mappingUnchanged(quota) {
+                    if let onDisk = diskRows[id] {
+                        guard matchesPrior(onDisk), onDisk.provider == quota.provider,
+                              (onDisk.updatedAt ?? .distantPast).timeIntervalSince1970
+                                <= (quota.updatedAt ?? .distantPast).timeIntervalSince1970 else { continue }
+                    } else if priorRows[id] != nil {
+                        continue
+                    }
+                    admitted[id] = current[id].map { quota.named($0) } ?? quota
+                }
+            }
+
+            if admitted.isEmpty {
+                guard !rejected.isEmpty, let existing else { return existing }
+                let remaining = diskRows.filter { !rejected.contains($0.key) }
+                guard !remaining.isEmpty else { return nil }
+                return PaceSnapshot(generatedAt: existing.generatedAt, providers: remaining, isLiveData: existing.isLiveData,
+                                    settings: existing.settings, customProviders: existing.customProviders)
+            }
+
+            // Keep edits made after collection, but never bring back an unchanged row that
+            // the collector excluded. Name changes do not make a reading concurrent.
+            let edits = diskRows.filter { id, quota in
+                !rejected.contains(id) && admitted[id] == nil
+                    && (!matchesPrior(quota) || targets.contains(id))
+            }
+            let rows = admitted.merging(edits) { incoming, _ in incoming }
+
+            var definitions = snapshot.customProviders
+            for definition in existing?.customProviders ?? [] where edits[definition.id] != nil {
+                definitions.removeAll { $0.id == definition.id }
+                definitions.append(definition)
+            }
+            return PaceSnapshot(generatedAt: max(snapshot.generatedAt ?? now, existing?.generatedAt ?? .distantPast),
+                                providers: rows, isLiveData: true, settings: publishedSettings, customProviders: definitions)
+        }
+
+        let eligible = admitted.filter { id, quota in
+            guard publishedSettings.isProviderEnabled(quota.provider),
+                  let observed = quota.updatedAt, observed <= now,
+                  canRetainReading(quota, snapshotDate: nil, at: now),
+                  quota.isKnown(quota.session, at: now), quota.isKnown(quota.weekly, at: now),
+                  canEvaluateAlerts(quota, results: results, at: now) else { return false }
+            return results.contains { result in
+                result.accountID == id && (result.source.isStandalone || result.source == .cached)
+                    && result.quota.map { SnapshotStore.sameStoredQuota(quota, $0) } == true
+            }
+        }
+        let alerts = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: eligible,
+                                  isLiveData: !eligible.isEmpty, settings: publishedSettings,
+                                  customProviders: snapshot.customProviders)
+        return (changed, changed || (forceWrite && !admitted.isEmpty), alerts)
+    }
+
+    static func canRetainReading(_ quota: ProviderQuota, snapshotDate: Date?, at now: Date) -> Bool {
+        guard let lastUpdated = quota.updatedAt ?? snapshotDate else { return false }
+        let isCurrentClaudeWeek = quota.provider == .claude && quota.weekly.resetsAt.map { $0 > now } == true
+        return isCurrentClaudeWeek || now.timeIntervalSince(lastUpdated) <= 15 * 60
+    }
+
+    static func fetchOrReuse(
         account: ProviderAccount,
         previous: PaceSnapshot?,
         recentlyAttempted: Bool,
         preferences: FetchPreferences,
         now: Date,
+        excludesCachedQuota: Bool = false,
+        codexFullQuotaCutoff: Date? = nil,
+        codexHistoryReadFailed: Bool = false,
         fetch: (ProviderAccount, FetchPreferences, Date) async -> ProviderFetchResult
     ) async -> ProviderFetchResult {
-        if recentlyAttempted {
-            if let quota = previous?.providers[account.id] {
+        if let unavailable = missingCodexConfig(for: account) { return unavailable }
+        let cachedQuota = previous?.providers[account.id]
+        let superseded = account.provider == .codex && codexFullQuotaCutoff.map { cutoff in
+            (cachedQuota?.updatedAt ?? .distantPast) <= cutoff
+        } == true
+        if recentlyAttempted && !excludesCachedQuota && !superseded && !codexHistoryReadFailed {
+            if let quota = cachedQuota {
                 let stamp = quota.updatedAt ?? previous?.generatedAt
                 if let stamp, now.timeIntervalSince(stamp) >= 0, now.timeIntervalSince(stamp) < 15 * 60 {
                     return ProviderFetchResult(
@@ -534,19 +726,42 @@ public enum StandaloneQuotaFetcher {
                 note: "Recently unavailable"
             )
         }
-        return await fetch(account, preferences, now)
+        var result = await fetch(account, preferences, now)
+        if let verified = result.verifiedCodexServerProfile, verified != ResetProfileKey(account: account) {
+            result.verifiedCodexServerProfile = nil
+        }
+        return applyingCodexHistory(.init(cutoff: codexFullQuotaCutoff, readFailed: codexHistoryReadFailed), to: result)
+    }
+
+    enum DropInPolicy {
+        case allowed
+        case after(Date)
+        case excluded
+
+        func read(account: ProviderAccount, at now: Date) -> ProviderQuota? {
+            if case .excluded = self { return nil }
+            guard let quota = StandaloneQuotaFetcher.loadDropInQuota(for: account.provider, account: account, now: now)
+            else { return nil }
+            if case .after(let clearedAt) = self {
+                guard let observedAt = quota.updatedAt, observedAt > clearedAt, observedAt <= now else { return nil }
+            }
+            return quota
+        }
     }
 
     private static func fetchAccount(
         _ account: ProviderAccount,
         preferences: FetchPreferences,
         now: Date,
-        forceRefresh: Bool
+        forceRefresh: Bool,
+        excludesCachedQuota: Bool,
+        dropInPolicy: DropInPolicy,
+        codexHistoryReadFailed: Bool
     ) async -> ProviderFetchResult {
         // Custom providers are fed exclusively by their drop-in JSON file.
         if account.provider.isCustom {
             let start = CFAbsoluteTimeGetCurrent()
-            if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
+            if let drop = dropInPolicy.read(account: account, at: now) {
                 return ProviderFetchResult(
                     provider: account.provider,
                     accountID: account.id,
@@ -579,13 +794,18 @@ public enum StandaloneQuotaFetcher {
         if !supportsDedicatedConfig {
             // OpenRouter tokens and in-app usage are stored per account, so every
             // account can resolve its own native data (plus the silent legacy hook fallback).
-            return await fetchNative(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh)
+            return await fetchNative(account: account, preferences: preferences, now: now,
+                                     forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota,
+                                     dropInPolicy: dropInPolicy, codexHistoryReadFailed: codexHistoryReadFailed)
         }
 
-        let native = await fetchNative(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh)
-        if native.quota != nil { return native }
-        if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
-            return ProviderFetchResult(
+        let native = await fetchNative(account: account, preferences: preferences, now: now,
+                                      forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota,
+                                      dropInPolicy: dropInPolicy, codexHistoryReadFailed: codexHistoryReadFailed)
+        if native.quota != nil || native.claudePartialQuota != nil || native.codexHistoryReadFailed { return native }
+        if let drop = dropInPolicy.read(account: account, at: now) {
+            if let cutoff = native.codexFullQuotaCutoff, (drop.updatedAt ?? .distantPast) <= cutoff { return native }
+            var result = ProviderFetchResult(
                 provider: account.provider,
                 accountID: account.id,
                 accountLabel: account.isDefault ? nil : account.displayName,
@@ -594,63 +814,39 @@ public enum StandaloneQuotaFetcher {
                 elapsedMs: native.elapsedMs,
                 note: nil
             )
+            result.codexPartialQuota = native.codexPartialQuota
+            result.codexFullQuotaCutoff = native.codexFullQuotaCutoff
+            result.verifiedCodexServerProfile = native.verifiedCodexServerProfile
+            return result
         }
-        return ProviderFetchResult(
-            provider: account.provider,
-            accountID: account.id,
-            accountLabel: account.isDefault ? nil : account.displayName,
-            quota: nil,
-            source: native.source,
-            elapsedMs: native.elapsedMs,
-            note: native.note
-        )
+        return native
     }
 
     private static func fetchNative(
         account: ProviderAccount,
         preferences: FetchPreferences,
         now: Date,
-        forceRefresh: Bool
+        forceRefresh: Bool,
+        excludesCachedQuota: Bool,
+        dropInPolicy: DropInPolicy,
+        codexHistoryReadFailed: Bool
     ) async -> ProviderFetchResult {
         let result: ProviderFetchResult
         switch account.provider.rawValue {
         case "codex":
-            result = await fetchCodex(account: account, preferences: preferences, now: now)
+            result = await fetchCodex(account: account, preferences: preferences, now: now,
+                                      codexHistoryReadFailed: codexHistoryReadFailed)
         case "claude":
-            result = await fetchClaude(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh)
+            result = await fetchClaude(account: account, preferences: preferences, now: now,
+                                     forceRefresh: forceRefresh, excludesCachedQuota: excludesCachedQuota)
         case "antigravity":
             result = await fetchAntigravity(account: account, preferences: preferences, now: now)
         case "copilot":
-            result = await fetchCopilot(account: account, preferences: preferences, now: now)
+            result = await fetchCopilot(account: account, preferences: preferences, now: now, dropInPolicy: dropInPolicy)
         case "openrouter":
-            result = await fetchOpenRouter(account: account, preferences: preferences, now: now)
+            result = await fetchOpenRouter(account: account, preferences: preferences, now: now, dropInPolicy: dropInPolicy)
         case "gemini", "cursor", "windsurf":
-            let start = CFAbsoluteTimeGetCurrent()
-            if let manual = fetchInAppUsage(account: account, now: now) {
-                result = manual
-            } else if let drop = loadDropInQuota(for: account.provider, account: account, now: now) {
-                // Silent backwards-compatibility for existing drop-in files. New users
-                // never need to create or edit JSON.
-                result = ProviderFetchResult(
-                    provider: account.provider,
-                    accountID: account.id,
-                    accountLabel: account.isDefault ? nil : account.displayName,
-                    quota: drop,
-                    source: .localDropIn,
-                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
-                    note: nil
-                )
-            } else {
-                result = ProviderFetchResult(
-                    provider: account.provider,
-                    accountID: account.id,
-                    accountLabel: account.isDefault ? nil : account.displayName,
-                    quota: nil,
-                    source: .unavailable,
-                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000,
-                    note: nil
-                )
-            }
+            result = fetchInAppOrDropIn(account: account, now: now, dropInPolicy: dropInPolicy, readInAppUsage: fetchInAppUsage)
         default:
             result = ProviderFetchResult(
                 provider: account.provider,
@@ -674,11 +870,40 @@ public enum StandaloneQuotaFetcher {
         )
     }
 
+    static func fetchInAppOrDropIn(
+        account: ProviderAccount, now: Date, dropInPolicy: DropInPolicy,
+        readInAppUsage: (ProviderAccount, Date) -> ProviderFetchResult?
+    ) -> ProviderFetchResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        if let manual = readInAppUsage(account, now) { return manual }
+        let drop = dropInPolicy.read(account: account, at: now)
+        return ProviderFetchResult(
+            provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
+            quota: drop, source: drop == nil ? .unavailable : .localDropIn,
+            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil
+        )
+    }
+
     public static func fetchAll(
         preferences: FetchPreferences = .loadFromDefaults(),
         now: Date = Date(),
         forceRefresh: Bool = false,
         accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults(),
+        onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
+    ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
+        await fetchAll(preferences: preferences, now: now, forceRefresh: forceRefresh, accounts: accounts,
+                       excludingCachedAccountIDs: [], onPartial: onPartial)
+    }
+
+    static func fetchAll(
+        preferences: FetchPreferences = .loadFromDefaults(),
+        now: Date = Date(),
+        forceRefresh: Bool = false,
+        accounts: [ProviderAccount] = ProviderAccountStore.loadFromDefaults(),
+        excludingCachedAccountIDs: Set<String>,
+        excludingUnboundInputsAccountIDs: Set<String>? = nil,
+        dropInCutoffs: [String: Date] = [:],
+        codexHistoryFailureIDs: Set<String> = [],
         onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
     ) async -> (snapshot: PaceSnapshot, results: [ProviderFetchResult]) {
         if AppVariant.isDev { return (.unavailable, []) }
@@ -701,77 +926,165 @@ public enum StandaloneQuotaFetcher {
         let existingIDs = Set(accounts.map(\.id))
         let accountList = (accounts + customAccounts.filter { !existingIDs.contains($0.id) })
             .filter { displaySettings.isProviderEnabled($0.provider) }
-
-        let rawResults: [ProviderFetchResult] = await withTaskGroup(of: ProviderFetchResult.self) { group in
-            for account in accountList {
-                group.addTask {
-                    await fetchOrReuse(
-                        account: account,
-                        previous: previous,
-                        recentlyAttempted: recentlyAttempted,
-                        preferences: preferences,
-                        now: now
-                    ) { account, prefs, date in
-                        await fetchAccount(account, preferences: prefs, now: date, forceRefresh: forceRefresh)
-                    }
+        let excludesLegacyDropIn = excludingUnboundInputsAccountIDs ?? excludingCachedAccountIDs
+        let (map, results) = await collectQuotaReadings(
+            accounts: accountList, previous: previous, historyStore: .shared, preferences: preferences, now: now,
+            recentlyAttempted: recentlyAttempted, excludingCachedAccountIDs: excludingCachedAccountIDs,
+            codexHistoryFailureIDs: codexHistoryFailureIDs,
+            fetchWithHistory: { account, prefs, date, codexHistoryReadFailed in
+                let dropInPolicy: DropInPolicy
+                if let cutoff = dropInCutoffs[account.id] {
+                    dropInPolicy = .after(cutoff)
+                } else {
+                    dropInPolicy = excludesLegacyDropIn.contains(account.id) ? .excluded : .allowed
                 }
-            }
-            var collected: [ProviderFetchResult] = []
-            collected.reserveCapacity(accountList.count)
-            for await result in group {
-                collected.append(result)
-                onPartial?(result)
-            }
-            return collected
-        }
-
-        let results = rawResults.map { result in
-            guard let quota = result.quota, !quota.hasValidTiming(at: now) else { return result }
-            logger.warning("Skipping invalid quota timing for \(result.provider.rawValue, privacy: .public).")
-            return ProviderFetchResult(
-                provider: result.provider,
-                accountID: result.accountID,
-                accountLabel: result.accountLabel,
-                quota: nil,
-                source: .unavailable,
-                elapsedMs: result.elapsedMs,
-                note: "Invalid quota timing"
-            )
-        }
-
-        var map: [String: ProviderQuota] = [:]
-        for r in results {
-            if let q = r.quota {
-                map[r.accountID] = newerReading(q, previous?.providers[r.accountID])
-            }
-        }
-
-        // A transient fetch failure (e.g. a slow CLI timing out) should not make
-        // an account disappear from the widget; keep its last known values briefly.
-        let configuredIDs = Set(accountList.map(\.id))
-        if let previous {
-            for (accountID, quota) in previous.providers where map[accountID] == nil && configuredIDs.contains(accountID) {
-                let lastUpdated = quota.updatedAt ?? previous.generatedAt
-                // Claude is only asked every ten minutes and may be signed out, so its last
-                // reading stays, with its age, until the week it describes is over.
-                let isCurrentClaudeWeek = quota.provider == .claude && (quota.weekly.resetsAt.map { $0 > now } ?? false)
-                if let lastUpdated, isCurrentClaudeWeek || now.timeIntervalSince(lastUpdated) <= 15 * 60 {
-                    map[accountID] = quota
-                }
-            }
-        }
-
-        // When every account came from the reuse window, keep the original
-        // generation timestamp so the persisted snapshot is byte-identical and
-        // skips an unnecessary atomic rewrite + widget timeline reload.
+                return await fetchAccount(account, preferences: prefs, now: date, forceRefresh: forceRefresh,
+                                          excludesCachedQuota: excludingCachedAccountIDs.contains(account.id),
+                                          dropInPolicy: dropInPolicy, codexHistoryReadFailed: codexHistoryReadFailed)
+            },
+            record: { result, account in
+                try? await ResetHistoryStore.shared.recordAfterQuotaRefresh(
+                    result, for: account, preferences: preferences, at: now, force: forceRefresh
+                )
+            }, onPartial: onPartial
+        )
+        let configuredIDs = Set(accountList.filter { missingCodexConfig(for: $0) == nil }.map(\.id))
+        let reusedGeneration = recentlyAttempted && configuredIDs.isDisjoint(with: excludingCachedAccountIDs)
         let snapshot = PaceSnapshot(
-            generatedAt: recentlyAttempted ? (previous?.generatedAt ?? now) : now,
+            generatedAt: reusedGeneration ? (previous?.generatedAt ?? now) : now,
             providers: map,
             isLiveData: !map.isEmpty,
             settings: displaySettings,
             customProviders: discoveredCustomProviders
         ).naming(accounts)
         return (snapshot, results)
+    }
+
+    static func collectQuotaReadings(
+        accounts: [ProviderAccount], previous: PaceSnapshot?, historyStore: ResetHistoryStore?,
+        preferences: FetchPreferences, now: Date, recentlyAttempted: Bool,
+        excludingCachedAccountIDs: Set<String> = [], codexHistoryFailureIDs: Set<String> = [],
+        fetch: @escaping @Sendable (ProviderAccount, FetchPreferences, Date) async -> ProviderFetchResult,
+        record: (@Sendable (ProviderFetchResult, ProviderAccount) async -> Void)? = nil,
+        onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
+    ) async -> (quotas: [String: ProviderQuota], results: [ProviderFetchResult]) {
+        await collectQuotaReadings(accounts: accounts, previous: previous, historyStore: historyStore, preferences: preferences,
+            now: now, recentlyAttempted: recentlyAttempted, excludingCachedAccountIDs: excludingCachedAccountIDs,
+            codexHistoryFailureIDs: codexHistoryFailureIDs,
+            fetchWithHistory: { account, prefs, date, _ in await fetch(account, prefs, date) },
+            record: record, onPartial: onPartial)
+    }
+
+    static func collectQuotaReadings(
+        accounts: [ProviderAccount], previous: PaceSnapshot?, historyStore: ResetHistoryStore?,
+        preferences: FetchPreferences, now: Date, recentlyAttempted: Bool,
+        excludingCachedAccountIDs: Set<String> = [], codexHistoryFailureIDs: Set<String> = [],
+        fetchWithHistory: @escaping @Sendable (ProviderAccount, FetchPreferences, Date, Bool) async -> ProviderFetchResult,
+        record: (@Sendable (ProviderFetchResult, ProviderAccount) async -> Void)? = nil,
+        onPartial: (@Sendable (ProviderFetchResult) -> Void)? = nil
+    ) async -> (quotas: [String: ProviderQuota], results: [ProviderFetchResult]) {
+        let profiles = Dictionary(accounts.compactMap { account -> (String, ResetProfileKey)? in
+            guard account.provider == .codex, missingCodexConfig(for: account) == nil,
+                  let profile = ResetProfileKey(account: account) else { return nil }
+            return (account.id, profile)
+        }, uniquingKeysWith: { first, _ in first })
+        let initial = profiles.mapValues { CodexQuotaHistoryCheck.read(for: $0, store: historyStore) }
+        let rawResults = await withTaskGroup(of: ProviderFetchResult.self) { group in
+            for account in accounts {
+                group.addTask {
+                    let historyFailed = account.provider == .codex
+                        && (initial[account.id]?.readFailed == true || codexHistoryFailureIDs.contains(account.id))
+                    return await fetchOrReuse(
+                        account: account, previous: previous, recentlyAttempted: recentlyAttempted,
+                        preferences: preferences, now: now, excludesCachedQuota: excludingCachedAccountIDs.contains(account.id),
+                        codexFullQuotaCutoff: initial[account.id]?.cutoff,
+                        codexHistoryReadFailed: historyFailed
+                    ) { account, prefs, date in
+                        await fetchWithHistory(account, prefs, date, historyFailed)
+                    }
+                }
+            }
+            var collected: [ProviderFetchResult] = []
+            for await result in group {
+                collected.append(result)
+                if result.provider != .codex { onPartial?(result) }
+            }
+            return collected
+        }
+
+        // Codex progress waits for the post-fetch evidence check and ledger reread.
+        if let record {
+            let accountsByID = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            await withTaskGroup(of: Void.self) { group in
+                for result in rawResults {
+                    guard let account = accountsByID[result.accountID],
+                          account.provider == .codex || account.provider == .claude else { continue }
+                    group.addTask { await record(result, account) }
+                }
+            }
+        }
+
+        var history = initial.merging(profiles.mapValues { CodexQuotaHistoryCheck.read(for: $0, store: historyStore) }) {
+            var combined = $0
+            combined.combine($1)
+            return combined
+        }
+        for result in rawResults where result.provider == .codex {
+            history[result.accountID, default: .init()].combine(
+                .init(cutoff: result.codexFullQuotaCutoff, readFailed: result.codexHistoryReadFailed)
+            )
+        }
+        for id in codexHistoryFailureIDs { history[id, default: .init()].readFailed = true }
+        let results = rawResults.map { raw in
+            let check = history[raw.accountID] ?? .init()
+            let result = applyingCodexHistory(check, to: raw)
+            guard let quota = result.quota, !quota.hasValidTiming(at: now) else { return result }
+            let rejected = ProviderFetchResult(provider: result.provider, accountID: result.accountID,
+                accountLabel: result.accountLabel, quota: nil, source: .unavailable, elapsedMs: result.elapsedMs,
+                note: "Invalid quota timing")
+            return applyingCodexHistory(check, to: rejected)
+        }
+        for result in results where result.provider == .codex { onPartial?(result) }
+
+        let configuredIDs = Set(accounts.filter { missingCodexConfig(for: $0) == nil }.map(\.id))
+        let quotas = mergedQuotaReadings(results, previous: previous, configuredIDs: configuredIDs,
+            excludingCachedAccountIDs: excludingCachedAccountIDs, now: now, codexFullQuotaCutoffs: history.compactMapValues(\.cutoff),
+            codexHistoryFailureIDs: Set(history.filter { $0.value.readFailed }.keys))
+        return (quotas, results)
+    }
+
+    static func mergedQuotaReadings(
+        _ results: [ProviderFetchResult], previous: PaceSnapshot?, configuredIDs: Set<String>,
+        excludingCachedAccountIDs: Set<String>, now: Date, codexFullQuotaCutoffs: [String: Date] = [:],
+        codexHistoryFailureIDs: Set<String> = []
+    ) -> [String: ProviderQuota] {
+        let historyFailures = codexHistoryFailureIDs.union(results.filter { $0.codexHistoryReadFailed }.map(\.accountID))
+        let claudePartials = Dictionary(results.compactMap { result in
+            result.claudePartialQuota.map { (result.accountID, $0.observedAt) }
+        }, uniquingKeysWith: max)
+        let eligiblePrevious = previous?.providers.filter { id, quota in
+            !excludingCachedAccountIDs.contains(id) && !historyFailures.contains(id)
+                && (codexFullQuotaCutoffs[id].map { (quota.updatedAt ?? .distantPast) > $0 } ?? true)
+                && (claudePartials[id].map { (quota.updatedAt ?? .distantPast) > $0 } ?? true)
+        } ?? [:]
+        var map: [String: ProviderQuota] = [:]
+        for result in results {
+            if result.source == .cached && excludingCachedAccountIDs.contains(result.accountID) { continue }
+            if let quota = result.quota,
+               !historyFailures.contains(result.accountID)
+                    || (result.source == .codexAppServer && result.verifiedCodexServerProfile != nil && quota.updatedAt == now),
+               codexFullQuotaCutoffs[result.accountID].map({ (quota.updatedAt ?? .distantPast) > $0 }) ?? true {
+                map[result.accountID] = newerReading(quota, eligiblePrevious[result.accountID])
+            }
+        }
+
+        // Keep the last reading across transient fetch failures only for unchanged profiles.
+        for (accountID, quota) in eligiblePrevious where map[accountID] == nil && configuredIDs.contains(accountID) {
+            if canRetainReading(quota, snapshotDate: previous?.generatedAt, at: now) {
+                map[accountID] = quota
+            }
+        }
+        return map
     }
 
     // MARK: 4. GitHub Copilot (Direct TLS 1.3 via official `gh auth token` if authenticated)
@@ -790,20 +1103,44 @@ public enum StandaloneQuotaFetcher {
     }
 
     /// Short-lived in-memory cache so repeated refreshes don't respawn `gh auth token` every time.
+    struct CopilotCacheKey: Equatable, Sendable {
+        fileprivate static let lifetime: TimeInterval = 300
+        fileprivate let accountID: String
+        fileprivate let configurationDirectory: String?
+
+        func matches(_ cachedKey: Self, fetchedAt: Date, at now: Date) -> Bool {
+            self == cachedKey && now < fetchedAt.addingTimeInterval(Self.lifetime)
+        }
+    }
+
+    static func copilotCacheKey(for account: ProviderAccount) -> CopilotCacheKey {
+        CopilotCacheKey(accountID: account.id, configurationDirectory: account.expandedConfigDirectoryURL?.path)
+    }
+
     private final class CopilotTokenCache: @unchecked Sendable {
+        private struct Entry {
+            let key: CopilotCacheKey
+            let token: String
+            let fetchedAt: Date
+        }
+
         static let shared = CopilotTokenCache()
         private let lock = NSLock()
-        private var entries: [String: (token: String, expiresAt: Date)] = [:]
+        // Keep one entry per account. A remap cannot accumulate tokens for old directories.
+        private var entries: [String: Entry] = [:]
 
-        func cached(key: String, now: Date) -> String? {
+        func cached(key: CopilotCacheKey, now: Date) -> String? {
             lock.lock(); defer { lock.unlock() }
-            guard let entry = entries[key], now < entry.expiresAt else { return nil }
+            guard let entry = entries[key.accountID], key.matches(entry.key, fetchedAt: entry.fetchedAt, at: now) else { return nil }
             return entry.token
         }
 
-        func store(_ token: String, key: String, now: Date) {
+        func store(_ token: String, key: CopilotCacheKey, now: Date) {
             lock.lock(); defer { lock.unlock() }
-            entries[key] = (token, now.addingTimeInterval(300))
+            if let entry = entries[key.accountID],
+               entry.fetchedAt > now || (entry.fetchedAt == now && entry.key != key) { return }
+            entries = entries.filter { now < $0.value.fetchedAt.addingTimeInterval(CopilotCacheKey.lifetime) }
+            entries[key.accountID] = Entry(key: key, token: token, fetchedAt: now)
         }
     }
 
@@ -812,22 +1149,24 @@ public enum StandaloneQuotaFetcher {
     }
 
     public static func fetchCopilot(account: ProviderAccount, preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
+        await fetchCopilot(account: account, preferences: preferences, now: now, dropInPolicy: .allowed)
+    }
+
+    private static func fetchCopilot(account: ProviderAccount, preferences: FetchPreferences, now: Date,
+                                     dropInPolicy: DropInPolicy) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         let accountID = account.id
         let accountLabel = account.isDefault ? nil : account.displayName
         // Check drop-in first for the primary account (existing behavior).
-        if account.isDefault, let drop = loadDropInQuota(for: .copilot, account: account, now: now) {
+        if account.isDefault, let drop = dropInPolicy.read(account: account, at: now) {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: drop, source: .localDropIn, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: nil)
         }
         guard preferences.credentialUseAllowed else {
             return ProviderFetchResult(provider: .copilot, accountID: accountID, accountLabel: accountLabel, quota: nil, source: .unavailable, elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: "Credential-free mode is enabled")
         }
 
-        let envOverrides: [String: String] = {
-            guard let dir = account.expandedConfigDirectoryURL else { return [:] }
-            return ["GH_CONFIG_DIR": dir.path]
-        }()
-        let cacheKey = accountID
+        let cacheKey = copilotCacheKey(for: account)
+        let envOverrides = cacheKey.configurationDirectory.map { ["GH_CONFIG_DIR": $0] } ?? [:]
         let token: String
         if let cached = CopilotTokenCache.shared.cached(key: cacheKey, now: now) {
             token = cached
@@ -1001,7 +1340,8 @@ public enum StandaloneQuotaFetcher {
     private static func fetchOpenRouter(
         account: ProviderAccount,
         preferences: FetchPreferences,
-        now: Date
+        now: Date,
+        dropInPolicy: DropInPolicy
     ) async -> ProviderFetchResult {
         let start = CFAbsoluteTimeGetCurrent()
         let accountLabel = account.isDefault ? nil : account.displayName
@@ -1022,7 +1362,7 @@ public enum StandaloneQuotaFetcher {
         }
         guard let token = ProviderCredentialStore.token(for: account) else {
             // Existing drop-in hooks keep working silently; new users connect in-app.
-            if let drop = loadDropInQuota(for: .openrouter, account: account, now: now) {
+            if let drop = dropInPolicy.read(account: account, at: now) {
                 return ProviderFetchResult(
                     provider: .openrouter,
                     accountID: account.id,
@@ -1366,197 +1706,211 @@ public enum StandaloneQuotaFetcher {
 
     // MARK: 1. Codex (Official `codex app-server` JSON-RPC -> Local Rollout Log Fallback)
 
-    private struct CodexAppServerRPCResponse: Decodable {
-        let id: Int?
-        let result: ResultPayload?
-
-        struct ResultPayload: Decodable {
-            let rateLimits: RateLimits?
-        }
-
-        struct RateLimits: Decodable {
-            let primary: Window?
-            let secondary: Window?
-        }
-
-        struct Window: Decodable {
-            let usedPercent: Double?
-            let windowDurationMins: Int?
-            let resetsAt: Double?
-        }
-    }
-
     public static func fetchCodex(preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
         await fetchCodex(account: ProviderAccount.defaultAccount(for: .codex), preferences: preferences, now: now)
     }
 
-    public static func fetchCodex(account: ProviderAccount, preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
-        await Task.detached(priority: .userInitiated) {
-            let start = CFAbsoluteTimeGetCurrent()
-            let accountID = account.id
-            let accountLabel = account.isDefault ? nil : account.displayName
-            let codexHome = account.expandedConfigDirectoryURL
-            let envOverrides: [String: String] = codexHome.map { ["CODEX_HOME": $0.path] } ?? [:]
+    private static func missingCodexConfig(for account: ProviderAccount) -> ProviderFetchResult? {
+        guard account.provider == .codex, !account.isDefault, account.expandedConfigDirectoryURL == nil else { return nil }
+        return ProviderFetchResult(provider: .codex, accountID: account.id, accountLabel: account.displayName,
+                                   quota: nil, source: .unavailable, elapsedMs: 0,
+                                   note: "No Codex config directory for this account")
+    }
 
-            // Fast path: an actively written local rollout log (today/yesterday
-            // folders only) already contains the latest rate limits. Reading its
-            // tail takes a few milliseconds versus 0.6–6s to boot app-server.
-            if let fresh = parseLatestCodexSessionLog(
-                now: now,
-                account: account,
-                maxAgeSeconds: 120,
-                recentDaysOnly: true
-            ), fresh.hasValidTiming(at: now) {
-                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                return ProviderFetchResult(
-                    provider: .codex,
-                    accountID: accountID,
-                    accountLabel: accountLabel,
-                    quota: fresh,
-                    source: .codexSessionLog,
-                    elapsedMs: ms,
-                    note: "From active local session"
-                )
+    public static func fetchCodex(account: ProviderAccount, preferences: FetchPreferences = .loadFromDefaults(), now: Date = Date()) async -> ProviderFetchResult {
+        await fetchCodex(account: account, preferences: preferences, now: now, codexHistoryReadFailed: false)
+    }
+
+    private static func fetchCodex(account: ProviderAccount, preferences: FetchPreferences, now: Date,
+                                   codexHistoryReadFailed: Bool) async -> ProviderFetchResult {
+        let defaultRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+        return await fetchCodex(account: account, preferences: preferences, now: now, defaultCodexRoot: defaultRoot,
+                                resetHistoryStore: .shared, codexHistoryReadFailed: codexHistoryReadFailed) { account, date in
+            let reading = await ResetCodexReader.read(account: account, at: date)
+            if let profile = ResetProfileKey(account: account) {
+                try? ResetHistoryStore.shared.recordCodex(reading, for: profile, at: date)
+            }
+            return reading
+        }
+    }
+
+    static func fetchCodex(
+        account: ProviderAccount, preferences: FetchPreferences, now: Date, defaultCodexRoot: URL,
+        resetHistoryStore: ResetHistoryStore? = nil,
+        codexHistoryReadFailed: Bool = false,
+        readAppServer: @escaping @Sendable (ProviderAccount, Date) async -> ResetCodexReader.Reading?
+    ) async -> ProviderFetchResult {
+        if let unavailable = missingCodexConfig(for: account) { return unavailable }
+        return await Task.detached(priority: .userInitiated) {
+            let start = CFAbsoluteTimeGetCurrent()
+            var history = CodexQuotaHistoryCheck(readFailed: codexHistoryReadFailed)
+            var verifiedServerProfile: ResetProfileKey?
+
+            func result(quota: ProviderQuota?, source: ProviderDataSource, note: String? = nil,
+                        partial: CodexPartialQuota? = nil) -> ProviderFetchResult {
+                var response = ProviderFetchResult(provider: .codex, accountID: account.id,
+                    accountLabel: account.isDefault ? nil : account.displayName, quota: quota, source: source,
+                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000, note: note)
+                response.codexPartialQuota = partial
+                response.verifiedCodexServerProfile = verifiedServerProfile
+                return applyingCodexHistory(history, to: response)
             }
 
-            // Primary: Official `codex app-server` JSON-RPC over stdio with the CLI's signed-in session.
-            if preferences.credentialUseAllowed, let binary = SecureSubprocess.resolveTrustedBinary("codex") {
-                let rpcInput =
-                    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"agentpace","version":"1.0"}}}"# + "\n" +
-                    #"{"jsonrpc":"2.0","method":"initialized","params":{}}"# + "\n" +
-                    #"{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}"# + "\n"
+            guard let profile = ResetProfileKey(account: account), profile.provider == .codex else {
+                return result(quota: nil, source: .unavailable)
+            }
+            history.combine(.read(for: profile, store: resetHistoryStore))
+            // Only a complete recent rollout can skip the app-server quota read.
+            let recent = history.readFailed ? nil : parseLatestCodexSessionLog(
+                now: now, account: account, defaultCodexRoot: defaultCodexRoot, recentDaysOnly: true, after: history.cutoff
+            )
+            if let recent, now.timeIntervalSince(recent.observedAt) <= 120,
+               let quota = recent.completeQuota(for: account) {
+                history.combine(.read(for: profile, store: resetHistoryStore))
+                if !history.readFailed, history.cutoff.map({ recent.observedAt > $0 }) ?? true {
+                    return result(quota: quota, source: .codexSessionLog, note: "From active local session")
+                }
+            }
 
-                if let data = await SecureSubprocess.runAsync(
-                    binary: binary,
-                    arguments: ["app-server"],
-                    stdinData: Data(rpcInput.utf8),
-                    timeoutSeconds: 6.0,
-                    environmentOverrides: envOverrides,
-                    stopWhenLineMatches: { line in
-                        line.contains("\"id\":2") && line.contains("\"rateLimits\"")
+            var partial: CodexPartialQuota?
+            let serverReading = preferences.credentialUseAllowed ? await readAppServer(account, now) : nil
+            // Hold any failure for this refresh, even if a later read succeeds.
+            history.combine(.read(for: profile, store: resetHistoryStore))
+            if let reading = serverReading,
+               reading.scope.profile == profile, let limits = reading.limits,
+               let quotaReading = makeCodexQuotaReading(limits, observedAt: reading.credits.checkedAt,
+                                                        now: now) {
+                if reading.scope.providerAccountKey != nil, quotaReading.observedAt == now {
+                    verifiedServerProfile = profile
+                }
+                if let quota = quotaReading.completeQuota(for: account) {
+                    if history.cutoff.map({ quotaReading.observedAt > $0 }) ?? true {
+                        return result(quota: quota, source: .codexAppServer)
                     }
-                ),
-                   let text = String(data: data, encoding: .utf8) {
-                    for line in text.split(separator: "\n") {
-                        guard line.contains("\"id\":2"),
-                              let lineData = line.data(using: .utf8) else { continue }
-                        guard let decoded = try? JSONDecoder().decode(CodexAppServerRPCResponse.self, from: lineData) else {
-                            logger.warning("Skipping malformed Codex quota response.")
-                            continue
-                        }
-                        guard let limits = decoded.result?.rateLimits,
-                              limits.primary?.usedPercent != nil || limits.secondary?.usedPercent != nil else { continue }
-                        guard let session = makeCodexWindow(
-                            label: "Session", shortWindow: "5h", defaultMins: 300,
-                            used: limits.primary?.usedPercent,
-                            mins: limits.primary?.windowDurationMins,
-                            resetsEpoch: limits.primary?.resetsAt,
-                            now: now
-                        ),
-                        let weekly = makeCodexWindow(
-                            label: "Weekly", shortWindow: "7d", defaultMins: 10080,
-                            used: limits.secondary?.usedPercent,
-                            mins: limits.secondary?.windowDurationMins,
-                            resetsEpoch: limits.secondary?.resetsAt,
-                            now: now
-                        ) else { continue }
-                        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                        return ProviderFetchResult(
-                            provider: .codex,
-                            accountID: accountID,
-                            accountLabel: accountLabel,
-                            quota: ProviderQuota(
-                                provider: .codex,
-                                accountID: accountID,
-                                accountLabel: accountLabel,
-                                session: session,
-                                weekly: weekly,
-                                updatedAt: now
-                            ),
-                            source: .codexAppServer,
-                            elapsedMs: ms,
-                            note: nil
-                        )
+                } else {
+                    partial = quotaReading.partialQuota(profile: profile, source: .codexAppServer)
+                    let windows = Set(reading.quotaReadings.map(\.window))
+                    if reading.scope.providerAccountKey != nil, windows.count == 1,
+                       ResetAdvice.expectedWindows(for: reading.scope) == windows {
+                        history.cutoff = max(history.cutoff ?? reading.credits.checkedAt, reading.credits.checkedAt)
                     }
                 }
             }
 
-            // Secondary standalone fallback: read-only tail scan of latest sessions rollout JSONL
-            if let quota = parseLatestCodexSessionLog(now: now, account: account) {
-                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                return ProviderFetchResult(
-                    provider: .codex,
-                    accountID: accountID,
-                    accountLabel: accountLabel,
-                    quota: quota,
-                    source: .codexSessionLog,
-                    elapsedMs: ms,
-                    note: "From latest local session"
-                )
+            if history.readFailed {
+                return result(quota: nil, source: partial?.source ?? .unavailable,
+                              note: "Codex reset history could not be read", partial: partial)
+            }
+            let eligibleRecent = recent.flatMap { reading in
+                history.cutoff.map { reading.observedAt > $0 } == false ? nil : reading
+            }
+            let latestLog = eligibleRecent ?? parseLatestCodexSessionLog(now: now, account: account,
+                                                                      defaultCodexRoot: defaultCodexRoot, after: history.cutoff)
+            if let quota = latestLog?.completeQuota(for: account) {
+                return result(quota: quota, source: .codexSessionLog, note: "From latest local session", partial: partial)
             }
 
-            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            return ProviderFetchResult(
-                provider: .codex,
-                accountID: accountID,
-                accountLabel: accountLabel,
-                quota: nil,
-                source: .unavailable,
-                elapsedMs: ms,
-                note: preferences.credentialUseAllowed ? "Install Codex CLI (`codex login`)" : "No local Codex quota log found"
-            )
+            // Rollouts do not identify the provider login, so keep readings from one source.
+            if let partial = partial ?? latestLog?.partialQuota(profile: profile, source: .codexSessionLog) {
+                return result(quota: nil, source: partial.source, note: "One Codex quota window is unavailable", partial: partial)
+            }
+
+            let note = preferences.credentialUseAllowed ? "Install Codex CLI (`codex login`)" : "No local Codex quota log found"
+            return result(quota: nil, source: .unavailable, note: note)
         }.value
+    }
+
+    private struct QuotaReading {
+        let session: QuotaWindowMetrics?
+        let weekly: QuotaWindowMetrics?
+        let observedAt: Date
+
+        func completeQuota(for account: ProviderAccount) -> ProviderQuota? {
+            guard let session, session.windowMinutes == 300, let weekly else { return nil }
+            return ProviderQuota(provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
+                                 session: session, weekly: weekly, updatedAt: observedAt)
+        }
+
+        func partialQuota(profile: ResetProfileKey, source: ProviderDataSource) -> ProviderPartialQuota {
+            ProviderPartialQuota(profile: profile, session: session, weekly: weekly, observedAt: observedAt, source: source)
+        }
+    }
+
+    private static func makeCodexQuotaReading(
+        _ limits: ResetCodexReader.Limits, observedAt: Date, now: Date
+    ) -> QuotaReading? {
+        guard QuotaWindowMetrics.isValidEpoch(observedAt.timeIntervalSince1970, at: now) else { return nil }
+        var session: QuotaWindowMetrics?
+        var weekly: QuotaWindowMetrics?
+        for (kind, window) in limits.windows {
+            switch kind {
+            case .session: session = makeCodexWindow(label: "Session", window: window, now: now)
+            case .monthly: session = makeCodexWindow(label: "Monthly", window: window, now: now)
+            case .weekly: weekly = makeCodexWindow(label: "Weekly", window: window, now: now)
+            }
+        }
+        guard session != nil || weekly != nil else { return nil }
+        return QuotaReading(session: session, weekly: weekly, observedAt: observedAt)
     }
 
     private static func makeCodexWindow(
         label: String,
-        shortWindow: String,
-        defaultMins: Int,
-        used: Double?,
-        mins: Int?,
-        resetsEpoch: Double?,
+        window: ResetCodexReader.Window?,
         now: Date
     ) -> QuotaWindowMetrics? {
-        let left = max(0, min(100, 100.0 - (used ?? 0)))
-        let windowMins = mins ?? defaultMins
+        guard let window, let used = window.usedPercent, (0...100).contains(used),
+              let windowMins = window.windowDurationMins else { return nil }
+        let resetsEpoch = window.resetsAt
         guard QuotaWindowMetrics.hasValidTiming(windowMinutes: windowMins, resetEpoch: resetsEpoch, at: now) else {
             logger.warning("Skipping invalid Codex quota timing.")
             return nil
+        }
+        let shortWindow: String
+        if windowMins.isMultiple(of: 1440) {
+            shortWindow = "\(windowMins / 1440)d"
+        } else if windowMins.isMultiple(of: 60) {
+            shortWindow = "\(windowMins / 60)h"
+        } else {
+            shortWindow = "\(windowMins)m"
         }
         return QuotaWindowMetrics.make(
             label: label,
             shortWindow: shortWindow,
             windowMinutes: windowMins,
-            leftPercent: left,
+            leftPercent: 100 - used,
             resetsAt: resetsEpoch.map { Date(timeIntervalSince1970: $0) },
             now: now
         )
     }
 
     private struct RolloutEvent: Decodable {
+        let timestamp: String?
         let payload: Payload?
+
+        func observationTime(at now: Date) -> Date? {
+            guard let timestamp, timestamp.utf8.count <= 64,
+                  let match = timestamp.wholeMatch(of: #/([0-9]{4})-([0-9]{2})-([0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])/#),
+                  DateComponents(year: Int(match.1), month: Int(match.2), day: Int(match.3))
+                    .isValidDate(in: Calendar(identifier: .gregorian)),
+                  let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: match.4 != nil).parse(timestamp),
+                  date <= now else { return nil }
+            return date
+        }
+
         struct Payload: Decodable {
-            let rate_limits: Limits?
-        }
-        struct Limits: Decodable {
-            let primary: Win?
-            let secondary: Win?
-        }
-        struct Win: Decodable {
-            let used_percent: Double?
-            let window_minutes: Int?
-            let resets_at: Double?
+            let rateLimits: ResetCodexReader.Limits?
         }
     }
 
     private static func parseLatestCodexSessionLog(
         now: Date,
         account: ProviderAccount,
-        maxAgeSeconds: TimeInterval? = nil,
-        recentDaysOnly: Bool = false
-    ) -> ProviderQuota? {
-        let codexRoot = account.expandedConfigDirectoryURL
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+        defaultCodexRoot: URL,
+        recentDaysOnly: Bool = false,
+        after cutoff: Date? = nil
+    ) -> QuotaReading? {
+        guard missingCodexConfig(for: account) == nil else { return nil }
+        let codexRoot = account.expandedConfigDirectoryURL ?? defaultCodexRoot
         let sessionsRoot = codexRoot.appendingPathComponent("sessions", isDirectory: true)
 
         let roots: [URL]
@@ -1612,43 +1966,20 @@ public enum StandaloneQuotaFetcher {
               let text = String(data: file.data, encoding: .utf8) else {
             return nil
         }
-        if let maxAgeSeconds {
-            let age = now.timeIntervalSince(newestDate)
-            guard age >= 0, age <= maxAgeSeconds else { return nil }
-        }
-
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
         for line in text.split(separator: "\n").reversed() {
-            guard line.contains("\"rate_limits\""),
-                  let lineData = line.data(using: .utf8) else { continue }
-            guard let ev = try? JSONDecoder().decode(RolloutEvent.self, from: lineData) else {
+            guard line.contains("\"rate_limits\""), let lineData = line.data(using: .utf8) else { continue }
+            guard let event = try? decoder.decode(RolloutEvent.self, from: lineData) else {
                 logger.warning("Skipping malformed Codex quota entry in local session log.")
                 continue
             }
-            // Codex also logs entries with no limits at all; those are not "100% left".
-            guard let limits = ev.payload?.rate_limits,
-                  limits.primary?.used_percent != nil || limits.secondary?.used_percent != nil else { continue }
-            guard let session = makeCodexWindow(
-                label: "Session", shortWindow: "5h", defaultMins: 300,
-                used: limits.primary?.used_percent,
-                mins: limits.primary?.window_minutes,
-                resetsEpoch: limits.primary?.resets_at,
-                now: now
-            ),
-            let weekly = makeCodexWindow(
-                label: "Weekly", shortWindow: "7d", defaultMins: 10080,
-                used: limits.secondary?.used_percent,
-                mins: limits.secondary?.window_minutes,
-                resetsEpoch: limits.secondary?.resets_at,
-                now: now
-            ) else { continue }
-            return ProviderQuota(
-                provider: .codex,
-                accountID: account.id,
-                accountLabel: account.isDefault ? nil : account.displayName,
-                session: session,
-                weekly: weekly,
-                updatedAt: newestDate
-            )
+            // The file may have received unrelated events since the quota was observed.
+            if let limits = event.payload?.rateLimits, let observedAt = event.observationTime(at: now),
+               cutoff.map({ observedAt > $0 }) ?? true,
+               let reading = makeCodexQuotaReading(limits, observedAt: observedAt, now: now) {
+                return reading
+            }
         }
         return nil
     }
@@ -1779,11 +2110,58 @@ public enum StandaloneQuotaFetcher {
     static let claudeUsageInterval: TimeInterval = 10 * 60
     private static let claudeUsageAttemptPrefix = "agentpace.claudeUsage.lastAttempt."
 
-    /// Records failures as well as successes, so a signed-out account is not retried on every sync.
-    private static func claimClaudeUsageAttempt(accountID: String, force: Bool, now: Date) -> Bool {
-        let key = claudeUsageAttemptPrefix + accountID
-        let elapsed = now.timeIntervalSince1970 - UserDefaults.standard.double(forKey: key)
-        guard force || elapsed < 0 || elapsed >= claudeUsageInterval else { return false }
+    struct ClaudeSources {
+        let localCache: URL?
+        let credentialFile: URL?
+        let permitsPrimaryKeychain: Bool
+
+        init(account: ProviderAccount, homeDirectory: URL) {
+            if let config = account.expandedConfigDirectoryURL {
+                localCache = config.appendingPathComponent("agentpace/claude-usage.json")
+                credentialFile = config.appendingPathComponent(".credentials.json")
+                permitsPrimaryKeychain = false
+            } else if account.isDefault {
+                localCache = homeDirectory.appendingPathComponent(".config/agentpace/claude-usage.json")
+                credentialFile = homeDirectory.appendingPathComponent(".claude/.credentials.json")
+                permitsPrimaryKeychain = true
+            } else {
+                localCache = nil
+                credentialFile = nil
+                permitsPrimaryKeychain = false
+            }
+        }
+    }
+
+    struct ClaudeUsageThrottle {
+        private var scopedAttempts: [ResetProfileKey: Date] = [:]
+
+        mutating func claim(
+            profile: ResetProfileKey, persistedAttempt: Date, bypassIDThrottle: Bool, force: Bool, now: Date
+        ) -> Bool {
+            let recent = 0..<StandaloneQuotaFetcher.claudeUsageInterval
+            scopedAttempts = scopedAttempts.filter { recent.contains(now.timeIntervalSince($0.value)) }
+            let recentlyAttempted = scopedAttempts[profile] != nil
+                || (!bypassIDThrottle && recent.contains(now.timeIntervalSince(persistedAttempt)))
+            guard !recentlyAttempted || (force && !bypassIDThrottle) else { return false }
+            scopedAttempts[profile] = now
+            return true
+        }
+    }
+
+    private static let claudeUsageLock = NSLock()
+    private static var claudeUsageThrottle = ClaudeUsageThrottle()
+
+    /// A remapped account can bypass the old ID's timestamp once per profile and interval.
+    private static func claimClaudeUsageAttempt(
+        account: ProviderAccount, bypassIDThrottle: Bool, force: Bool, now: Date
+    ) -> Bool {
+        guard let profile = ResetProfileKey(account: account) else { return false }
+        let key = claudeUsageAttemptPrefix + account.id
+        claudeUsageLock.lock()
+        defer { claudeUsageLock.unlock() }
+        let persisted = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: key))
+        guard claudeUsageThrottle.claim(profile: profile, persistedAttempt: persisted,
+                                        bypassIDThrottle: bypassIDThrottle, force: force, now: now) else { return false }
         UserDefaults.standard.set(now.timeIntervalSince1970, forKey: key)
         return true
     }
@@ -1903,30 +2281,26 @@ public enum StandaloneQuotaFetcher {
         now: Date = Date(),
         forceRefresh: Bool = false
     ) async -> ProviderFetchResult {
+        await fetchClaude(account: account, preferences: preferences, now: now, forceRefresh: forceRefresh,
+                          excludesCachedQuota: false)
+    }
+
+    private static func fetchClaude(
+        account: ProviderAccount, preferences: FetchPreferences, now: Date, forceRefresh: Bool,
+        excludesCachedQuota: Bool
+    ) async -> ProviderFetchResult {
+        let sources = ClaudeSources(account: account, homeDirectory: FileManager.default.homeDirectoryForCurrentUser)
         let start = CFAbsoluteTimeGetCurrent()
         let accountID = account.id
         let accountLabel = account.isDefault ? nil : account.displayName
 
         // 1. Zero-credential local statusline cache (`~/.config/agentpace/claude-usage.json`) if fresh (<10 min)
-        if let cached = loadClaudeLocalCache(account: account, now: now) {
-            if cached.hasValidTiming(at: now) {
-                let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-                return ProviderFetchResult(
-                    provider: .claude,
-                    accountID: accountID,
-                    accountLabel: accountLabel,
-                    quota: cached,
-                    source: .claudeLocalCache,
-                    elapsedMs: ms,
-                    note: nil
-                )
-            }
-            logger.warning("Skipping invalid Claude usage cache timing.")
-        }
+        if let cached = claudeStatusLineResult(account: account, sources: sources, now: now, lastKnown: false,
+                                              startedAt: start) { return cached }
 
         // 2. Claude Code's own usage report, which works however the user runs Claude Code.
-        if preferences.credentialUseAllowed,
-           claimClaudeUsageAttempt(accountID: accountID, force: forceRefresh, now: now),
+        if preferences.credentialUseAllowed, sources.credentialFile != nil,
+           claimClaudeUsageAttempt(account: account, bypassIDThrottle: excludesCachedQuota, force: forceRefresh, now: now),
            let quota = await fetchClaudeCodeUsage(account: account, now: now) {
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
             return ProviderFetchResult(
@@ -1943,39 +2317,18 @@ public enum StandaloneQuotaFetcher {
         // 3. Direct Anthropic OAuth Usage API (strict TLS 1.3, ephemeral session, no redirects)
         // Reads from local ~/.claude/.credentials.json (or the account's config dir), or native macOS Keychain for the primary account.
         let keychainToken: () -> String? = {
-            account.isDefault ? readClaudeOAuthTokenFromKeychain(preferences: preferences) : nil
+            sources.permitsPrimaryKeychain ? readClaudeOAuthTokenFromKeychain(preferences: preferences) : nil
         }
         if preferences.effectiveClaudeOAuth,
-           let token = readClaudeOAuthTokenFromLocalFile(account: account) ?? keychainToken(),
-           let quota = await fetchClaudeOAuthAPI(accessToken: token, account: account, now: now) {
-            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            return ProviderFetchResult(
-                provider: .claude,
-                accountID: accountID,
-                accountLabel: accountLabel,
-                quota: quota,
-                source: .claudeOAuthAPI,
-                elapsedMs: ms,
-                note: nil
-            )
+           let token = readClaudeOAuthTokenFromLocalFile(at: sources.credentialFile) ?? keychainToken(),
+           let reading = await fetchClaudeOAuthAPI(accessToken: token, now: now) {
+            return claudeResult(reading, account: account, source: .claudeOAuthAPI, startedAt: start)
         }
 
         // 4. Nothing newer is available right now, so the account
         // keeps its last known values until the weekly window resets.
-        if let lastKnown = loadClaudeLocalCache(account: account, now: now, maxAge: 7 * 86_400),
-           lastKnown.hasValidTiming(at: now),
-           let weeklyReset = lastKnown.weekly.resetsAt, weeklyReset > now {
-            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            return ProviderFetchResult(
-                provider: .claude,
-                accountID: accountID,
-                accountLabel: accountLabel,
-                quota: lastKnown,
-                source: .claudeLocalCache,
-                elapsedMs: ms,
-                note: "Last known Claude Code values"
-            )
-        }
+        if let cached = claudeStatusLineResult(account: account, sources: sources, now: now, lastKnown: true,
+                                              startedAt: start) { return cached }
 
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
         return ProviderFetchResult(
@@ -1985,15 +2338,35 @@ public enum StandaloneQuotaFetcher {
             quota: nil,
             source: .unavailable,
             elapsedMs: ms,
-            note: preferences.effectiveClaudeOAuth ? "Click Authorize Claude Keychain in Settings" : "No fresh Claude usage cache found"
+            note: preferences.effectiveClaudeOAuth && sources.permitsPrimaryKeychain
+                ? "Click Authorize Claude Keychain in Settings" : "No fresh Claude usage cache found"
         )
     }
 
-    private static func readClaudeOAuthTokenFromLocalFile(account: ProviderAccount) -> String? {
-        let claudeRoot = account.expandedConfigDirectoryURL
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude", isDirectory: true)
-        let url = claudeRoot.appendingPathComponent(".credentials.json")
-        guard let file = SecureFile.read(at: url, maxBytes: 65_536, policy: .ownerOnlyFile),
+    static func claudeStatusLineResult(
+        account: ProviderAccount, sources: ClaudeSources, now: Date, lastKnown: Bool, startedAt: CFAbsoluteTime? = nil
+    ) -> ProviderFetchResult? {
+        let start = startedAt ?? CFAbsoluteTimeGetCurrent()
+        guard let reading = loadClaudeLocalCache(at: sources.localCache, now: now,
+                                                maxAge: lastKnown ? 7 * 86_400 : claudeUsageInterval),
+              !lastKnown || reading.weekly?.resetsAt.map({ $0 > now }) == true else { return nil }
+        return claudeResult(reading, account: account, source: .claudeLocalCache, startedAt: start,
+                            note: lastKnown ? "Last known Claude Code values" : nil)
+    }
+
+    private static func claudeResult(_ reading: QuotaReading, account: ProviderAccount, source: ProviderDataSource,
+                                     startedAt: CFAbsoluteTime, note: String? = nil) -> ProviderFetchResult {
+        var result = ProviderFetchResult(provider: .claude, accountID: account.id,
+            accountLabel: account.isDefault ? nil : account.displayName, quota: reading.completeQuota(for: account),
+            source: source, elapsedMs: (CFAbsoluteTimeGetCurrent() - startedAt) * 1000, note: note)
+        if result.quota == nil, let profile = ResetProfileKey(account: account) {
+            result.claudePartialQuota = reading.partialQuota(profile: profile, source: source)
+        }
+        return result
+    }
+
+    private static func readClaudeOAuthTokenFromLocalFile(at url: URL?) -> String? {
+        guard let url, let file = SecureFile.read(at: url, maxBytes: 65_536, policy: .ownerOnlyFile),
               let env = try? JSONDecoder().decode(ClaudeKeychainEnvelope.self, from: file.data),
               let tok = env.claudeAiOauth?.accessToken, !tok.isEmpty else {
             return nil
@@ -2002,47 +2375,17 @@ public enum StandaloneQuotaFetcher {
     }
 
     private static func loadClaudeLocalCache(
-        account: ProviderAccount,
+        at url: URL?,
         now: Date,
         maxAge: TimeInterval = claudeUsageInterval
-    ) -> ProviderQuota? {
-        let url: URL
-        if account.isDefault {
-            url = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".config/agentpace/claude-usage.json")
-        } else if let dir = account.expandedConfigDirectoryURL {
-            url = dir.appendingPathComponent("agentpace/claude-usage.json")
-        } else {
-            return nil
-        }
-        guard let file = SecureFile.read(at: url, maxBytes: 65_536) else { return nil }
+    ) -> QuotaReading? {
+        guard let url, let file = SecureFile.read(at: url, maxBytes: 65_536) else { return nil }
         let age = now.timeIntervalSince(file.modificationDate)
         guard age >= 0, age < maxAge,
-              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: file.data),
-              let quota = makeClaudeQuota(from: decoded, account: account, updatedAt: file.modificationDate, now: now) else {
+              let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: file.data) else {
             return nil
         }
-        return ProviderQuota(
-            provider: quota.provider,
-            accountID: quota.accountID,
-            accountLabel: quota.accountLabel,
-            session: clearedIfReset(quota.session, now: now),
-            weekly: quota.weekly,
-            updatedAt: quota.updatedAt
-        )
-    }
-
-    /// A cached window whose reset time has passed starts over unused.
-    private static func clearedIfReset(_ window: QuotaWindowMetrics, now: Date) -> QuotaWindowMetrics {
-        guard let resetsAt = window.resetsAt, resetsAt <= now else { return window }
-        return QuotaWindowMetrics.make(
-            label: window.label,
-            shortWindow: window.shortWindow,
-            windowMinutes: window.windowMinutes,
-            leftPercent: 100,
-            resetsAt: nil,
-            now: now
-        )
+        return makeClaudeQuota(from: decoded, updatedAt: file.modificationDate, now: now)
     }
 
     public static func authorizeClaudeKeychain(preferences: FetchPreferences) {
@@ -2085,7 +2428,7 @@ public enum StandaloneQuotaFetcher {
         return nil
     }
 
-    private static func fetchClaudeOAuthAPI(accessToken: String, account: ProviderAccount, now: Date) async -> ProviderQuota? {
+    private static func fetchClaudeOAuthAPI(accessToken: String, now: Date) async -> QuotaReading? {
         guard let url = URL(string: "https://api.anthropic.com/api/oauth/usage"),
               url.scheme == "https",
               url.host == "api.anthropic.com" else {
@@ -2105,38 +2448,36 @@ public enum StandaloneQuotaFetcher {
               let decoded = try? JSONDecoder().decode(ClaudeOAuthUsageResponse.self, from: response.data) else {
             return nil
         }
-        return makeClaudeQuota(from: decoded, account: account, updatedAt: now, now: now)
+        return makeClaudeQuota(from: decoded, updatedAt: now, now: now)
     }
 
     private static func makeClaudeQuota(
         from decoded: ClaudeOAuthUsageResponse,
-        account: ProviderAccount,
         updatedAt: Date,
         now: Date
-    ) -> ProviderQuota? {
-        guard decoded.five_hour != nil || decoded.seven_day != nil else { return nil }
+    ) -> QuotaReading? {
+        guard QuotaWindowMetrics.isValidEpoch(updatedAt.timeIntervalSince1970, at: now) else { return nil }
 
-        func build(label: String, shortWindow: String, mins: Int, bucket: ClaudeOAuthUsageResponse.Bucket?) -> QuotaWindowMetrics {
-            let used = bucket?.utilization ?? 0
+        func build(label: String, shortWindow: String, mins: Int, bucket: ClaudeOAuthUsageResponse.Bucket?) -> QuotaWindowMetrics? {
+            guard let bucket, let used = bucket.utilization else { return nil }
             let left = max(0, min(100, 100.0 - used))
+            let resetsAt = bucket.resets_at.flatMap(parseISO8601Date)
+            guard QuotaWindowMetrics.hasValidTiming(windowMinutes: mins, resetEpoch: resetsAt?.timeIntervalSince1970,
+                                                    at: now) else { return nil }
             return QuotaWindowMetrics.make(
                 label: label,
                 shortWindow: shortWindow,
                 windowMinutes: mins,
                 leftPercent: left,
-                resetsAt: bucket?.resets_at.flatMap(parseISO8601Date),
+                resetsAt: resetsAt,
                 now: now
             )
         }
 
-        return ProviderQuota(
-            provider: .claude,
-            accountID: account.id,
-            accountLabel: account.isDefault ? nil : account.displayName,
-            session: build(label: "Session", shortWindow: "5h", mins: 300, bucket: decoded.five_hour),
-            weekly: build(label: "Weekly", shortWindow: "7d", mins: 10080, bucket: decoded.seven_day),
-            updatedAt: updatedAt
-        )
+        let session = build(label: "Session", shortWindow: "5h", mins: 300, bucket: decoded.five_hour)
+        let weekly = build(label: "Weekly", shortWindow: "7d", mins: 10080, bucket: decoded.seven_day)
+        guard session != nil || weekly != nil else { return nil }
+        return QuotaReading(session: session, weekly: weekly, observedAt: updatedAt)
     }
 
     private static func parseISO8601Date(_ str: String) -> Date? {

@@ -12,6 +12,13 @@
 		AA0100030000000000000001 /* SnapshotStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100030000000000000001 /* SnapshotStore.swift */; };
 		AA0100040000000000000001 /* WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100040000000000000001 /* WidgetViews.swift */; };
 		AA0100090000000000000001 /* StandaloneFetchers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100130000000000000001 /* StandaloneFetchers.swift */; };
+		AA0100440000000000000001 /* ResetEvidence.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100440000000000000001 /* ResetEvidence.swift */; };
+		AA0100450000000000000001 /* ResetHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100450000000000000001 /* ResetHistoryStore.swift */; };
+		AA0100460000000000000001 /* ResetCodexReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100460000000000000001 /* ResetCodexReader.swift */; };
+		AA0100470000000000000001 /* ResetForecastHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100470000000000000001 /* ResetForecastHistory.swift */; };
+		AA0100480000000000000001 /* ResetForecast.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100480000000000000001 /* ResetForecast.swift */; };
+		AA0100490000000000000001 /* ResetAdvice.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100490000000000000001 /* ResetAdvice.swift */; };
+		AA0100500000000000000001 /* StudioResets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100500000000000000001 /* StudioResets.swift */; };
 		AA0100160000000000000001 /* AgentPaceServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100250000000000000001 /* AgentPaceServices.swift */; };
 		AA0100170000000000000001 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100270000000000000001 /* AppUpdates.swift */; };
 		AA0100180000000000000001 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100280000000000000001 /* Onboarding.swift */; };
@@ -126,6 +133,13 @@
 
 /* Begin PBXFileReference section */
 		BB0100010000000000000001 /* AgentPaceApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceApp.swift; sourceTree = "<group>"; };
+		BB0100440000000000000001 /* ResetEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetEvidence.swift; sourceTree = "<group>"; };
+		BB0100450000000000000001 /* ResetHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetHistoryStore.swift; sourceTree = "<group>"; };
+		BB0100460000000000000001 /* ResetCodexReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetCodexReader.swift; sourceTree = "<group>"; };
+		BB0100470000000000000001 /* ResetForecastHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetForecastHistory.swift; sourceTree = "<group>"; };
+		BB0100480000000000000001 /* ResetForecast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetForecast.swift; sourceTree = "<group>"; };
+		BB0100490000000000000001 /* ResetAdvice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetAdvice.swift; sourceTree = "<group>"; };
+		BB0100500000000000000001 /* StudioResets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/StudioResets.swift; sourceTree = "<group>"; };
 		BB0100250000000000000001 /* AgentPaceServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceServices.swift; sourceTree = "<group>"; };
 		BB0100270000000000000001 /* AppUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppUpdates.swift; sourceTree = "<group>"; };
 		BB0100280000000000000001 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Onboarding.swift; sourceTree = "<group>"; };
@@ -184,6 +198,13 @@
 			isa = PBXGroup;
 			children = (
 				BB0100010000000000000001 /* AgentPaceApp.swift */,
+				BB0100440000000000000001 /* ResetEvidence.swift */,
+				BB0100450000000000000001 /* ResetHistoryStore.swift */,
+				BB0100460000000000000001 /* ResetCodexReader.swift */,
+				BB0100470000000000000001 /* ResetForecastHistory.swift */,
+				BB0100480000000000000001 /* ResetForecast.swift */,
+				BB0100490000000000000001 /* ResetAdvice.swift */,
+				BB0100500000000000000001 /* StudioResets.swift */,
 				BB0100250000000000000001 /* AgentPaceServices.swift */,
 				BB0100270000000000000001 /* AppUpdates.swift */,
 				BB0100280000000000000001 /* Onboarding.swift */,
@@ -414,6 +435,13 @@
 				AA0100030000000000000001 /* SnapshotStore.swift in Sources */,
 				AA0100040000000000000001 /* WidgetViews.swift in Sources */,
 				AA0100090000000000000001 /* StandaloneFetchers.swift in Sources */,
+				AA0100440000000000000001 /* ResetEvidence.swift in Sources */,
+				AA0100450000000000000001 /* ResetHistoryStore.swift in Sources */,
+				AA0100460000000000000001 /* ResetCodexReader.swift in Sources */,
+				AA0100470000000000000001 /* ResetForecastHistory.swift in Sources */,
+				AA0100480000000000000001 /* ResetForecast.swift in Sources */,
+				AA0100490000000000000001 /* ResetAdvice.swift in Sources */,
+				AA0100500000000000000001 /* StudioResets.swift in Sources */,
 				AA0100160000000000000001 /* AgentPaceServices.swift in Sources */,
 				AA0100170000000000000001 /* AppUpdates.swift in Sources */,
 				AA0100180000000000000001 /* Onboarding.swift in Sources */,

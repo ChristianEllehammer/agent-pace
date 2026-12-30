@@ -342,7 +342,9 @@ extension StudioViewModel {
         }
         let customIDs = liveSnapshot.customProviders.map(\.id)
         let ids = Set(accounts.map(\.id) + customIDs)
-        let readings = liveSnapshot.providers.filter { ids.contains($0.key) }
+        let readings = liveSnapshot.providers.filter {
+            ids.contains($0.key) && !quotaAccountsAwaitingProfileReading.contains($0.key) && !studioQuotaWasSuperseded($0.value)
+        }
         let value = PaceSnapshot(
             generatedAt: liveSnapshot.generatedAt,
             providers: readings,

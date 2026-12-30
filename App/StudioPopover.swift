@@ -1,6 +1,27 @@
 import SwiftUI
 import AppKit
 
+enum PopoverQuotaReading {
+    case current(QuotaWindowMetrics)
+    case saved(QuotaWindowMetrics, Date)
+    case unavailable
+
+    init(quota: StudioAccountQuota?, window: ResetWindow, at now: Date) {
+        guard let quota else {
+            self = .unavailable
+            return
+        }
+        if let current = quota.currentMetric(for: window, at: now) {
+            self = .current(current)
+        } else if let metric = quota.metric(for: window), quota.isKnown(metric, at: now),
+                  let observedAt = quota.observedAt {
+            self = .saved(metric, observedAt)
+        } else {
+            self = .unavailable
+        }
+    }
+}
+
 struct MenuBarPopoverView: View {
     @ObservedObject var model: StudioViewModel
     let close: () -> Void
@@ -80,22 +101,24 @@ struct MenuBarPopoverView: View {
     }
 
     private var list: some View {
-        let snapshot = model.studioSnapshot
+        let rows = accounts.map { (account: $0, quota: StudioAccountQuota(account: $0, model: model)) }
+        let hasMonthly = rows.contains { $0.quota?.windows.contains(.monthly) == true }
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("Account")
                     .padding(.leading, model.displaySettings.showProviderIcons ? 24 : 0)
                     .frame(width: 112, alignment: .leading)
-                Text("Session").frame(maxWidth: .infinity, alignment: .leading)
+                Text(hasMonthly ? "Session / Monthly" : "Session").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Weekly").frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.system(size: 10.5, weight: .medium)).foregroundStyle(StudioTheme.sub)
             .padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 5)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(accounts.enumerated()), id: \.element.id) { index, a in
+                    ForEach(Array(rows.enumerated()), id: \.element.account.id) { index, row in
+                        let a = row.account
                         Button { accountID = a.id; single = true } label: {
-                            accountRow(a, snapshot.quota(forAccountID: a.id))
+                            accountRow(a, row.quota)
                         }.buttonStyle(.plain).onHover { hover = $0 ? a.id : nil }
                         if index < accounts.count - 1 { StudioRule().padding(.leading, 6) }
                     }
@@ -105,7 +128,7 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func accountRow(_ a: ProviderAccount, _ q: ProviderQuota?) -> some View {
+    private func accountRow(_ a: ProviderAccount, _ q: StudioAccountQuota?) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 if model.displaySettings.showProviderIcons { ProviderIconView(provider: a.provider, size: 18) }
@@ -116,8 +139,8 @@ struct MenuBarPopoverView: View {
                 }
             }.frame(width: 112, alignment: .leading)
             if let q {
-                window(q.session)
-                window(q.weekly)
+                listReading(q, window: q.windows.contains(.monthly) ? .monthly : .session)
+                listReading(q, window: .weekly)
             } else {
                 Text("No snapshot yet").font(.system(size: 11.5)).foregroundStyle(StudioTheme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,7 +152,44 @@ struct MenuBarPopoverView: View {
         .contentShape(Rectangle())
     }
 
-    private func window(_ metric: QuotaWindowMetrics) -> some View {
+    private func balance(_ metric: QuotaWindowMetrics) -> Int {
+        metric.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
+    }
+
+    private var balanceUnit: String { model.displaySettings.showUsedPercent ? "used" : "left" }
+
+    @ViewBuilder private func listReading(_ quota: StudioAccountQuota, window: ResetWindow) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            switch PopoverQuotaReading(quota: quota, window: window, at: model.clockNow) {
+            case .current(let metric):
+                if window == .monthly {
+                    Text(window.studioTitle).font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
+                }
+                currentRow(metric)
+            case .saved(let metric, let checkedAt):
+                let title = window == .monthly ? window.studioTitle : metric.label
+                VStack(alignment: .leading, spacing: 1) {
+                    if window == .monthly {
+                        Text(title).font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(balance(metric))%").font(.system(size: 12, weight: .semibold))
+                        Text("Saved").font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
+                    }
+                    Text(checkedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                        .font(.system(size: 10)).foregroundStyle(StudioTheme.sub).minimumScaleFactor(0.8)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title), \(balance(metric)) percent \(balanceUnit), saved, checked \(StudioResetText.date(checkedAt))")
+            case .unavailable:
+                Text("—").font(.system(size: 12)).foregroundStyle(StudioTheme.sub)
+                    .accessibilityLabel(window.studioTitle + ", no current reading")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func currentRow(_ metric: QuotaWindowMetrics) -> some View {
         let settings = model.displaySettings
         let prefs = model.menuBarPrefs
         let delta = metric.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: model.clockNow, schedule: settings.paceSchedule)
@@ -146,7 +206,7 @@ struct MenuBarPopoverView: View {
                 Text(settings.resetTimeStyle == .clockOnly ? metric.resetClockString(from: model.clockNow, use24Hour: settings.use24HourClock) : metric.countdownString(from: model.clockNow))
                     .font(.system(size: 10)).foregroundStyle(StudioTheme.muted)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     @ViewBuilder private func detail(_ a: ProviderAccount) -> some View {
@@ -171,14 +231,11 @@ struct MenuBarPopoverView: View {
             .buttonStyle(.borderless).foregroundStyle(StudioTheme.sub).help("Open account in Studio")
         }
         .padding(.horizontal, 2).padding(.top, 4).padding(.bottom, 8)
-        if let q = model.studioSnapshot.quota(forAccountID: a.id) {
-            if model.isCached(q) {
-                Label("Showing saved readings", systemImage: "clock").font(.system(size: 11.5))
-                    .foregroundStyle(StudioTheme.sub).padding(.bottom, 6)
-            }
+        if let quota = StudioAccountQuota(account: a, model: model) {
             VStack(spacing: 8) {
-                QuotaCard(model: model, quota: q, weekly: false, detail: true, compact: true)
-                QuotaCard(model: model, quota: q, weekly: true, detail: true, compact: true)
+                ForEach(quota.windows, id: \.self) { window in
+                    detailReading(quota, window: window)
+                }
             }
         } else {
             SettingsCard("No snapshot yet") {
@@ -199,6 +256,42 @@ struct MenuBarPopoverView: View {
                 PopoverActionRow(title: "Status Page", systemImage: "checkmark.seal") { NSWorkspace.shared.open(url) }
             }
         }.padding(.top, 6)
+    }
+
+    @ViewBuilder private func detailReading(_ quota: StudioAccountQuota, window: ResetWindow) -> some View {
+        switch PopoverQuotaReading(quota: quota, window: window, at: model.clockNow) {
+        case .current(let metric):
+            QuotaCard(model: model, metric: metric, windowTitle: window == .monthly ? window.studioTitle : nil, compact: true)
+        case .saved(let metric, let checkedAt):
+            let title = "\(window == .monthly ? window.studioTitle : metric.label) · \(metric.shortWindow)"
+            let checkTime = StudioResetText.date(checkedAt)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(title).studioHeading(13)
+                    Spacer(minLength: 0)
+                    Text("Saved").font(.system(size: 11, weight: .medium)).foregroundStyle(StudioTheme.sub)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text("\(balance(metric))").font(.system(size: 22, weight: .semibold))
+                    Text("%").font(.system(size: 12, weight: .medium))
+                    Text(balanceUnit).font(.system(size: 11.5)).foregroundStyle(StudioTheme.sub).padding(.leading, 2)
+                }
+                Label("Checked \(checkTime)", systemImage: "clock")
+                    .font(.system(size: 11.5)).foregroundStyle(StudioTheme.sub)
+            }
+            .padding(12)
+            .studioPanel(radius: 10)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title), \(balance(metric)) percent \(balanceUnit), saved, checked \(checkTime)")
+        case .unavailable:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(window.studioTitle).studioHeading(13)
+                Text("No current reading").font(.system(size: 11.5)).foregroundStyle(StudioTheme.sub)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .studioPanel(radius: 10)
+        }
     }
 
     private func inspect(_ a: ProviderAccount) {
