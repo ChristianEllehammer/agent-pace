@@ -98,9 +98,59 @@ struct WidgetResetPlanTests {
         testAntigravityBucketClassification()
         testAntigravityFieldAliases()
         testWidgetStatusSettings()
+        testRectangularLockScreenHeaders()
+        testWeeklyPaceBadge()
         testCircularAccessibilityLabel()
 
         print("PASS widget reset planning")
+    }
+
+    private static func testRectangularLockScreenHeaders() {
+        let off = WidgetDisplaySettings()
+        var on = off
+        on.showColumnHeaders = true
+        var hiddenStyle = on
+        hiddenStyle.windowLabelStyle = .hidden
+
+        let session = window(left: 25, minutes: 300, seconds: 7200)
+        let weekly = window(left: 70, minutes: 10_080, seconds: 4 * 86_400)
+        let fresh = plan(session, weekly)
+        expect(fresh.hasCurrentPair, "the fresh fixture has both limits")
+        expect(fresh.windows.map { $0.rectangularRowLabels(settings: on).header } == ["5h", "7d"],
+               "enabled headers with the default label style name both windows")
+        expect(fresh.windows.allSatisfy { $0.rectangularRowLabels(settings: off).header == nil },
+               "turning off headers removes each row heading")
+        expect(fresh.windows.allSatisfy { $0.rectangularRowLabels(settings: hiddenStyle).header == nil },
+               "the hidden label style takes precedence over enabled headings")
+        for settings in [off, on, hiddenStyle] {
+            expect(fresh.windows.map { $0.rectangularRowLabels(settings: settings).accessibilityLabel }
+                   == ["Session, 25% left", "Weekly, 70% left"],
+                   "visual heading preferences do not remove window identity from spoken labels")
+        }
+
+        let partial = plan(window(left: 25, minutes: 300, seconds: nil), weekly)
+        var used = off
+        used.showUsedPercent = true
+        let undated = partial.windows[0].rectangularRowLabels(settings: used)
+        expect(undated.header == nil && undated.status == "75% used · Reset unknown"
+               && undated.accessibilityLabel == "Session, 75% used · Reset unknown",
+               "an undated row can show used percentage independently of headings")
+        expect(partial.windows[0].rectangularRowLabels(settings: on).header == "5h",
+               "an undated row still has a duration when headings are enabled")
+        expect(partial.compactGuidance(settings: used).hasPrefix("7d budget only"),
+               "the independent weekly budget retains its scope with headings off")
+
+        let unverified = plan(window(left: 100, minutes: 300, seconds: 7200), weekly).windows[0]
+        var hiddenPercent = hiddenStyle
+        hiddenPercent.showPercentageText = false
+        let noNumbers = unverified.rectangularRowLabels(settings: hiddenPercent)
+        expect(noNumbers.header == nil && noNumbers.status == "Limit unverified"
+               && noNumbers.accessibilityLabel == "Session, Limit unverified",
+               "an unverified amount stays hidden without losing the limit warning")
+        hiddenPercent.windowLabelStyle = off.windowLabelStyle
+        let headingOnly = unverified.rectangularRowLabels(settings: hiddenPercent)
+        expect(headingOnly.header == "5h" && headingOnly.accessibilityLabel == noNumbers.accessibilityLabel,
+               "turning on an unverified row heading does not reveal the amount")
     }
 
     private static func testWidgetStatusSettings() {
@@ -145,6 +195,74 @@ struct WidgetResetPlanTests {
                    && reading.status(settings: hiddenUsed, includeExhaustion: true) == hiddenStatus,
                    "\(reading.state): mobile plan hides amounts without losing status")
         }
+    }
+
+    private static func testWeeklyPaceBadge() {
+        let session = window(left: 5, minutes: 300, seconds: 7200)
+        let weekly = window(left: 35, minutes: 10_080, seconds: 4 * 86_400)
+        let current = plan(session, weekly)
+        var settings = WidgetDisplaySettings()
+        settings.paceSchedule = .calendar7
+        let budget = current.compactGuidance(settings: settings)
+        expect(budget.hasPrefix("5h budget"), "the weekly pace fixture has an independent session budget")
+
+        for showsHeaders in [false, true] {
+            for showsPace in [false, true] {
+                settings.showColumnHeaders = showsHeaders
+                settings.showPaceLabels = showsPace
+                expect((current.windows[1].rectangularRowLabels(settings: settings).header != nil) == showsHeaders,
+                       "pace labels do not change header visibility")
+                let badge = current.weeklyPaceBadge(settings: settings)
+                expect(badge?.text == (showsPace ? "Weekly · −22% over" : nil),
+                       "the weekly badge follows its own switch and names its window")
+                expect(current.compactGuidance(settings: settings) == budget, "pace labels do not change budget guidance")
+            }
+        }
+
+        settings.showProviderNames = false
+        settings.showPaceLabels = true
+        settings.showPercentageText = false
+        settings.showUsedPercent = true
+        settings.windowLabelStyle = .hidden
+        let hiddenNumbers = current.weeklyPaceBadge(settings: settings)
+        expect(hiddenNumbers?.text == "Weekly · Over pace" && hiddenNumbers?.status == .hot,
+               "hidden percentages still allow a scoped warning without revealing a number")
+        settings.showProviderNames = true
+        expect(current.weeklyPaceBadge(settings: settings)?.text == hiddenNumbers?.text,
+               "provider-name visibility does not change the weekly pace reading")
+
+        let depletedSession = window(left: 0, minutes: 300, seconds: 7200)
+        let depletedWeekly = window(left: 0, minutes: 10_080, seconds: 4 * 86_400)
+        let missingWeekly = window(left: 100, minutes: 10_080, seconds: nil)
+        let uncertainWeekly = window(left: 100, minutes: 10_080, seconds: 4 * 86_400)
+        let passedWeekly = window(left: 35, minutes: 10_080, seconds: 0)
+        let undatedWeekly = window(left: 35, minutes: 10_080, seconds: nil)
+        let uncertainSession = window(left: 100, minutes: 300, seconds: 7200)
+        let waiting = plan(depletedSession, weekly)
+        expect(waiting.compactGuidance(settings: settings).hasPrefix("5h used up"), "the waiting instruction remains visible")
+        for unavailable in [waiting, plan(session, depletedWeekly), plan(session, missingWeekly),
+                            plan(session, uncertainWeekly), plan(session, passedWeekly), plan(session, undatedWeekly),
+                            plan(uncertainSession, weekly), plan(session, weekly, observedAt: now.addingTimeInterval(-2701)),
+                            plan(session, weekly, observedAt: nil), QuotaResetPlan(quota: nil, now: now)] {
+            expect(unavailable.weeklyPaceBadge(settings: settings) == nil,
+                   "waiting or incomplete readings cannot produce a weekly pace badge: \(unavailable.headline)")
+        }
+
+        let observedAt = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 12))!
+        let scheduledSession = window(left: 5, minutes: 300, seconds: 7200, at: observedAt)
+        let scheduledWeekly = window(left: 57, minutes: 10_080, seconds: 4 * 86_400, at: observedAt)
+        let quota = ProviderQuota(provider: .codex, session: scheduledSession, weekly: scheduledWeekly, updatedAt: observedAt)
+        let scheduled = QuotaResetPlan(quota: quota, now: observedAt)
+        expect(scheduled.weeklyPaceBadge(settings: settings)?.text == "Weekly · On pace", "calendar days include the weekend")
+        settings.paceSchedule = .workdays5
+        expect(scheduled.weeklyPaceBadge(settings: settings)?.text == "Weekly · Under pace", "the badge uses the chosen workday schedule")
+
+        let borderline = window(left: 51.5, minutes: 10_080, seconds: 4 * 86_400, at: observedAt)
+        let borderlineQuota = ProviderQuota(provider: .codex, session: scheduledSession, weekly: borderline, updatedAt: observedAt)
+        let later = QuotaResetPlan(quota: borderlineQuota, now: observedAt.addingTimeInterval(44 * 60))
+        settings.paceSchedule = .calendar7
+        expect(later.weeklyPaceBadge(settings: settings)?.status == .hot,
+               "waiting without a new observation cannot make an overdue reading look on pace")
     }
 
     private static func testCircularAccessibilityLabel() {

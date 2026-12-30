@@ -690,6 +690,12 @@ struct QuotaResetPlan {
             return level
         }
 
+        func rectangularRowLabels(settings: WidgetDisplaySettings) -> (header: String?, status: String, accessibilityLabel: String) {
+            let header = settings.showColumnHeaders && settings.windowLabelStyle != .hidden ? shortName : nil
+            let status = self.status(settings: settings)
+            return (header, status, "\(name), \(status)")
+        }
+
         private func status(showPercentage: Bool, showUsed: Bool) -> String {
             if state == .unverified {
                 return showPercentage ? "100% reported · Check limit" : timingStatus
@@ -934,6 +940,16 @@ struct QuotaResetPlan {
             summary += "\(limit.name), \(limit.status(settings: settings)). "
         }
         return summary + guidance(settings: settings)
+    }
+
+    func weeklyPaceBadge(settings: WidgetDisplaySettings) -> (text: String, status: PaceStatus)? {
+        guard settings.showPaceLabels, hasCurrentPair, !windows.contains(where: \.exhausted) else { return nil }
+        let weekly = windows[1]
+        let schedule = settings.paceSchedule
+        let status = weekly.metrics.status(at: weekly.paceReferenceDate, schedule: schedule)
+        let pace = status == .hot && !settings.showPercentageText
+            ? "Over pace" : weekly.metrics.paceBadgeShort(at: weekly.paceReferenceDate, schedule: schedule)
+        return ("\(weekly.name) · \(pace)", status)
     }
 }
 
@@ -1757,9 +1773,8 @@ private struct AllAccountsStyle {
         return copy
     }
 
-    func advice(_ account: ProviderQuota, dense: Bool = false) -> some View {
-        let plan = QuotaResetPlan(quota: account, now: now)
-        return WidgetPlanLine(plan: plan, settings: settings, dense: dense)
+    func advice(_ plan: QuotaResetPlan, dense: Bool = false) -> some View {
+        WidgetPlanLine(plan: plan, settings: settings, dense: dense)
             .foregroundStyle(plan.limitingWindow?.exhausted == true ? palette.hotColor : palette.ink)
     }
 }
@@ -1841,7 +1856,7 @@ public struct CompactAllWidgetView: View {
                         .foregroundStyle(style.palette.ink)
                         .minimumScaleFactor(0.8)
                 }
-                style.advice(account, dense: true)
+                style.advice(QuotaResetPlan(quota: account, now: now), dense: true)
             }
             .lineLimit(1)
         }
@@ -1919,29 +1934,42 @@ public struct LargeAllWidgetView: View {
     }
 
     private func row(_ account: ProviderQuota, style: AllAccountsStyle) -> some View {
-        let s = style.settings
+        let plan = QuotaResetPlan(quota: account, now: now)
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                if s.showProviderIcons {
-                    ProviderIconView(provider: account.provider, size: 15)
+            if let badge = plan.weeklyPaceBadge(settings: style.settings) {
+                ViewThatFits(in: .horizontal) {
+                    header(account, plan: plan, style: style,
+                           badge: PacePillView(text: badge.text, status: badge.status, provider: account.provider, palette: style.palette))
+                    header(account, plan: plan, style: style)
                 }
-                if style.showsNames {
-                    Text(account.displayTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(style.palette.ink)
-                }
-                Spacer(minLength: 4)
-                style.advice(account)
-                    .layoutPriority(1)
+            } else {
+                header(account, plan: plan, style: style)
             }
-            .lineLimit(1)
 
             HStack(spacing: 14) {
-                let windows = QuotaResetPlan(quota: account, now: now).windows
-                column(windows[0], of: account, style: style)
-                column(windows[1], of: account, style: style)
+                column(plan.windows[0], of: account, style: style)
+                column(plan.windows[1], of: account, style: style)
             }
         }
+    }
+
+    private func header(_ account: ProviderQuota, plan: QuotaResetPlan, style: AllAccountsStyle,
+                        badge: PacePillView? = nil) -> some View {
+        HStack(spacing: 6) {
+            if style.settings.showProviderIcons {
+                ProviderIconView(provider: account.provider, size: 15)
+            }
+            if style.showsNames {
+                Text(account.displayTitle)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(style.palette.ink)
+            }
+            Spacer(minLength: 4)
+            style.advice(plan)
+                .layoutPriority(1)
+            if let badge { badge }
+        }
+        .lineLimit(1)
     }
 
     private func column(_ reading: QuotaResetPlan.Window, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
@@ -1987,12 +2015,7 @@ public struct LockScreenRectangularWidgetView: View {
     public var body: some View {
         let plan = QuotaResetPlan(quota: quota, now: now)
         VStack(alignment: .leading, spacing: 2) {
-            if settings.showProviderNames {
-                Text(quota.displayTitle)
-                    .font(.caption2.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
+            header(plan)
             ForEach(plan.windows.indices, id: \.self) { index in
                 lockRow(plan.windows[index])
             }
@@ -2002,16 +2025,47 @@ public struct LockScreenRectangularWidgetView: View {
         .accessibilityLabel(quota.displayTitle)
     }
 
+    @ViewBuilder
+    private func header(_ plan: QuotaResetPlan) -> some View {
+        if let badge = plan.weeklyPaceBadge(settings: settings) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    if settings.showProviderNames {
+                        providerTitle
+                        Spacer(minLength: 2)
+                    }
+                    Text(badge.text)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .opacity(0.85)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                if settings.showProviderNames { providerTitle }
+            }
+        } else if settings.showProviderNames {
+            providerTitle
+        }
+    }
+
+    private var providerTitle: some View {
+        Text(quota.displayTitle)
+            .font(.caption2.weight(.bold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
     private func lockRow(_ reading: QuotaResetPlan.Window) -> some View {
         let w = reading.metrics
         let pct = w.displayedPercent(showUsed: settings.showUsedPercent)
         let tgt = w.displayedTargetPercent(showUsed: settings.showUsedPercent, schedule: settings.paceSchedule, now: now)
-        let status = reading.status(settings: settings)
+        let labels = reading.rectangularRowLabels(settings: settings)
         return HStack(spacing: 5) {
-            Text(reading.shortName)
-                .font(.system(size: 9, weight: .semibold))
-                .opacity(0.8)
-                .frame(minWidth: 18, alignment: .leading)
+            if let header = labels.header {
+                Text(header)
+                    .font(.system(size: 9, weight: .semibold))
+                    .opacity(0.8)
+                    .frame(minWidth: 18, alignment: .leading)
+            }
             if reading.state == .current {
                 GeometryReader { geo in
                     let width = max(1, geo.size.width)
@@ -2035,14 +2089,14 @@ public struct LockScreenRectangularWidgetView: View {
                         .font(.system(size: 10, weight: .bold).monospacedDigit())
                 }
             } else {
-                Text(status)
+                Text(labels.status)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(reading.name), \(status)")
+        .accessibilityLabel(labels.accessibilityLabel)
     }
 }
 
