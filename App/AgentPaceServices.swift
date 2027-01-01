@@ -135,23 +135,27 @@ public struct GeneralPreferences: Codable, Sendable, Equatable, DefaultsStorable
     public var httpServerPort: Int
     /// Opt-in only. When enabled, update checks run on launch and once a day.
     public var autoCheckUpdates: Bool
+    /// Opt-in only. When enabled, Studio fetches public Codex reset signals from codex-reset.com.
+    public var codexPublicResetSignalsEnabled: Bool
 
     public init(
         refreshInterval: RefreshIntervalOption = .threeMinutes,
         lowPowerModeThrottle: Bool = true,
         httpServerEnabled: Bool = false,
         httpServerPort: Int = 8765,
-        autoCheckUpdates: Bool = false
+        autoCheckUpdates: Bool = false,
+        codexPublicResetSignalsEnabled: Bool = false
     ) {
         self.refreshInterval = refreshInterval
         self.lowPowerModeThrottle = lowPowerModeThrottle
         self.httpServerEnabled = httpServerEnabled
         self.httpServerPort = max(1024, min(65535, httpServerPort))
         self.autoCheckUpdates = autoCheckUpdates
+        self.codexPublicResetSignalsEnabled = codexPublicResetSignalsEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
-        case refreshInterval, lowPowerModeThrottle, httpServerEnabled, httpServerPort, autoCheckUpdates
+        case refreshInterval, lowPowerModeThrottle, httpServerEnabled, httpServerPort, autoCheckUpdates, codexPublicResetSignalsEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -162,6 +166,7 @@ public struct GeneralPreferences: Codable, Sendable, Equatable, DefaultsStorable
         let port = try container.decodeIfPresent(Int.self, forKey: .httpServerPort) ?? 8765
         httpServerPort = max(1024, min(65535, port))
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? false
+        codexPublicResetSignalsEnabled = try container.decodeIfPresent(Bool.self, forKey: .codexPublicResetSignalsEnabled) ?? false
     }
 
     public static let defaultsKey = "agentpace.generalPrefs.v1"

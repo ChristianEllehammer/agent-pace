@@ -59,6 +59,8 @@ enum OffscreenSnapshots {
       --demo-partial-codex  use the reset fixture with only a Weekly reading for primary Codex
       --demo-codex-go      use the reset fixture with a verified Go Monthly reading
       --demo-codex-pro-weekly  use the reset fixture with a verified Pro 200 Weekly reading
+      --demo-public-signals <off|quiet|signal|outage|error>
+                             set the Codex public reset signals card fixture
       --weekly             start Pacing snapshots on the Weekly window
     """
 
@@ -88,6 +90,7 @@ enum OffscreenSnapshots {
         var demoResetEvidence = false
         var staleResetCredits = false
         var codexFixture: CodexFixture = .standard
+        var publicSignalsFixture: String? = nil
         var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
@@ -139,6 +142,10 @@ enum OffscreenSnapshots {
             case "--demo-codex-pro-weekly":
                 demoResetEvidence = true
                 codexFixture = .proWeekly
+            case "--demo-public-signals":
+                index += 1
+                guard index < options.count else { return fail("--demo-public-signals requires a value") }
+                publicSignalsFixture = options[index].lowercased()
             case "--weekly":
                 startPacingWeekly = true
             default:
@@ -181,6 +188,27 @@ enum OffscreenSnapshots {
             catch { return fail("invalid synthetic reset evidence: \(error)") }
         } else if demoAccounts {
             addDemoAccounts(to: model, provider: .codex)
+        }
+        if let publicSignalsFixture {
+            switch publicSignalsFixture {
+            case "off", "disabled":
+                model.generalPrefs.codexPublicResetSignalsEnabled = false
+                model.codexPublicSignalState = .disabled
+            case "quiet":
+                model.generalPrefs.codexPublicResetSignalsEnabled = true
+                model.codexPublicSignalState = .loaded(CodexPublicSignalsClient.demoQuiet(now: model.clockNow))
+            case "signal", "banked":
+                model.generalPrefs.codexPublicResetSignalsEnabled = true
+                model.codexPublicSignalState = .loaded(CodexPublicSignalsClient.demoActiveSignal(now: model.clockNow))
+            case "outage", "degraded":
+                model.generalPrefs.codexPublicResetSignalsEnabled = true
+                model.codexPublicSignalState = .loaded(CodexPublicSignalsClient.demoOutage(now: model.clockNow))
+            case "error", "failed":
+                model.generalPrefs.codexPublicResetSignalsEnabled = true
+                model.codexPublicSignalState = .failed(message: "Couldn’t reach codex-reset.com.", previous: nil)
+            default:
+                return fail("unknown --demo-public-signals state: \(publicSignalsFixture)")
+            }
         }
         guard let surfaceView = makeView(
             for: surface,

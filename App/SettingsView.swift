@@ -591,9 +591,23 @@ struct GeneralSettingsPage: View {
                         get: { model.generalPrefs.autoCheckUpdates },
                         set: { enabled in
                             model.generalPrefs.autoCheckUpdates = enabled
+                            model.saveGeneralPrefs(reinstallAgentIfActive: false)
                             if enabled {
                                 Task { await model.runAutomaticUpdateCheck(ignoreThrottle: true) }
                             }
+                        }
+                    ))
+                }
+                SettingsDivider()
+                SettingsRow(
+                    title: "Codex public reset signals",
+                    description: "Show public Codex reset forecasts, Tibo announcements, and service status from codex-reset.com in Studio. Off by default; sends no account data.",
+                    targetID: "general-codex-public-signals"
+                ) {
+                    T3Switch(isOn: Binding(
+                        get: { model.generalPrefs.codexPublicResetSignalsEnabled },
+                        set: { enabled in
+                            model.setCodexPublicResetSignalsEnabled(enabled)
                         }
                     ))
                 }

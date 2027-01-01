@@ -53,6 +53,7 @@ enum ResetStudioTests {
             try checkLiveCopilotWindows()
             try checkStoredProviderInputs()
             try checkOpenRouterDailyCounts()
+            try checkCodexPublicResetSignals()
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("AgentPace-Studio-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -2961,5 +2962,164 @@ enum ResetStudioTests {
         let disk = try fixture.read(at: t(61))
         try check(!oldWrite && disk.quota(forAccountID: codex.id)?.weekly.leftPercent == 45,
                   "An obsolete completion cannot overwrite a newer disk snapshot, even with a forced save")
+    }
+
+    private static func checkCodexPublicResetSignals() throws {
+        // 1. Off by default and backward-compatible decoding.
+        let defaults = GeneralPreferences()
+        try check(!defaults.codexPublicResetSignalsEnabled, "Public Codex reset signals must be off by default")
+        let legacyJSON = Data(#"{"refreshInterval":180,"lowPowerModeThrottle":true,"httpServerEnabled":false,"httpServerPort":8765,"autoCheckUpdates":false}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(GeneralPreferences.self, from: legacyJSON)
+        try check(!decodedLegacy.codexPublicResetSignalsEnabled, "Legacy GeneralPreferences without the key must decode as off")
+
+        // 2. Strict external URL allowlist.
+        let allowed = [
+            "https://codex-reset.com/",
+            "https://codex-reset.com/banked-reset",
+            "https://codex-reset.com:443/timeline",
+            "https://x.com/thsottiaux/status/2138805081932001443"
+        ]
+        for raw in allowed {
+            guard let url = URL(string: raw) else { throw Failure(description: "Invalid test URL \(raw)") }
+            try check(CodexPublicSignalsClient.isAllowedExternalURL(url), "Expected allowed URL: \(raw)")
+        }
+        let blocked = [
+            "http://codex-reset.com/",
+            "https://codex-reset.com:8443/",
+            "https://user:pass@codex-reset.com/",
+            "https://evil.example/codex-reset.com",
+            "https://x.com/otheruser/status/12345",
+            "https://x.com/thsottiaux/status/not-digits",
+            "https://x.com/thsottiaux/",
+            "javascript:alert(1)"
+        ]
+        for raw in blocked {
+            if let url = URL(string: raw) {
+                try check(!CodexPublicSignalsClient.isAllowedExternalURL(url), "Expected rejected URL: \(raw)")
+            }
+        }
+
+        // 3. Realistic quiet baseline + operational status decoding.
+        let fetchedAt = ISO8601DateFormatter().date(from: "2027-01-01T23:00:00Z")!
+        let quietForecast = Data(#"""
+        {
+          "updated_at": "2027-01-01T22:58:51.432Z",
+          "confidence": "medium",
+          "last_reset_at": "2027-01-01T01:09:01.000Z",
+          "time_window": { "label": "11 PM - 2 AM", "timezone": "UTC" },
+          "context": { "state": "QUIET" },
+          "context_copy": { "en": "No new hint since Jan 1." },
+          "latest_alert": {
+            "kind": "reset",
+            "state": "confirmed",
+            "source_at": "2027-01-01T01:09:01.000Z",
+            "confirmed_at": "2027-01-01T01:10:43.000Z",
+            "summary": "Reset observed\tand confirmed\nby Tibo.",
+            "confirmation_url": "https://x.com/thsottiaux/status/2138805081932001443"
+          },
+          "reset_outlook": {
+            "updated_at": "2027-01-01T22:58:51.432Z",
+            "probabilities": {
+              "rounded_24h": 46,
+              "rounded_48h": 71,
+              "baseline_cap_24h": 46,
+              "baseline_cap_48h": 71
+            },
+            "last_opportunity": { "at": "2027-01-01T01:09:01.000Z", "types": ["global"] },
+            "pace": { "copy": { "en": { "chip": "pace ≈ every 1.5d" } } }
+          }
+        }
+        """#.utf8)
+        let operationalStatus = Data(#"""
+        {
+          "checked_at": "2027-01-01T22:51:01.817Z",
+          "current": {
+            "indicator": "none",
+            "description": "All Systems Operational",
+            "codex": "operational",
+            "degraded": false
+          }
+        }
+        """#.utf8)
+        let quiet = try CodexPublicSignalsClient.decode(
+            forecastData: quietForecast,
+            statusData: operationalStatus,
+            fetchedAt: fetchedAt
+        )
+        try check(quiet.outlook24hPercent == 46 && quiet.outlook48hPercent == 71 && quiet.isBaselineCapped,
+                  "Quiet baseline should parse rounded 24h/48h and baseline-cap state")
+        try check(quiet.paceChip == "pace ≈ every 1.5d" && quiet.peakWindowUTC == "11 PM - 2 AM UTC",
+                  "Quiet baseline should parse pace chip and peak UTC window")
+        try check(quiet.notice.kind == .quiet && quiet.notice.sourceURL?.absoluteString == "https://x.com/thsottiaux/status/2138805081932001443",
+                  "Quiet notice should preserve validated Tibo link")
+        try check(quiet.notice.detail?.contains("\n") == false && quiet.notice.detail?.contains("\t") == false,
+                  "Control characters must be stripped from public text")
+        try check(quiet.serviceStatus?.health == .operational, "Operational Codex status should decode cleanly")
+
+        // 4. Out-of-range percentages, untrusted URLs, degraded status, and banked drop.
+        let bankedDegradedForecast = Data(#"""
+        {
+          "updated_at": "2027-01-01T22:58:51Z",
+          "last_reset_at": "2027-01-01T20:00:00Z",
+          "probabilities": { "rounded_24h": -5, "rounded_48h": 140 },
+          "latest_alert": {
+            "kind": "banked",
+            "source_at": "2027-01-01T21:30:00Z",
+            "summary": "Banked reset online",
+            "url": "https://phishing.example/claim"
+          }
+        }
+        """#.utf8)
+        let degradedStatus = Data(#"""
+        {
+          "checked_at": "2027-01-01T22:55:00Z",
+          "current": {
+            "indicator": "minor",
+            "description": "Degraded Performance",
+            "codex": "degraded_performance",
+            "degraded": true,
+            "active_incident": { "name": "Elevated Codex API errors" }
+          }
+        }
+        """#.utf8)
+        let banked = try CodexPublicSignalsClient.decode(
+            forecastData: bankedDegradedForecast,
+            statusData: degradedStatus,
+            fetchedAt: fetchedAt
+        )
+        try check(banked.outlook24hPercent == nil && banked.outlook48hPercent == nil,
+                  "Out-of-range forecast percentages must become nil rather than clamped")
+        try check(banked.notice.kind == .bankedDrop && banked.notice.sourceURL == nil,
+                  "Banked drop must classify cleanly and drop unallowlisted URLs")
+        try check(banked.serviceStatus?.health == .degraded && banked.serviceStatus?.description == "Elevated Codex API errors",
+                  "Degraded Codex status must surface active incident name")
+
+        // 5. Missing/corrupt status data must not fail forecast decoding; empty forecast must throw.
+        let noStatus = try CodexPublicSignalsClient.decode(
+            forecastData: quietForecast,
+            statusData: Data("not-json".utf8),
+            fetchedAt: fetchedAt
+        )
+        try check(noStatus.serviceStatus == nil && noStatus.outlook24hPercent == 46,
+                  "Corrupt status payload must gracefully omit service status")
+        var threwInvalid = false
+        do {
+            _ = try CodexPublicSignalsClient.decode(forecastData: Data("{}".utf8), statusData: nil, fetchedAt: fetchedAt)
+        } catch CodexPublicSignalsError.invalidResponse {
+            threwInvalid = true
+        }
+        try check(threwInvalid, "Empty forecast payload must throw invalidResponse")
+
+        // 6. StudioViewModel opt-in behavior stays off by default and avoids network in test/demo mode.
+        let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
+        try check(!model.generalPrefs.codexPublicResetSignalsEnabled && model.codexPublicSignalState == .disabled,
+                  "StudioViewModel must start with public signals disabled")
+        model.setCodexPublicResetSignalsEnabled(true)
+        try check(model.generalPrefs.codexPublicResetSignalsEnabled && model.codexPublicSignalState.latestSignals != nil,
+                  "Enabling public signals in non-live mode populates synthetic demo state without network")
+        model.setCodexPublicResetSignalsEnabled(false)
+        try check(!model.generalPrefs.codexPublicResetSignalsEnabled && model.codexPublicSignalState == .disabled,
+                  "Disabling public signals resets state back to disabled")
+        print("Studio Codex public reset signals regressions passed")
     }
 }
