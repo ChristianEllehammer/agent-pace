@@ -119,6 +119,15 @@ enum AgentPaceEntryPoint {
             exit(code)
         }
 
+        if args.contains("--verify-ui") {
+            let _ = NSApplication.shared
+            NSApp.setActivationPolicy(.prohibited)
+            let code = MainActor.assumeIsolated {
+                HeadlessUIVerifier.run(arguments: args)
+            }
+            exit(code)
+        }
+
         AgentPaceApp.main()
     }
 }
@@ -303,35 +312,24 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             return
         }
 
-        let pop = NSPopover()
-        pop.behavior = .transient
-        pop.animates = true
-        pop.delegate = self
-        let contentView = MenuBarPopoverView(model: StudioViewModel.shared, close: { [weak pop] in
-            pop?.performClose(nil)
-        }) { [weak self] in
-            self?.popover?.performClose(nil)
-            self?.openStudioWindow()
-        }
-        let host = NSHostingController(rootView: contentView)
-        pop.contentViewController = host
-        popover = pop
-        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        if let window = pop.contentViewController?.view.window {
-            window.initialFirstResponder = nil
-            window.makeKey()
-            window.makeFirstResponder(nil)
-            DispatchQueue.main.async { [weak window] in
-                window?.makeFirstResponder(nil)
+        let pop = MenuBarPopoverSupport.makePopover(
+            model: StudioViewModel.shared,
+            delegate: self,
+            animates: true,
+            close: { [weak self] in
+                self?.popover?.performClose(nil)
+            },
+            onOpenStudio: { [weak self] in
+                self?.popover?.performClose(nil)
+                self?.openStudioWindow()
             }
-        }
+        )
+        popover = pop
+        MenuBarPopoverSupport.present(pop, relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
     func popoverDidShow(_ notification: Notification) {
-        if let window = popover?.contentViewController?.view.window {
-            window.initialFirstResponder = nil
-            window.makeFirstResponder(nil)
-        }
+        MenuBarPopoverSupport.clearFocus(in: popover)
     }
 
     func popoverDidClose(_ notification: Notification) {

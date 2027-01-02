@@ -298,10 +298,17 @@ struct StudioHeader: View {
 
 struct StudioRefresh: View {
     @ObservedObject var model: StudioViewModel
+    var onRefresh: (@MainActor () -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
-        Button { Task { await model.refreshNow(forceReload: true) } } label: {
+        Button {
+            if let onRefresh {
+                onRefresh()
+            } else {
+                Task { await model.refreshNow(forceReload: true) }
+            }
+        } label: {
             ZStack {
                 if model.isSyncing { ProgressView().controlSize(.small) }
                 else {

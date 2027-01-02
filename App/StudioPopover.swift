@@ -27,6 +27,8 @@ struct MenuBarPopoverView: View {
     @ObservedObject var model: StudioViewModel
     let close: () -> Void
     let onOpenStudio: () -> Void
+    let onRefresh: (@MainActor () -> Void)?
+    let onQuit: (@MainActor () -> Void)?
     @State private var single: Bool
     @State private var accountID: String
     @State private var hover: String?
@@ -34,12 +36,22 @@ struct MenuBarPopoverView: View {
     @State private var dropTargetID: String?
     @AppStorage("studioAppearance") private var theme: WidgetAppearanceMode = .system
 
-    init(model: StudioViewModel, close: @escaping () -> Void, onOpenStudio: @escaping () -> Void) {
+    init(
+        model: StudioViewModel,
+        close: @escaping () -> Void,
+        onOpenStudio: @escaping () -> Void,
+        onRefresh: (@MainActor () -> Void)? = nil,
+        onQuit: (@MainActor () -> Void)? = nil,
+        initialSingle: Bool? = nil,
+        initialAccountID: String? = nil
+    ) {
         self.model = model
         self.close = close
         self.onOpenStudio = onOpenStudio
-        _single = State(initialValue: !model.menuBarPrefs.style.showsAllAccounts)
-        _accountID = State(initialValue: model.menuBarPrefs.selectedAccountID)
+        self.onRefresh = onRefresh
+        self.onQuit = onQuit
+        _single = State(initialValue: initialSingle ?? !model.menuBarPrefs.style.showsAllAccounts)
+        _accountID = State(initialValue: initialAccountID ?? model.menuBarPrefs.selectedAccountID)
     }
 
     private var accounts: [ProviderAccount] { model.orderedPopoverAccounts }
@@ -85,7 +97,7 @@ struct MenuBarPopoverView: View {
             BrandMark(size: 18)
             Text("AgentPace").font(.system(size: 13, weight: .semibold))
             Spacer()
-            StudioRefresh(model: model).keyboardShortcut("r").focusEffectDisabled()
+            StudioRefresh(model: model, onRefresh: onRefresh).keyboardShortcut("r").focusEffectDisabled()
             Button {
                 model.openSettings()
                 onOpenStudio()
@@ -525,7 +537,11 @@ struct MenuBarPopoverView: View {
                 open(.overview)
             }
             PopoverActionRow(title: "Quit", systemImage: "power", shortcut: "⌘Q", keyShortcut: KeyboardShortcut("q")) {
-                NSApp.terminate(nil)
+                if let onQuit {
+                    onQuit()
+                } else {
+                    NSApp.terminate(nil)
+                }
             }
         }
         .padding(.top, 4)

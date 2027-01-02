@@ -84,6 +84,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+      - name: Run headless AppKit UI verification
+        run: ./build/Build/Products/Release/AgentPace.app/Contents/MacOS/AgentPace --verify-ui
 
   build-ios:
     name: Build iOS app
