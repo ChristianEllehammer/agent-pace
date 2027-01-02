@@ -104,6 +104,7 @@ struct WidgetResetPlanTests {
         testRectangularLockScreenHeaders()
         testWeeklyPaceBadge()
         testCircularAccessibilityLabel()
+        testAdaptiveSingleWindowPlans()
 
         print("PASS widget reset planning")
     }
@@ -907,6 +908,89 @@ struct WidgetResetPlanTests {
 
     private static func plan(_ session: QuotaWindowMetrics, _ weekly: QuotaWindowMetrics, observedAt: Date? = now) -> QuotaResetPlan {
         QuotaResetPlan(quota: ProviderQuota(provider: .codex, session: session, weekly: weekly, updatedAt: observedAt), now: now)
+    }
+
+    private static func testAdaptiveSingleWindowPlans() {
+        // 1. iOS MobileQuotaService.parseCodexUsage classifies ChatGPT Pro 100 Weekly-only by duration.
+        let weeklyReset = now.addingTimeInterval(6 * 86_400 + 3_600)
+        let pro100Payload: [String: Any] = [
+            "primary_window": [
+                "used_percent": 40,
+                "limit_window_seconds": 604_800,
+                "reset_at": Int(weeklyReset.timeIntervalSince1970),
+            ]
+        ]
+        let pro100 = MobileQuotaService.parseCodexUsage(pro100Payload, now: now)
+        expect(pro100 != nil, "Pro 100 Weekly-only payload must parse")
+        expect(pro100?.planWindowLayout == ProviderQuota.PlanWindowLayout.weeklyOnly && pro100?.isSingleWindow == true,
+               "Pro 100 single 7d window must decode as weeklyOnly")
+        expect(pro100?.session.isUnknown == true, "Pro 100 unused session slot must stay unknown")
+        expect(pro100?.weekly.leftPercent == 60 && pro100?.weekly.windowMinutes == 10_080 && pro100?.weekly.shortWindow == "7d",
+               "Pro 100 weekly window must keep 60% left and 7d duration")
+        expect(pro100?.activeWindows.count == 1 && pro100?.activeWindows.first?.label == "Weekly",
+               "Pro 100 activeWindows must contain only Weekly")
+
+        // 2. SnapshotStore round-trips planWindowLayout cleanly without fabricating Session.
+        let roundTrippedPro = roundTrip(pro100!)
+        expect(roundTrippedPro.planWindowLayout == .weeklyOnly && roundTrippedPro.session.isUnknown,
+               "SnapshotStore must preserve weeklyOnly layout across encode/decode")
+        expect(roundTrippedPro.weekly.leftPercent == 60 && roundTrippedPro.weekly.windowMinutes == 10_080,
+               "SnapshotStore must preserve Pro 100 weekly reading")
+
+        // 3. QuotaResetPlan renders single-window plans cleanly without missing-sibling caveats.
+        let proPlan = QuotaResetPlan(quota: roundTrippedPro, now: now)
+        expect(proPlan.windows.count == 1 && proPlan.windows[0].metrics.label == "Weekly",
+               "Single-window plan must expose only its active window")
+        expect(proPlan.hasCurrentPair, "Single-window current reading is complete, not partial")
+        expect(proPlan.headline == "Weekly plan", "Single-window headline names the active window")
+        expect(!proPlan.guidance(settings: .init()).contains("Check the other limit"),
+               "Single-window guidance must not warn about a nonexistent sibling window")
+        expect(!proPlan.compactGuidance(settings: .init()).contains("only"),
+               "Single-window compact guidance must not include a partial-coverage caveat")
+
+        // 4. Go Monthly-only (30d) decodes as sessionOnly with Monthly label.
+        let monthlyReset = now.addingTimeInterval(20 * 86_400)
+        let goPayload: [String: Any] = [
+            "primary_window": [
+                "used_percent": 25,
+                "limit_window_seconds": 2_592_000,
+                "reset_at": Int(monthlyReset.timeIntervalSince1970),
+            ]
+        ]
+        let go = MobileQuotaService.parseCodexUsage(goPayload, now: now)
+        expect(go?.planWindowLayout == ProviderQuota.PlanWindowLayout.sessionOnly && go?.weekly.isUnknown == true,
+               "Go Monthly-only must decode as sessionOnly with unknown weekly slot")
+        expect(go?.session.label == "Monthly" && go?.session.shortWindow == "30d" && go?.session.leftPercent == 75,
+               "Go Monthly window must keep Monthly label, 30d shortWindow, and 75% left")
+        let roundTrippedGo = roundTrip(go!)
+        expect(roundTrippedGo.planWindowLayout == .sessionOnly && roundTrippedGo.session.label == "Monthly",
+               "SnapshotStore must preserve sessionOnly and Monthly label")
+
+        // 5. Swapped dual-window order (7d primary, 5h secondary) still normalizes cleanly to Session + Weekly.
+        let sessionReset = now.addingTimeInterval(3 * 3_600)
+        let swappedPayload: [String: Any] = [
+            "primary_window": [
+                "used_percent": 35,
+                "limit_window_seconds": 604_800,
+                "reset_at": Int(weeklyReset.timeIntervalSince1970),
+            ],
+            "secondary_window": [
+                "used_percent": 10,
+                "limit_window_seconds": 18_000,
+                "reset_at": Int(sessionReset.timeIntervalSince1970),
+            ],
+        ]
+        let swapped = MobileQuotaService.parseCodexUsage(swappedPayload, now: now)
+        expect(swapped?.planWindowLayout == ProviderQuota.PlanWindowLayout.dual, "Two windows must decode as dual")
+        expect(swapped?.session.windowMinutes == 300 && swapped?.session.leftPercent == 90,
+               "Swapped 5h secondary window must map to Session")
+        expect(swapped?.weekly.windowMinutes == 10_080 && swapped?.weekly.leftPercent == 65,
+               "Swapped 7d primary window must map to Weekly")
+
+        // 6. Dual-window encoding omits planWindowLayout for backward compatibility.
+        let encodedDual = try! SnapshotStore.encodeNormalized(PaceSnapshot(generatedAt: now, providers: [swapped!.id: swapped!], isLiveData: true))
+        let dualText = String(decoding: encodedDual, as: UTF8.self)
+        expect(!dualText.contains("planWindowLayout"), "Dual-window snapshots must omit planWindowLayout for backward compatibility")
     }
 
     private static func expect(_ predicate: @autoclosure () -> Bool, _ message: String) {

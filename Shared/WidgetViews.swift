@@ -820,7 +820,7 @@ struct QuotaResetPlan {
     static func timelineDates(now: Date, quotas: [ProviderQuota], settings: WidgetDisplaySettings) -> [Date] {
         var dates = Set((0..<15).map { now.addingTimeInterval(Double($0) * 120) })
         for quota in quotas {
-            for metrics in [quota.session, quota.weekly] {
+            for metrics in quota.activeWindows {
                 if let reset = metrics.resetsAt, reset > now,
                    QuotaWindowMetrics.hasValidTiming(windowMinutes: metrics.windowMinutes, resetEpoch: reset.timeIntervalSince1970, at: now) {
                     dates.insert(reset)
@@ -860,23 +860,30 @@ struct QuotaResetPlan {
         self.quota = quota
         self.now = now
         windows = quota.map { quota in
-            [quota.session, quota.weekly].enumerated().map { index, metrics in
-                let name: String?
-                if quota.session.windowMinutes != quota.weekly.windowMinutes {
-                    name = nil
-                } else if quota.provider == .copilot {
-                    name = index == 0 ? "Chat" : "Premium"
-                } else if quota.session.label == quota.weekly.label {
-                    name = index == 0 ? "Session" : "Weekly"
-                } else {
-                    name = metrics.label
+            switch quota.planWindowLayout {
+            case .weeklyOnly:
+                return [Window(quota.weekly, observedAt: quota.updatedAt, now: now, distinguishingName: nil)]
+            case .sessionOnly:
+                return [Window(quota.session, observedAt: quota.updatedAt, now: now, distinguishingName: nil)]
+            case .dual:
+                return [quota.session, quota.weekly].enumerated().map { index, metrics in
+                    let name: String?
+                    if quota.session.windowMinutes != quota.weekly.windowMinutes {
+                        name = nil
+                    } else if quota.provider == .copilot {
+                        name = index == 0 ? "Chat" : "Premium"
+                    } else if quota.session.label == quota.weekly.label {
+                        name = index == 0 ? "Session" : "Weekly"
+                    } else {
+                        name = metrics.label
+                    }
+                    return Window(metrics, observedAt: quota.updatedAt, now: now, distinguishingName: name)
                 }
-                return Window(metrics, observedAt: quota.updatedAt, now: now, distinguishingName: name)
             }
         } ?? []
     }
 
-    var hasCurrentPair: Bool { quota != nil && windows.allSatisfy { $0.state == .current } }
+    var hasCurrentPair: Bool { quota != nil && !windows.isEmpty && windows.allSatisfy { $0.state == .current } }
 
     var limitingWindow: Window? {
         let current = windows.filter { $0.state == .current }
@@ -899,10 +906,10 @@ struct QuotaResetPlan {
             if limit.exhausted {
                 return windows.filter(\.exhausted).count == 2 ? "Both limits used up" : "\(limit.name) used up"
             }
-            if hasCurrentPair && abs(windows[0].evenPaceHeadroom - windows[1].evenPaceHeadroom) < 0.000_001 {
+            if hasCurrentPair && windows.count == 2 && abs(windows[0].evenPaceHeadroom - windows[1].evenPaceHeadroom) < 0.000_001 {
                 return "Both limits have equal headroom"
             }
-            return hasCurrentPair ? "\(limit.name) is the tighter limit" : "\(limit.name) plan"
+            return hasCurrentPair && windows.count == 2 ? "\(limit.name) is the tighter limit" : "\(limit.name) plan"
         }
         if windows.contains(where: { $0.state == .crossedReset }) { return "Reset passed" }
         if windows.contains(where: { $0.state == .unscheduled }) { return "Reset timing unknown" }
@@ -957,7 +964,7 @@ struct QuotaResetPlan {
 
     func weeklyPaceBadge(settings: WidgetDisplaySettings) -> (text: String, status: PaceStatus)? {
         guard settings.showPaceLabels, hasCurrentPair, !windows.contains(where: \.exhausted) else { return nil }
-        let weekly = windows[1]
+        let weekly = windows.count == 2 ? windows[1] : windows[0]
         let schedule = settings.paceSchedule
         let status = weekly.metrics.status(at: weekly.paceReferenceDate, schedule: schedule)
         let pace = status == .hot && !settings.showPercentageText
@@ -1108,10 +1115,12 @@ public struct PaceTickBarsWidgetView: View {
 
                 VStack(spacing: 0) {
                     sculptedRow(windows[0], indentLeading: true, palette: p)
-                    Rectangle()
-                        .fill(p.isDark ? Color(red: 0.118, green: 0.125, blue: 0.149) : Color.white.opacity(0.92))
-                        .frame(height: 2)
-                    sculptedRow(windows[1], indentLeading: false, palette: p)
+                    if windows.count > 1 {
+                        Rectangle()
+                            .fill(p.isDark ? Color(red: 0.118, green: 0.125, blue: 0.149) : Color.white.opacity(0.92))
+                            .frame(height: 2)
+                        sculptedRow(windows[1], indentLeading: false, palette: p)
+                    }
                 }
 
                 CornerProviderBadge(provider: quota.provider, palette: p)
@@ -1135,13 +1144,15 @@ public struct PaceTickBarsWidgetView: View {
                 Spacer(minLength: inlineIcon || showsBothDetailLabels ? 0 : WidgetLayout.microGap)
 
                 VStack(spacing: showsBothDetailLabels ? 4 : (inlineIcon ? 10 : 8)) {
-                    row(windows[0], showInlineIcon: inlineIcon, compact: showsBothDetailLabels, palette: p)
-                    if inlineIcon {
-                        Rectangle()
-                            .fill(p.tileBorder)
-                            .frame(height: 1)
+                    row(windows[0], showInlineIcon: inlineIcon, compact: windows.count > 1 && showsBothDetailLabels, palette: p)
+                    if windows.count > 1 {
+                        if inlineIcon {
+                            Rectangle()
+                                .fill(p.tileBorder)
+                                .frame(height: 1)
+                        }
+                        row(windows[1], showInlineIcon: false, compact: showsBothDetailLabels, palette: p)
                     }
-                    row(windows[1], showInlineIcon: false, compact: showsBothDetailLabels, palette: p)
                 }
 
                 Spacer(minLength: 0)
@@ -1281,22 +1292,24 @@ public struct DualSplitTilesWidgetView: View {
     @ViewBuilder
     private func widgetFace(palette p: PacePalette) -> some View {
         let windows = QuotaResetPlan(quota: quota, now: now).windows
-        let session = windows[0].displayMetrics
-        let weekly = windows[1].displayMetrics
+        let primary = windows[0].displayMetrics
+        let secondary = windows.count > 1 ? windows[1].displayMetrics : nil
         let inlineIcon = usesInlineIconOnlyHeader(settings)
         let sculpted = inlineIcon && settings.useSculptedIconNotch
 
         if sculpted {
             ZStack(alignment: .topLeading) {
                 HStack(spacing: WidgetLayout.gutter) {
-                    sculptedTile(session, sculptedNotch: true, palette: p)
-                    sculptedTile(weekly, sculptedNotch: false, palette: p)
+                    sculptedTile(primary, sculptedNotch: true, palette: p)
+                    if let secondary {
+                        sculptedTile(secondary, sculptedNotch: false, palette: p)
+                    }
                 }
                 CornerProviderBadge(provider: quota.provider, palette: p)
             }
             .padding(WidgetLayout.outerPadding)
         } else {
-            // Open two-column split layout without nested cards
+            // Open two-column split layout (or single full-width column for 1-window plans)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 6) {
                     if settings.showProviderIcons {
@@ -1310,12 +1323,15 @@ public struct DualSplitTilesWidgetView: View {
                     }
                     Spacer(minLength: 4)
                     if settings.showHeaderSubtitle {
-                        Text(settings.showUsedPercent ? "\(session.shortWindow) & \(weekly.shortWindow) Used" : "\(session.shortWindow) & \(weekly.shortWindow) Left")
+                        let unit = settings.showUsedPercent ? "Used" : "Left"
+                        let subtitle = secondary.map { "\(primary.shortWindow) & \($0.shortWindow) \(unit)" } ?? "\(primary.shortWindow) \(unit)"
+                        Text(subtitle)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(p.muted)
                             .lineLimit(1)
                     } else if settings.showResetTime && settings.resetTimeStyle == .both {
-                        Text("\(session.countdownString(from: now)) · \(weekly.countdownString(from: now))")
+                        let countdown = secondary.map { "\(primary.countdownString(from: now)) · \($0.countdownString(from: now))" } ?? primary.countdownString(from: now)
+                        Text(countdown)
                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(p.muted)
                             .lineLimit(1)
@@ -1325,8 +1341,10 @@ public struct DualSplitTilesWidgetView: View {
                 Spacer(minLength: 4)
 
                 HStack(alignment: .bottom, spacing: 18) {
-                    editorialColumn(session, palette: p)
-                    editorialColumn(weekly, palette: p)
+                    editorialColumn(primary, palette: p)
+                    if let secondary {
+                        editorialColumn(secondary, palette: p)
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -1481,8 +1499,8 @@ public struct NativeTwinRingsWidgetView: View {
     @ViewBuilder
     private func widgetFace(palette p: PacePalette) -> some View {
         let windows = QuotaResetPlan(quota: quota, now: now).windows
-        let session = windows[0].displayMetrics
-        let weekly = windows[1].displayMetrics
+        let primary = windows[0].displayMetrics
+        let secondary = windows.count > 1 ? windows[1].displayMetrics : nil
         let inlineIcon = usesInlineIconOnlyHeader(settings)
         let sculpted = inlineIcon && settings.useSculptedIconNotch
         let hasRightText = (settings.showColumnHeaders && settings.windowLabelStyle != .hidden) || settings.showPaceLabels || settings.showResetTime
@@ -1494,8 +1512,10 @@ public struct NativeTwinRingsWidgetView: View {
                     .overlay(TopLeftNotchShape().strokeBorder(p.tileBorder, lineWidth: 0.7))
 
                 HStack(spacing: WidgetLayout.gutter) {
-                    ringBlock(session, showInlineIcon: false, expanded: true, palette: p)
-                    ringBlock(weekly, showInlineIcon: false, expanded: true, palette: p)
+                    ringBlock(primary, showInlineIcon: false, expanded: true, palette: p)
+                    if let secondary {
+                        ringBlock(secondary, showInlineIcon: false, expanded: true, palette: p)
+                    }
                 }
                 .padding(.leading, 32)
                 .padding(.trailing, WidgetLayout.tilePaddingH)
@@ -1507,12 +1527,13 @@ public struct NativeTwinRingsWidgetView: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 if !inlineIcon {
+                    let quotaLabel = secondary.map { "\(primary.shortWindow) & \($0.shortWindow) Quotas" } ?? "\(primary.shortWindow) Quota"
                     ProviderHeaderView(
                         title: quota.displayTitle,
                         provider: quota.provider,
                         showIcon: settings.showProviderIcons,
                         showTitle: settings.showHeaderTitle,
-                        subtitle: settings.showPaceTick ? "Dot = even pace" : "\(session.shortWindow) & \(weekly.shortWindow) Quotas",
+                        subtitle: settings.showPaceTick ? "Dot = even pace" : quotaLabel,
                         showSubtitle: settings.showHeaderSubtitle,
                         palette: p
                     )
@@ -1521,11 +1542,13 @@ public struct NativeTwinRingsWidgetView: View {
                 Spacer(minLength: inlineIcon ? 0 : WidgetLayout.gutter)
 
                 HStack(spacing: WidgetLayout.gutter) {
-                    ringBlock(session, showInlineIcon: inlineIcon && hasRightText, expanded: inlineIcon, palette: p)
-                    if inlineIcon && !hasRightText {
-                        ProviderIconView(provider: quota.provider, size: 18)
+                    ringBlock(primary, showInlineIcon: inlineIcon && hasRightText, expanded: inlineIcon || secondary == nil, palette: p)
+                    if let secondary {
+                        if inlineIcon && !hasRightText {
+                            ProviderIconView(provider: quota.provider, size: 18)
+                        }
+                        ringBlock(secondary, showInlineIcon: false, expanded: inlineIcon, palette: p)
                     }
-                    ringBlock(weekly, showInlineIcon: false, expanded: inlineIcon, palette: p)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -1600,8 +1623,8 @@ public struct CountdownTimelineWidgetView: View {
     @ViewBuilder
     private func widgetFace(palette p: PacePalette) -> some View {
         let windows = QuotaResetPlan(quota: quota, now: now).windows
-        let session = windows[0].displayMetrics
-        let weekly = windows[1].displayMetrics
+        let primary = windows[0].displayMetrics
+        let secondary = windows.count > 1 ? windows[1].displayMetrics : nil
         let inlineIcon = usesInlineIconOnlyHeader(settings)
 
         if inlineIcon && settings.useSculptedIconNotch {
@@ -1611,13 +1634,15 @@ public struct CountdownTimelineWidgetView: View {
                     .overlay(TopLeftNotchShape().strokeBorder(p.tileBorder, lineWidth: 0.7))
 
                 VStack(spacing: 0) {
-                    timelineRow(session, showInlineIcon: false, indentLeading: true, palette: p)
+                    timelineRow(primary, showInlineIcon: false, indentLeading: true, palette: p)
                         .frame(maxHeight: .infinity)
-                    Rectangle()
-                        .fill(p.isDark ? Color(red: 0.118, green: 0.125, blue: 0.149) : Color.white.opacity(0.92))
-                        .frame(height: 2)
-                    timelineRow(weekly, showInlineIcon: false, indentLeading: false, palette: p)
-                        .frame(maxHeight: .infinity)
+                    if let secondary {
+                        Rectangle()
+                            .fill(p.isDark ? Color(red: 0.118, green: 0.125, blue: 0.149) : Color.white.opacity(0.92))
+                            .frame(height: 2)
+                        timelineRow(secondary, showInlineIcon: false, indentLeading: false, palette: p)
+                            .frame(maxHeight: .infinity)
+                    }
                 }
 
                 CornerProviderBadge(provider: quota.provider, palette: p)
@@ -1640,8 +1665,10 @@ public struct CountdownTimelineWidgetView: View {
                 Spacer(minLength: inlineIcon ? 0 : WidgetLayout.gutter)
 
                 VStack(spacing: inlineIcon ? 16 : WidgetLayout.sectionGap) {
-                    timelineRow(session, showInlineIcon: inlineIcon, indentLeading: false, palette: p)
-                    timelineRow(weekly, showInlineIcon: false, indentLeading: false, palette: p)
+                    timelineRow(primary, showInlineIcon: inlineIcon, indentLeading: false, palette: p)
+                    if let secondary {
+                        timelineRow(secondary, showInlineIcon: false, indentLeading: false, palette: p)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -1826,8 +1853,17 @@ public struct CompactAllWidgetView: View {
                     HStack(spacing: 10) {
                         identity(account, style: style).frame(width: nameWidth, alignment: .leading)
                         let windows = QuotaResetPlan(quota: account, now: now).windows
-                        cell(windows[0], of: account, style: style)
-                        cell(windows[1], of: account, style: style)
+                        switch account.planWindowLayout {
+                        case .dual:
+                            cell(windows[0], of: account, style: style)
+                            cell(windows[1], of: account, style: style)
+                        case .weeklyOnly:
+                            notApplicableCell(column: "Session", style: style)
+                            cell(windows[0], of: account, style: style)
+                        case .sessionOnly:
+                            cell(windows[0], of: account, style: style)
+                            notApplicableCell(column: "Weekly", style: style)
+                        }
                     }
                     .frame(maxHeight: .infinity)
                     .accessibilityElement(children: .contain)
@@ -1841,16 +1877,22 @@ public struct CompactAllWidgetView: View {
 
     @ViewBuilder
     private func header(_ style: AllAccountsStyle, nameWidth: CGFloat) -> some View {
-        if let first = style.accounts.first, Self.showsWindowHeadings(settings: style.settings) {
+        if let first = style.accounts.first(where: { !$0.isSingleWindow }) ?? style.accounts.first,
+           Self.showsWindowHeadings(settings: style.settings) {
             HStack(spacing: 10) {
                 Text(style.summary ?? "")
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(style.palette.muted)
                     .lineLimit(1)
                     .frame(width: nameWidth, alignment: .leading)
-                let windows = QuotaResetPlan(quota: first, now: now).windows
-                ForEach(windows.indices, id: \.self) { index in
-                    WindowLabelView(metrics: windows[index].displayMetrics, settings: style.settings, palette: style.palette, compact: true)
+                let headerMetrics: [QuotaWindowMetrics] = first.isSingleWindow
+                    ? [
+                        QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: 100, resetsAt: nil, now: now),
+                        QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080, leftPercent: 100, resetsAt: nil, now: now)
+                    ]
+                    : QuotaResetPlan(quota: first, now: now).windows.map(\.displayMetrics)
+                ForEach(headerMetrics.indices, id: \.self) { index in
+                    WindowLabelView(metrics: headerMetrics[index], settings: style.settings, palette: style.palette, compact: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1880,6 +1922,15 @@ public struct CompactAllWidgetView: View {
             }
             .lineLimit(1)
         }
+    }
+
+    private func notApplicableCell(column: String, style: AllAccountsStyle) -> some View {
+        Text("—")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(style.palette.faint)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(column), not included in this plan")
     }
 
     private func cell(_ reading: QuotaResetPlan.Window, of account: ProviderQuota, style: AllAccountsStyle) -> some View {
@@ -1994,7 +2045,9 @@ public struct LargeAllWidgetView: View {
                          stackNames: Bool = false) -> some View {
         HStack(alignment: stackNames ? .bottom : .center, spacing: 14) {
             column(plan.windows[0], of: account, style: style, stackName: stackNames)
-            column(plan.windows[1], of: account, style: style, stackName: stackNames)
+            if plan.windows.count > 1 {
+                column(plan.windows[1], of: account, style: style, stackName: stackNames)
+            }
         }
     }
 

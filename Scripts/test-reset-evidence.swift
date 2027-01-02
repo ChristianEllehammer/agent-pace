@@ -558,14 +558,20 @@ struct ResetEvidenceTests {
         }
         let pro = read(plan: "pro200", primary: window(100, 10080), secondary: "null")
         let weekly = await fetched(pro)
-        try check(weekly.quota == nil && weekly.codexPartialQuota?.session == nil
-                  && weekly.codexPartialQuota?.weekly?.leftPercent == 0 && pro.quotaReadings.map(\.window) == [.weekly],
-                  "An identified Pro 200 weekly primary belongs in Weekly in Studio and history")
+        try check(weekly.quota?.planWindowLayout == .weeklyOnly
+                  && weekly.quota?.session.isUnknown == true
+                  && weekly.quota?.weekly.leftPercent == 0
+                  && weekly.codexPartialQuota == nil
+                  && pro.quotaReadings.map(\.window) == [.weekly],
+                  "An identified Pro 200 weekly primary belongs in Weekly across snapshots, Studio, and history")
         let go = read(plan: "go", primary: window(100, 43200), secondary: "null")
         let monthly = await fetched(go)
-        try check(monthly.quota == nil && monthly.codexPartialQuota?.session?.label == "Monthly"
-                  && monthly.codexPartialQuota?.session?.windowMinutes == 43200
-                  && monthly.codexPartialQuota?.weekly == nil && go.quotaReadings.map(\.window) == [.monthly],
+        try check(monthly.quota?.planWindowLayout == .sessionOnly
+                  && monthly.quota?.session.label == "Monthly"
+                  && monthly.quota?.session.windowMinutes == 43200
+                  && monthly.quota?.weekly.isUnknown == true
+                  && monthly.codexPartialQuota == nil
+                  && go.quotaReadings.map(\.window) == [.monthly],
                   "An identified Go primary is Monthly, with no manufactured weekly counterpart")
 
         let reversed = await fetched(read(plan: "plus", primary: window(53, 10080), secondary: window(12, 300)))

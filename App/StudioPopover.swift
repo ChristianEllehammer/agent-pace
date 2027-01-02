@@ -192,13 +192,18 @@ struct MenuBarPopoverView: View {
     private func currentRow(_ metric: QuotaWindowMetrics) -> some View {
         let settings = model.displaySettings
         let prefs = model.menuBarPrefs
+        let status = metric.status(at: model.clockNow, schedule: settings.paceSchedule)
         let delta = metric.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: model.clockNow, schedule: settings.paceSchedule)
         return VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 RollingNumber(value: metric.displayedRoundedPercent(showUsed: settings.showUsedPercent), suffix: "%",
                               font: .system(size: 12, weight: .semibold))
+                Image(systemName: status.symbol)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(status.ink)
+                    .accessibilityLabel(status.label)
                 if prefs.showPaceDelta {
-                    Text(delta).font(.system(size: 10)).foregroundStyle(metric.status(at: model.clockNow, schedule: settings.paceSchedule).ink)
+                    Text(delta).font(.system(size: 10)).foregroundStyle(status.ink)
                 }
             }
             StudioMeter(metric: metric, settings: settings, now: model.clockNow, height: 4)
@@ -207,6 +212,7 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 10)).foregroundStyle(StudioTheme.muted)
             }
         }
+        .help("\(status.label) (\(delta))")
     }
 
     @ViewBuilder private func detail(_ a: ProviderAccount) -> some View {

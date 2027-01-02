@@ -451,15 +451,84 @@ public enum MobileQuotaService {
     }
 
     static func parseCodexUsage(_ rateLimit: [String: Any], now: Date) -> ProviderQuota? {
-        let primary = rateLimit["primary_window"] as? [String: Any]
-        let secondary = rateLimit["secondary_window"] as? [String: Any]
-        guard primary != nil || secondary != nil else { return nil }
+        let rawWindows = [
+            rateLimit["primary_window"] as? [String: Any],
+            rateLimit["secondary_window"] as? [String: Any],
+        ].compactMap { $0 }
+        guard !rawWindows.isEmpty else { return nil }
+
+        let maxMinutes = Double(366 * 24 * 60)
+        func durationMinutes(_ window: [String: Any]) -> Int? {
+            if let mins = usageNumber(window["window_duration_mins"], in: 1...maxMinutes) {
+                return Int(mins.rounded())
+            }
+            if let secs = usageNumber(window["limit_window_seconds"], in: 1...(maxMinutes * 60)) {
+                return max(1, Int((secs / 60).rounded()))
+            }
+            return nil
+        }
+        func shortWindow(_ minutes: Int) -> String {
+            if minutes.isMultiple(of: 1440) { return "\(minutes / 1440)d" }
+            if minutes.isMultiple(of: 60) { return "\(minutes / 60)h" }
+            return "\(minutes)m"
+        }
+        func isWeekly(_ minutes: Int) -> Bool {
+            (6 * 1440...8 * 1440).contains(minutes)
+        }
+        func isMonthly(_ minutes: Int) -> Bool {
+            (28 * 1440...31 * 1440).contains(minutes)
+        }
+
+        if rawWindows.count == 1, let only = rawWindows.first {
+            let mins = durationMinutes(only) ?? 300
+            if isWeekly(mins) {
+                let weekly = makeCodexWindow(label: "Weekly", shortWindow: shortWindow(mins), defaultMins: mins, window: only, now: now)
+                let unusedSession = QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: 100, resetsAt: nil, now: now).markingUnknown()
+                return ProviderQuota(
+                    provider: .codex,
+                    accountID: TrackedProvider.codex.rawValue,
+                    session: unusedSession,
+                    weekly: weekly,
+                    updatedAt: now,
+                    planWindowLayout: .weeklyOnly
+                )
+            } else {
+                let label = isMonthly(mins) ? "Monthly" : "Session"
+                let session = makeCodexWindow(label: label, shortWindow: shortWindow(mins), defaultMins: mins, window: only, now: now)
+                let unusedWeekly = QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080, leftPercent: 100, resetsAt: nil, now: now).markingUnknown()
+                return ProviderQuota(
+                    provider: .codex,
+                    accountID: TrackedProvider.codex.rawValue,
+                    session: session,
+                    weekly: unusedWeekly,
+                    updatedAt: now,
+                    planWindowLayout: .sessionOnly
+                )
+            }
+        }
+
+        // Two windows returned: match by duration so weekly always lands in the weekly slot
+        // even if the server swaps primary_window / secondary_window order.
+        let first = rawWindows[0]
+        let second = rawWindows[1]
+        let firstMins = durationMinutes(first)
+        let secondMins = durationMinutes(second)
+        let (sessionRaw, weeklyRaw): ([String: Any], [String: Any]) =
+            if let fm = firstMins, let sm = secondMins, isWeekly(fm) && !isWeekly(sm) {
+                (second, first)
+            } else {
+                (first, second)
+            }
+        let sMins = durationMinutes(sessionRaw) ?? 300
+        let wMins = durationMinutes(weeklyRaw) ?? 10_080
+        let sLabel = isMonthly(sMins) ? "Monthly" : "Session"
         return ProviderQuota(
             provider: .codex,
             accountID: TrackedProvider.codex.rawValue,
-            session: makeCodexWindow(label: "Session", shortWindow: "5h", defaultMins: 300, window: primary, now: now),
-            weekly: makeCodexWindow(label: "Weekly", shortWindow: "7d", defaultMins: 10_080, window: secondary, now: now),
-            updatedAt: now
+            session: makeCodexWindow(label: sLabel, shortWindow: shortWindow(sMins), defaultMins: sMins, window: sessionRaw, now: now),
+            weekly: makeCodexWindow(label: "Weekly", shortWindow: shortWindow(wMins), defaultMins: wMins, window: weeklyRaw, now: now),
+            updatedAt: now,
+            planWindowLayout: .dual
         )
     }
 

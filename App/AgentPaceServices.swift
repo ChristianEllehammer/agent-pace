@@ -11,12 +11,18 @@ import UserNotifications
 public enum MenuBarDisplayStyle: String, CaseIterable, Codable, Sendable, Identifiable {
     case stackedTwoLine = "Stacked (Session + Weekly)"
     case singleLine = "Compact Single Line"
+    case paceDots = "Pace Dots (Per Provider)"
     case iconOnly = "Icon Only"
     case appIcon = "App Icon (All Accounts)"
 
     public var id: String { rawValue }
 
-    public var showsAllAccounts: Bool { self == .appIcon }
+    /// Opens the all-accounts popover list on click.
+    public var showsAllAccounts: Bool { self == .appIcon || self == .paceDots }
+    /// Renders the monochrome AgentPace app icon in the menu bar.
+    public var usesAppIcon: Bool { self == .appIcon }
+    /// Renders selected accounts side-by-side as compact icons with pace dots.
+    public var isMultiAccountPace: Bool { self == .paceDots }
 }
 
 public enum MenuBarIconStyle: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -39,6 +45,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
     public var selectedProviderRaw: String
     public var selectedAccountIDRaw: String?
     public var appIconStyleRaw: String?
+    /// Explicit account IDs displayed in `paceDots` style. `nil` defaults to all enabled accounts with readings.
+    public var paceDotAccountIDs: [String]?
 
     public init(
         enabled: Bool = true,
@@ -49,7 +57,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         refreshWhenMenuOpens: Bool = true,
         selectedProviderRaw: String = TrackedProvider.codex.rawValue,
         selectedAccountIDRaw: String? = nil,
-        appIconStyleRaw: String? = nil
+        appIconStyleRaw: String? = nil,
+        paceDotAccountIDs: [String]? = nil
     ) {
         self.enabled = enabled
         self.style = style
@@ -60,6 +69,26 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         self.selectedProviderRaw = selectedProviderRaw
         self.selectedAccountIDRaw = selectedAccountIDRaw
         self.appIconStyleRaw = appIconStyleRaw
+        self.paceDotAccountIDs = paceDotAccountIDs
+    }
+
+    public func isAccountShownInPaceDots(_ accountID: String, defaultVisibleIDs: [String]) -> Bool {
+        if let explicit = paceDotAccountIDs {
+            return explicit.contains(accountID)
+        }
+        return defaultVisibleIDs.contains(accountID)
+    }
+
+    public mutating func setAccountShownInPaceDots(_ accountID: String, shown: Bool, defaultVisibleIDs: [String]) {
+        var current = paceDotAccountIDs ?? defaultVisibleIDs
+        if shown {
+            if !current.contains(accountID) {
+                current.append(accountID)
+            }
+        } else {
+            current.removeAll { $0 == accountID }
+        }
+        paceDotAccountIDs = current
     }
 
     public var appIconStyle: MenuBarIconStyle {
@@ -439,6 +468,32 @@ enum MenuBarLabelRenderer {
         let session = reading(quota.session)
         let weekly = reading(quota.weekly)
 
+        if quota.isSingleWindow, let onlyMetric = quota.activeWindows.first {
+            let only = reading(onlyMetric)
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            let pctAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primaryColor]
+            let deltaAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: secondaryColor]
+            let pctStr = NSAttributedString(string: only.percent, attributes: pctAttrs)
+            let deltaStr = only.delta.map { NSAttributedString(string: $0, attributes: deltaAttrs) }
+            let pctW = pctStr.size().width
+            let paceW: CGFloat = deltaStr.map { 10.5 + $0.size().width } ?? 0
+            let textX: CGFloat = iconSize + 5
+            let totalWidth = ceil(textX + pctW + paceW + 3)
+
+            return makeBitmapImage(size: NSSize(width: totalWidth, height: barHeight)) {
+                iconImg?.draw(in: NSRect(x: 1, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize))
+                let textY = (barHeight - pctStr.size().height) / 2
+                pctStr.draw(at: NSPoint(x: textX, y: textY))
+                if let deltaStr {
+                    let pillX = textX + pctW + 3.0
+                    let pillRect = NSRect(x: pillX, y: (barHeight - 9.0) / 2, width: 3.0, height: 9.0)
+                    barColor(for: onlyMetric.status(at: now, schedule: schedule)).setFill()
+                    NSBezierPath(roundedRect: pillRect, xRadius: 1.2, yRadius: 1.2).fill()
+                    deltaStr.draw(at: NSPoint(x: pillX + 5.5, y: textY))
+                }
+            }
+        }
+
         if prefs.style == .singleLine {
             let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primaryColor]
@@ -484,6 +539,115 @@ enum MenuBarLabelRenderer {
 
             drawLine(sPctStr, delta: sDeltaStr, metric: quota.session, y: 11)
             drawLine(wPctStr, delta: wDeltaStr, metric: quota.weekly, y: 0.5)
+        }
+    }
+
+    struct PaceDotEntry: Sendable {
+        let account: ProviderAccount
+        let quota: ProviderQuota?
+        let isStale: Bool
+    }
+
+    /// Renders compact per-provider icons with 1 or 2 pace dots for the 22pt macOS menu bar.
+    static func renderMultiAccountPaceDots(
+        entries: [PaceDotEntry],
+        prefs: MenuBarPreferences,
+        displaySettings: WidgetDisplaySettings,
+        now: Date = Date(),
+        forDarkBackground: Bool? = nil
+    ) -> NSImage {
+        let isDark: Bool = {
+            if let forced = forDarkBackground { return forced }
+            let match = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            return match == .darkAqua
+        }()
+        let primaryColor: NSColor = isDark ? .white : NSColor(white: 0.1, alpha: 1)
+        guard !entries.isEmpty else {
+            return renderAppIcon(style: prefs.appIconStyle, tint: forDarkBackground != nil ? primaryColor : nil)
+        }
+
+        let goodColor = NSColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1)
+        let paceColor = NSColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1)
+        let hotColor = NSColor(red: 0.949, green: 0.373, blue: 0.361, alpha: 1)
+        let unknownColor = primaryColor.withAlphaComponent(0.32)
+
+        let barHeight: CGFloat = 22
+        let iconSize: CGFloat = 14
+        let iconToDotGap: CGFloat = 3.0
+        let dotColumnWidth: CGFloat = 5.5
+        let itemWidth: CGFloat = iconSize + iconToDotGap + dotColumnWidth
+        let itemGap: CGFloat = 8.0
+        let horizontalPad: CGFloat = 2.0
+        let totalWidth = ceil(
+            horizontalPad * 2
+                + CGFloat(entries.count) * itemWidth
+                + CGFloat(max(0, entries.count - 1)) * itemGap
+        )
+        let schedule = displaySettings.paceSchedule
+
+        func drawDot(in rect: NSRect, status: PaceStatus?) {
+            guard let status else {
+                unknownColor.setFill()
+                NSBezierPath(ovalIn: rect).fill()
+                return
+            }
+            if prefs.colorPaceIndicator {
+                switch status {
+                case .good: goodColor.setFill()
+                case .pace: paceColor.setFill()
+                case .hot: hotColor.setFill()
+                }
+                NSBezierPath(ovalIn: rect).fill()
+            } else {
+                primaryColor.setFill()
+                primaryColor.setStroke()
+                switch status {
+                case .good:
+                    NSBezierPath(ovalIn: rect).fill()
+                case .pace:
+                    primaryColor.withAlphaComponent(0.62).setFill()
+                    NSBezierPath(ovalIn: rect).fill()
+                case .hot:
+                    let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 0.7, dy: 0.7))
+                    ring.lineWidth = 1.35
+                    ring.stroke()
+                }
+            }
+        }
+
+        return makeBitmapImage(size: NSSize(width: totalWidth, height: barHeight)) {
+            for (index, entry) in entries.enumerated() {
+                let originX = horizontalPad + CGFloat(index) * (itemWidth + itemGap)
+                let iconRect = NSRect(x: originX, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize)
+                let iconAlpha: CGFloat = (entry.quota == nil || entry.isStale) ? 0.5 : 1.0
+                if let iconImg = ProviderIconCache.shared.nsImage(for: entry.account.provider) {
+                    iconImg.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: iconAlpha)
+                }
+
+                let dotX = originX + iconSize + iconToDotGap
+                if let quota = entry.quota, !entry.isStale {
+                    if quota.isSingleWindow, let only = quota.activeWindows.first {
+                        let status: PaceStatus? = quota.isKnown(only, at: now)
+                            ? only.status(at: now, schedule: schedule) : nil
+                        let d: CGFloat = 5.5
+                        let rect = NSRect(x: dotX, y: (barHeight - d) / 2, width: d, height: d)
+                        drawDot(in: rect, status: status)
+                    } else {
+                        let d: CGFloat = 4.6
+                        let x = dotX + (dotColumnWidth - d) / 2
+                        let sStatus: PaceStatus? = quota.isKnown(quota.session, at: now)
+                            ? quota.session.status(at: now, schedule: schedule) : nil
+                        let wStatus: PaceStatus? = quota.isKnown(quota.weekly, at: now)
+                            ? quota.weekly.status(at: now, schedule: schedule) : nil
+                        drawDot(in: NSRect(x: x, y: 12.2, width: d, height: d), status: sStatus)
+                        drawDot(in: NSRect(x: x, y: 5.2, width: d, height: d), status: wStatus)
+                    }
+                } else {
+                    let d: CGFloat = 5.0
+                    let x = dotX + (dotColumnWidth - d) / 2
+                    drawDot(in: NSRect(x: x, y: (barHeight - d) / 2, width: d, height: d), status: nil)
+                }
+            }
         }
     }
 }
@@ -535,8 +699,8 @@ final class QuotaNotificationManager: @unchecked Sendable {
     ) -> ProviderAlertState? {
         let provider = quota.provider
         guard displaySettings.isProviderEnabled(provider) else { return previous }
-        let sessionKnown = !quota.session.isUnknown && (provider != .antigravity || quota.isKnown(quota.session, at: now))
-        let weeklyKnown = !quota.weekly.isUnknown && (provider != .antigravity || quota.isKnown(quota.weekly, at: now))
+        let sessionKnown = quota.planWindowLayout != .weeklyOnly && !quota.session.isUnknown && (provider != .antigravity || quota.isKnown(quota.session, at: now))
+        let weeklyKnown = quota.planWindowLayout != .sessionOnly && !quota.weekly.isUnknown && (provider != .antigravity || quota.isKnown(quota.weekly, at: now))
         let session = sessionKnown ? quota.session : nil
         let weekly = weeklyKnown ? quota.weekly : nil
         guard session != nil || weekly != nil else { return previous }

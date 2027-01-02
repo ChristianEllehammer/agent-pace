@@ -133,7 +133,7 @@ Any other provider can be added by dropping a JSON file into `~/.config/agentpac
 
 Launch `/Applications/AgentPace.app` to open **AgentPace Studio** (native macOS System Settings-style sidebar + optional Menu Bar live readout):
 
-- **Menu Bar Live Indicator & Forecast Popover:** Optional stacked 2-line readout (`99% ▮+31%` / `14% ▮-24%`), compact single-line, or icon-only mode, with a provider-switching popover showing workday boundary ticks, warning markers, and depletion forecasts (`31% in reserve · Lasts until reset · 1.5× headroom` / `24% in deficit · Runs out in 2d 3h`).
+- **Menu Bar Live Indicator & Forecast Popover:** Optional stacked 2-line readout (`99% ▮+31%` / `14% ▮-24%`), compact single-line, selectable per-provider **Pace Dots**, or icon-only mode (adapting automatically to single-window plans like ChatGPT Pro Weekly), with a provider-switching popover showing pacing status icons, workday boundary ticks, warning markers, and depletion forecasts (`31% in reserve · Lasts until reset · 1.5× headroom` / `24% in deficit · Runs out in 2d 3h`).
 - **Widgets Studio & Pacing Lab:** Shows per-provider data source and response time (`ms`), previews all 6 widgets across **Sequoia / Midnight / Sunset / Studio** backdrops and **Light / Dark** modes, lets you inspect Light vs. Dark side by side with What-If sliders, and exports `@2x` PNGs.
 - **Customize Widgets (Live Applied to macOS & iPhone):** **Minimal**, **OpenAI Mono**, **Detailed**, and **Raycast** presets plus 18 display toggles:
   - **Text & Labels:** Toggle header title, header subtitle, section/column headers, window durations (`5h`/`7d`), provider names, percentage numbers, reset times, `"over / on / under pace"` pills, and depletion forecast text

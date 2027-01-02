@@ -90,6 +90,8 @@ export interface QuotaWindowMetrics {
   windowMinutes: number;
 }
 
+export type PlanWindowLayout = "dual" | "sessionOnly" | "weeklyOnly";
+
 export interface ProviderQuota {
   provider: TrackedProvider;
   accountID: string;
@@ -97,6 +99,7 @@ export interface ProviderQuota {
   session: QuotaWindowMetrics;
   weekly: QuotaWindowMetrics;
   updatedAt: number | null;
+  planWindowLayout?: PlanWindowLayout;
 }
 
 export interface PaceSnapshot {
