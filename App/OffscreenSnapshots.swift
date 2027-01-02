@@ -67,6 +67,7 @@ enum OffscreenSnapshots {
                              select specific account IDs for the pace dots menu bar style
       --menubar-dot-mode <single|windows|bars>
                              choose the per-provider indicator inside pace dots mode
+      --hide-provider-icons  hide provider logos in demo snapshots
       --popover-summary <on|off>
                              show or hide the top pace summary bar in popover snapshots
       --popover-subnames <badge+name|badge|duplicates|always>
@@ -105,6 +106,7 @@ enum OffscreenSnapshots {
         var menuBarAccountIDsOverride: [String]? = nil
         var menuBarDotModeOverride: MenuBarPaceDotMode? = nil
         var popoverSummaryOverride: Bool? = nil
+        var hideProviderIcons = false
         var popoverSubnamesOverride: PopoverAccountSubnameMode? = nil
         var startPacingWeekly = false
 
@@ -196,6 +198,7 @@ enum OffscreenSnapshots {
                 case "off", "false", "0", "hide": popoverSummaryOverride = false
                 default: return fail("unknown --popover-summary: \(options[index])")
                 }
+            case "--hide-provider-icons": hideProviderIcons = true
             case "--popover-subnames":
                 index += 1
                 guard index < options.count else { return fail("--popover-subnames requires a value") }
@@ -282,6 +285,7 @@ enum OffscreenSnapshots {
         if let popoverSummaryOverride {
             model.menuBarPrefs.showPopoverPaceSummary = popoverSummaryOverride
         }
+        if hideProviderIcons { model.displaySettings.showProviderIcons = false }
         if let popoverSubnamesOverride {
             model.menuBarPrefs.popoverAccountSubnameMode = popoverSubnamesOverride
         }

@@ -253,41 +253,22 @@ struct MenuBarPopoverView: View {
         Color(red: 0.34, green: 0.39, blue: 0.47), // slate
     ]
 
-    private func duplicateBadgeSymbol(for label: String) -> String? {
-        let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.contains("work") || lower.contains("office") || lower.contains("corp") || lower.contains("team") || lower.contains("company") {
-            return "briefcase.fill"
-        }
-        if lower.contains("personal") || lower.contains("home") || lower.contains("primary") || lower.contains("main") {
-            return "person.fill"
-        }
-        return nil
+    private func accountBadge(_ index: Int) -> some View {
+        let color = Self.duplicateBadgePalette[index % Self.duplicateBadgePalette.count]
+        return Text(String(index + 1))
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .foregroundStyle(StudioTheme.ink)
+            .frame(width: 14, height: 14)
+            .background(StudioTheme.bg, in: Circle())
+            .overlay(Circle().strokeBorder(color, lineWidth: 1.5))
+            .accessibilityHidden(true)
     }
 
-    @ViewBuilder
     private func accountIcon(_ a: ProviderAccount, showBadge: Bool, duplicateIndex: Int) -> some View {
-        let color = Self.duplicateBadgePalette[duplicateIndex % Self.duplicateBadgePalette.count]
         ZStack(alignment: .bottomTrailing) {
             ProviderIconView(provider: a.provider, size: 18)
             if showBadge {
-                if let symbol = duplicateBadgeSymbol(for: a.shortName) {
-                    ZStack {
-                        Circle()
-                            .fill(color)
-                            .frame(width: 10, height: 10)
-                        Image(systemName: symbol)
-                            .font(.system(size: 5.5, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .overlay(Circle().stroke(StudioTheme.bg, lineWidth: 1.25))
-                    .offset(x: 3, y: 3)
-                } else {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 7.5, height: 7.5)
-                        .overlay(Circle().stroke(StudioTheme.bg, lineWidth: 1.25))
-                        .offset(x: 2.5, y: 2.5)
-                }
+                accountBadge(duplicateIndex).offset(x: 4, y: 4)
             }
         }
         .frame(width: 20, height: 20)
@@ -367,14 +348,16 @@ struct MenuBarPopoverView: View {
                 if model.displaySettings.showProviderIcons {
                     accountIcon(a, showBadge: showBadge, duplicateIndex: duplicateIndex)
                 } else if showBadge {
-                    Circle()
-                        .fill(Self.duplicateBadgePalette[duplicateIndex % Self.duplicateBadgePalette.count])
-                        .frame(width: 7, height: 7)
+                    accountBadge(duplicateIndex)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(a.provider.displayName)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(StudioTheme.ink)
+                        // Label just the provider so the button still announces its quota children.
+                        .accessibilityLabel(showBadge && !showSubname
+                            ? "\(a.provider.displayName), \(a.shortName), account \(duplicateIndex + 1)"
+                            : a.provider.displayName)
                     if showSubname || creditCount > 0 {
                         HStack(spacing: 4) {
                             if showSubname {

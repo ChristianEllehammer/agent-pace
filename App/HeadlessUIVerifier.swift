@@ -309,10 +309,29 @@ enum HeadlessUIVerifier {
         guard let agBadgeRow, !agBadgeRow.combinedText.contains("Primary") else {
             throw VerificationFailure(description: "Badge-only mode should hide 'Primary' subname on Antigravity row")
         }
-        let claudeBadgeRows = badgeOnlyNodes.filter { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Claude") && !$0.combinedText.contains("menu bar") }
-        guard claudeBadgeRows.count >= 2 && claudeBadgeRows.allSatisfy({ !$0.combinedText.contains("Primary") }) else {
-            throw VerificationFailure(description: "Badge-only mode should hide subname text on duplicate Claude rows too")
+        let originalIcons = proModel.displaySettings.showProviderIcons
+        defer { proModel.displaySettings.showProviderIcons = originalIcons }
+        for icons in [true, false] {
+            proModel.displaySettings.showProviderIcons = icons
+            let nodes = hostAndCollectAX(
+                view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
+                size: CGSize(width: 356, height: 760)
+            )
+            let accounts = proModel.enabledAccounts.filter { $0.provider == .claude }
+            guard accounts.count >= 2 else { throw VerificationFailure(description: "Missing duplicate Claude fixture") }
+            for (index, account) in accounts.enumerated() {
+                let identity = "Claude, \(account.shortName), account \(index + 1)"
+                guard nodes.contains(where: {
+                    $0.role == NSAccessibility.Role.button.rawValue &&
+                    ($0.label.contains(identity) || $0.title.contains(identity)) &&
+                    (!$0.combinedText.contains("menu bar")) &&
+                    (index != 0 || $0.combinedText.contains("%") || $0.combinedText.contains("percent"))
+                }) else {
+                    throw VerificationFailure(description: "Missing badge identity or quota for \(identity) with icons \(icons): \(nodes.filter { $0.combinedText.contains("Claude") }.map(\.combinedText))")
+                }
+            }
         }
+        proModel.displaySettings.showProviderIcons = originalIcons
 
         proModel.menuBarPrefs.popoverAccountSubnameMode = .duplicatesBadgeAndText
         let dupTextNodes = hostAndCollectAX(
