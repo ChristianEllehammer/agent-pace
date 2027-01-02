@@ -71,6 +71,7 @@ struct MenuBarPopoverView: View {
             if DevBuild.isMarked { DevBuildStripe() }
         }
         .foregroundStyle(StudioTheme.ink).monospacedDigit().tint(StudioTheme.accent)
+        .focusEffectDisabled()
         .preferredColorScheme(theme.scheme)
         .onAppear {
             if model.menuBarPrefs.refreshWhenMenuOpens {
@@ -84,7 +85,7 @@ struct MenuBarPopoverView: View {
             BrandMark(size: 18)
             Text("AgentPace").font(.system(size: 13, weight: .semibold))
             Spacer()
-            StudioRefresh(model: model).keyboardShortcut("r")
+            StudioRefresh(model: model).keyboardShortcut("r").focusEffectDisabled()
             Button {
                 model.openSettings()
                 onOpenStudio()
@@ -92,12 +93,14 @@ struct MenuBarPopoverView: View {
                 Image(systemName: "gearshape").font(.system(size: 12, weight: .regular)).frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless).foregroundStyle(StudioTheme.sub)
+            .focusEffectDisabled()
             .keyboardShortcut(",", modifiers: .command)
             .help("Settings… (⌘,)").accessibilityLabel("Settings")
             Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless).foregroundStyle(StudioTheme.sub)
+            .focusEffectDisabled()
             .keyboardShortcut(.cancelAction).accessibilityLabel("Close menu")
         }
         .padding(.horizontal, 4).padding(.bottom, 8)
@@ -518,7 +521,9 @@ struct MenuBarPopoverView: View {
 
     private var footer: some View {
         VStack(spacing: 1) {
-            PopoverActionRow(title: "Open", systemImage: "macwindow") { open(.overview) }
+            PopoverActionRow(title: "Open", systemImage: "macwindow", shortcut: "⌘O", keyShortcut: KeyboardShortcut("o")) {
+                open(.overview)
+            }
             PopoverActionRow(title: "Quit", systemImage: "power", shortcut: "⌘Q", keyShortcut: KeyboardShortcut("q")) {
                 NSApp.terminate(nil)
             }

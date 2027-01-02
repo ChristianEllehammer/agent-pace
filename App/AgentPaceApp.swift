@@ -317,7 +317,21 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         pop.contentViewController = host
         popover = pop
         pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        pop.contentViewController?.view.window?.makeKey()
+        if let window = pop.contentViewController?.view.window {
+            window.initialFirstResponder = nil
+            window.makeKey()
+            window.makeFirstResponder(nil)
+            DispatchQueue.main.async { [weak window] in
+                window?.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        if let window = popover?.contentViewController?.view.window {
+            window.initialFirstResponder = nil
+            window.makeFirstResponder(nil)
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -2178,6 +2192,7 @@ struct PopoverActionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
     }
 }
 
