@@ -63,6 +63,7 @@ enum ResetStudioTests {
             let run = Fixture(root: root)
             try checkClaudeUtilizationRange(in: Fixture(root: run.makeDirectory("claude-utilization-range")))
             try checkLocalJSONWindows(in: Fixture(root: run.makeDirectory("local-json-windows")))
+            try await checkSyntheticAccountSwitching(in: Fixture(root: run.makeDirectory("synthetic-account-switch")))
             try await checkCopilotDropIn(in: Fixture(root: run.makeDirectory("copilot-drop-in")))
             try checkImportedAlertWindows(in: run)
             try checkAntigravityAlertWindows(in: Fixture(root: run.makeDirectory("antigravity-alerts")))
@@ -3264,5 +3265,139 @@ enum ResetStudioTests {
         try check(miniBarsImg.size.width > singleDotImg.size.width && singleDotImg.size.height == 22 && miniBarsImg.size.height == 22,
                   "Mini Pace Bars should render wider than Single Dot at 22pt height")
         print("Studio adaptive plan and Pace Dots menu bar regressions passed")
+    }
+
+    private static func checkSyntheticAccountSwitching(in fixture: Fixture) async throws {
+        // 1. Same Codex config directory switching between Login A (Pro 100, 2 credits) -> Login B (Plus, 0 credits)
+        //    -> unidentified login -> back to Login A. Strictly synthetic, zero live account access.
+        let dirA = try fixture.makeDirectory("codex-profile-a")
+        let dirB = try fixture.makeDirectory("codex-profile-b")
+        let accountA = ProviderAccount(id: "codex", provider: .codex, label: "Personal", configDirectory: dirA.path)
+        let profileA = ResetProfileKey(account: accountA)!
+        let ledger = ResetHistoryStore(directory: fixture.root.appendingPathComponent("switch-ledger"))
+
+        func decodeLogin(
+            accountId: String?, plan: String, primary: String, secondary: String = "null",
+            creditsCount: Int, at date: Date
+        ) -> ResetCodexReader.Reading {
+            let idField = accountId.map { #""accountId":"\#($0)","# } ?? ""
+            let creditDetails = (0..<creditsCount).map { idx in
+                #"{"id":"syn-credit-\#(idx)","resetType":"codexRateLimits","status":"available","expiresAt":null}"#
+            }.joined(separator: ",")
+            let row = #"{"id":2,"result":{\#(idField)"rateLimits":{"planType":"\#(plan)","primary":\#(primary),"secondary":\#(secondary)},"rateLimitResetCredits":{"availableCount":\#(creditsCount),"credits":[\#(creditDetails)]}}}"#
+            return ResetCodexReader.decode(Data(row.utf8), profile: profileA, at: date)!
+        }
+
+        let loginA1 = decodeLogin(
+            accountId: "synthetic-login-alpha", plan: "pro100",
+            primary: codexWindow(minutes: 10_080, used: 86, reset: t(3 * 86_400)),
+            creditsCount: 2, at: now
+        )
+        try ledger.recordCodex(loginA1, for: profileA, at: now)
+        let evA1 = try ledger.evidence(for: accountA, credentialUseAllowed: true, at: now)
+        try check(evA1?.activeScope?.plan == .pro100 && evA1?.availableResetCreditCount(at: now) == 2,
+                  "Synthetic Login A (Pro 100) must establish its own scope and 2 credits")
+
+        let loginB = decodeLogin(
+            accountId: "synthetic-login-beta", plan: "plus",
+            primary: codexWindow(minutes: 300, used: 12, reset: t(4 * 3_600)),
+            secondary: codexWindow(minutes: 10_080, used: 38, reset: t(5 * 86_400)),
+            creditsCount: 0, at: t(60)
+        )
+        try ledger.recordCodex(loginB, for: profileA, at: t(60))
+        let evB = try ledger.evidence(for: accountA, credentialUseAllowed: true, at: t(60))
+        try check(evB?.activeScope?.plan == .plus
+                  && evB?.activeScope?.providerAccountKey != evA1?.activeScope?.providerAccountKey
+                  && evB?.histories.count == 1
+                  && evB?.availableResetCreditCount(at: t(60)) == 0,
+                  "Switching to synthetic Login B must isolate history to Login B only and drop Login A credits")
+
+        let anonymous = decodeLogin(
+            accountId: nil, plan: "plus",
+            primary: codexWindow(minutes: 300, used: 1, reset: t(4 * 3_600)),
+            secondary: codexWindow(minutes: 10_080, used: 1, reset: t(5 * 86_400)),
+            creditsCount: 1, at: t(120)
+        )
+        try ledger.recordCodex(anonymous, for: profileA, at: t(120))
+        let evAnon = try ledger.evidence(for: accountA, credentialUseAllowed: true, at: t(120))
+        try check(evAnon?.activeScope == nil && evAnon?.histories.isEmpty == true,
+                  "An unidentified reply after a switch must clear activeScope and hide prior login histories")
+
+        let loginA2 = decodeLogin(
+            accountId: "synthetic-login-alpha", plan: "pro100",
+            primary: codexWindow(minutes: 10_080, used: 88, reset: t(3 * 86_400)),
+            creditsCount: 2, at: t(180)
+        )
+        try ledger.recordCodex(loginA2, for: profileA, at: t(180))
+        let evA2 = try ledger.evidence(for: accountA, credentialUseAllowed: true, at: t(180))
+        try check(evA2?.activeScope == evA1?.activeScope
+                  && evA2?.activeHistory?.samples.last?.continuity == .gap
+                  && evA2?.availableResetCreditCount(at: t(180)) == 2,
+                  "Returning to Login A restores its scope and credits with an explicit continuity gap")
+
+        // 2. Profile configDirectory switch while Pace Dots (Mini Pace Bars) is active in StudioViewModel.
+        let workAccount = ProviderAccount(id: "codex-work", provider: .codex, label: "Work", configDirectory: dirB.path)
+        let model = fixture.model(accounts: [accountA, workAccount], at: now)
+        model.menuBarPrefs.style = .paceDots
+        model.menuBarPrefs.paceDotMode = .miniBars
+        model.menuBarPrefs.paceDotAccountIDs = [accountA.id, workAccount.id]
+
+        let reqA = model.beginStudioQuotaRefresh(accounts: model.accounts)
+        let resA = await partialResult(loginA1, account: accountA, fixture: fixture, at: now)
+        model.applyStudioQuotaProgress(resA, request: reqA, at: now)
+        let beforeSwitch = model.menuBarPaceDotsPresentation(isDark: true)
+        try check(beforeSwitch.entries.first?.quota?.planWindowLayout == .weeklyOnly
+                  && beforeSwitch.toolTip.contains("Weekly 14%"),
+                  "Pace Dots must show the active Pro 100 Weekly-only balance before switching profiles")
+
+        // Render duplicate-provider Pace Dots (Personal + Work) cleanly across all 3 indicator modes.
+        for mode in MenuBarPaceDotMode.allCases {
+            model.menuBarPrefs.paceDotMode = mode
+            let pres = model.menuBarPaceDotsPresentation(isDark: true)
+            let img = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+                entries: pres.entries, prefs: model.menuBarPrefs,
+                displaySettings: model.displaySettings, now: now, forDarkBackground: true
+            )
+            try check(img.size.height == 22 && img.size.width > 40,
+                      "Duplicate-provider Pace Dots (\(mode.rawValue)) must render cleanly at 22pt")
+        }
+
+        // Re-point primary account to a new synthetic configDirectory (simulated profile switch).
+        let dirC = try fixture.makeDirectory("codex-profile-c")
+        let switchedPrimary = ProviderAccount(id: "codex", provider: .codex, label: "Personal", configDirectory: dirC.path)
+        model.accounts = [switchedPrimary, workAccount]
+        let duringSwitch = model.menuBarPaceDotsPresentation(isDark: true)
+        try check(duringSwitch.entries.first?.quota == nil
+                  && duringSwitch.toolTip.contains("No reading")
+                  && duringSwitch.renderKey != beforeSwitch.renderKey,
+                  "Switching a profile directory must immediately clear its old reading from Pace Dots")
+
+        // Late in-flight progress from the old profile request must be rejected.
+        model.applyStudioQuotaProgress(resA, request: reqA, at: t(10))
+        try check(model.menuBarPaceDotsPresentation(isDark: true).entries.first?.quota == nil,
+                  "Late progress from a superseded profile must not revive the old balance in Pace Dots")
+
+        // Fresh verified reading from the new profile (Go Monthly-only) populates Pace Dots cleanly.
+        let reqC = model.beginStudioQuotaRefresh(accounts: model.accounts)
+        let profileC = ResetProfileKey(account: switchedPrimary)!
+        let goRow = #"{"id":2,"result":{"accountId":"synthetic-login-gamma","rateLimits":{"planType":"go","primary":\#(codexWindow(minutes: 43_200, used: 25, reset: t(20 * 86_400))),"secondary":null},"rateLimitResetCredits":{"availableCount":0,"credits":[]}}}"#
+        let goReading = ResetCodexReader.decode(Data(goRow.utf8), profile: profileC, at: t(20))!
+        let resC = await partialResult(goReading, account: switchedPrimary, fixture: fixture, at: t(20))
+        model.clockNow = t(20)
+        model.applyStudioQuotaProgress(resC, request: reqC, at: t(20))
+        let afterSwitch = model.menuBarPaceDotsPresentation(isDark: true)
+        try check(afterSwitch.entries.first?.quota?.planWindowLayout == .sessionOnly
+                  && afterSwitch.toolTip.contains("Monthly 75%")
+                  && !afterSwitch.toolTip.contains("Weekly 14%"),
+                  "New profile reading must cleanly replace old window layout and balance in Pace Dots")
+
+        // Reorder and remove the secondary Work account; Pace Dots order & membership must stay consistent.
+        model.menuBarPrefs.moveAccountInPaceDots(workAccount.id, offset: -1, defaultVisibleIDs: model.defaultPaceDotAccountIDs)
+        try check(model.orderedPaceDotAccountIDs == [workAccount.id, switchedPrimary.id],
+                  "Moving Work ahead of Personal must update left-to-right order")
+        model.accounts = [switchedPrimary]
+        try check(model.orderedPaceDotAccountIDs == [switchedPrimary.id],
+                  "Removing an account must drop it cleanly from Pace Dots without disrupting remaining accounts")
+        print("Studio synthetic account-switching regressions passed")
     }
 }
