@@ -317,7 +317,21 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         pop.contentViewController = host
         popover = pop
         pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        pop.contentViewController?.view.window?.makeKey()
+        if let window = pop.contentViewController?.view.window {
+            window.initialFirstResponder = nil
+            window.makeKey()
+            window.makeFirstResponder(nil)
+            DispatchQueue.main.async { [weak window] in
+                window?.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        if let window = popover?.contentViewController?.view.window {
+            window.initialFirstResponder = nil
+            window.makeFirstResponder(nil)
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -1030,21 +1044,61 @@ final class StudioViewModel: ObservableObject {
         return (preferences, toolTip, key)
     }
 
+    /// Enabled accounts in the user's preferred top-to-bottom menu bar popover order.
+    var orderedPopoverAccounts: [ProviderAccount] {
+        let base = enabledAccounts
+        guard let custom = menuBarPrefs.accountOrderIDs, !custom.isEmpty else { return base }
+        let rank = Dictionary(uniqueKeysWithValues: custom.enumerated().map { ($1, $0) })
+        return base.enumerated().sorted { lhs, rhs in
+            let lRank = rank[lhs.element.id] ?? Int.max
+            let rRank = rank[rhs.element.id] ?? Int.max
+            if lRank != rRank { return lRank < rRank }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    func reorderPopoverAccount(from sourceID: String, to targetID: String) {
+        let currentIDs = orderedPopoverAccounts.map(\.id)
+        menuBarPrefs.reorderAccount(
+            from: sourceID,
+            to: targetID,
+            currentIDs: currentIDs,
+            defaultPaceDotIDs: defaultPaceDotAccountIDs
+        )
+        saveMenuBarPrefs()
+    }
+
     /// Default account IDs displayed in `paceDots` mode when the user has not customized the list.
     var defaultPaceDotAccountIDs: [String] {
-        let liveIDs = studioSnapshot.orderedProviders.map(\.id)
-        if !liveIDs.isEmpty { return liveIDs }
-        return displayAccounts
-            .filter { displaySettings.isProviderEnabled($0.provider) }
+        let liveSet = Set(studioSnapshot.orderedProviders.map(\.id))
+        if !liveSet.isEmpty {
+            let orderedLive = orderedPopoverAccounts.map(\.id).filter { liveSet.contains($0) }
+            if !orderedLive.isEmpty { return orderedLive }
+            return studioSnapshot.orderedProviders.map(\.id)
+        }
+        return orderedPopoverAccounts
             .prefix(4)
             .map(\.id)
     }
 
+    /// Ordered account IDs currently active in `Pace Dots` mode (preserves explicit left-to-right order).
+    var orderedPaceDotAccountIDs: [String] {
+        let enabledIDs = Set(displayAccounts.filter { displaySettings.isProviderEnabled($0.provider) }.map(\.id))
+        let raw = menuBarPrefs.paceDotAccountIDs ?? defaultPaceDotAccountIDs
+        var seen = Set<String>()
+        return raw.filter { enabledIDs.contains($0) && seen.insert($0).inserted }
+    }
+
     /// Enabled accounts available to toggle in the `Pace Dots` menu bar picker.
+    /// Currently displayed accounts come first in their exact left-to-right menu bar order.
     var paceDotSelectableAccounts: [ProviderAccount] {
         let enabled = displayAccounts.filter { displaySettings.isProviderEnabled($0.provider) }
+        let selectedOrder = Dictionary(uniqueKeysWithValues: orderedPaceDotAccountIDs.enumerated().map { ($1, $0) })
         let liveOrder = Dictionary(uniqueKeysWithValues: studioSnapshot.orderedProviders.enumerated().map { ($1.id, $0) })
         return enabled.sorted { lhs, rhs in
+            let lSel = selectedOrder[lhs.id] ?? Int.max
+            let rSel = selectedOrder[rhs.id] ?? Int.max
+            if lSel != rSel { return lSel < rSel }
             let lIdx = liveOrder[lhs.id] ?? Int.max
             let rIdx = liveOrder[rhs.id] ?? Int.max
             if lIdx != rIdx { return lIdx < rIdx }
@@ -1055,20 +1109,12 @@ final class StudioViewModel: ObservableObject {
     func menuBarPaceDotsPresentation(isDark: Bool)
         -> (entries: [MenuBarLabelRenderer.PaceDotEntry], toolTip: String, renderKey: String) {
         let snapshot = studioSnapshot
-        let defaults = defaultPaceDotAccountIDs
-        let selectedIDs = menuBarPrefs.paceDotAccountIDs ?? defaults
         let enabledByID = Dictionary(
             uniqueKeysWithValues: displayAccounts
                 .filter { displaySettings.isProviderEnabled($0.provider) }
                 .map { ($0.id, $0) }
         )
-        let orderedIDs: [String]
-        if menuBarPrefs.paceDotAccountIDs == nil {
-            orderedIDs = defaults
-        } else {
-            let selectedSet = Set(selectedIDs)
-            orderedIDs = paceDotSelectableAccounts.map(\.id).filter { selectedSet.contains($0) }
-        }
+        let orderedIDs = orderedPaceDotAccountIDs
 
         let entries: [MenuBarLabelRenderer.PaceDotEntry] = orderedIDs.compactMap { id in
             guard let account = enabledByID[id] else { return nil }
@@ -1079,20 +1125,29 @@ final class StudioViewModel: ObservableObject {
 
         let schedule = displaySettings.paceSchedule
         let showUsed = displaySettings.showUsedPercent
+        let dotMode = menuBarPrefs.paceDotMode
         var keyParts: [String] = [
             "paceDots",
+            dotMode.rawValue,
             "\(menuBarPrefs.colorPaceIndicator)",
+            "\(showUsed)",
             "\(menuBarPrefs.appIconStyle.rawValue)",
             "\(isDark)",
         ]
         var tipLines: [String] = []
         for entry in entries {
             if let quota = entry.quota, !entry.isStale {
-                let statuses = quota.activeWindows.map { window -> String in
+                let windowKeys = quota.activeWindows.map { window -> String in
                     guard quota.isKnown(window, at: clockNow) else { return "u" }
-                    return window.status(at: clockNow, schedule: schedule).rawValue
+                    let status = window.status(at: clockNow, schedule: schedule).rawValue
+                    if dotMode == .miniBars {
+                        let pct = window.displayedRoundedPercent(showUsed: showUsed)
+                        let tgt = Int(window.displayedTargetPercent(showUsed: showUsed, schedule: schedule, now: clockNow).rounded())
+                        return "\(status):\(pct)/\(tgt)"
+                    }
+                    return status
                 }
-                keyParts.append("\(entry.account.id):\(quota.planWindowLayout.rawValue):\(statuses.joined(separator: ","))")
+                keyParts.append("\(entry.account.id):\(entry.account.shortName):\(quota.planWindowLayout.rawValue):\(windowKeys.joined(separator: ","))")
                 let summary = quota.activeWindows.map { window -> String in
                     guard quota.isKnown(window, at: clockNow) else { return "\(window.label) —" }
                     let pct = window.displayedRoundedPercent(showUsed: showUsed)
@@ -1101,7 +1156,7 @@ final class StudioViewModel: ObservableObject {
                 }.joined(separator: " · ")
                 tipLines.append("\(entry.account.accountDisplayTitle): \(summary)")
             } else {
-                keyParts.append("\(entry.account.id):\(entry.isStale ? "stale" : "none")")
+                keyParts.append("\(entry.account.id):\(entry.account.shortName):\(entry.isStale ? "stale" : "none")")
                 tipLines.append("\(entry.account.accountDisplayTitle): \(entry.isStale ? "Saved reading" : "No reading")")
             }
         }
@@ -1625,6 +1680,11 @@ final class StudioViewModel: ObservableObject {
             menuBarPrefs.paceDotAccountIDs = paceIDs
             menuBarChanged = true
         }
+        if var orderIDs = menuBarPrefs.accountOrderIDs, orderIDs.contains(id) {
+            orderIDs.removeAll { $0 == id }
+            menuBarPrefs.accountOrderIDs = orderIDs
+            menuBarChanged = true
+        }
         if menuBarChanged {
             saveMenuBarPrefs()
         }
@@ -2132,6 +2192,7 @@ struct PopoverActionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
     }
 }
 

@@ -91,6 +91,10 @@ struct StudioAccountQuota: Identifiable {
         return [.session, .monthly, .weekly].filter { observed.contains($0) || supported.contains($0) }
     }
 
+    var isSingleWindowPlan: Bool {
+        (full?.isSingleWindow == true || expectedWindows?.count == 1) && windows.count == 1
+    }
+
     func isStale(at now: Date) -> Bool {
         if savedOnly { return true }
         if provider == .claude, isCached, let observedAt {
@@ -200,6 +204,20 @@ enum StudioResetText {
         let end = Calendar.current.isDate(from, inSameDayAs: through)
             ? through.formatted(date: .omitted, time: .shortened) : date(through)
         return "\(date(from)) – \(end)"
+    }
+}
+
+extension ResetAccountEvidence {
+    /// Count of currently known available reset credits (fresh provider balance or manual active grants).
+    func availableResetCreditCount(at now: Date) -> Int {
+        switch providerCredits {
+        case .current(let check) where check.isFresh(at: now):
+            return max(0, check.availableCount ?? 0)
+        case .manualOnly:
+            return manualCredits(at: now).count
+        case .current, .stale, .unavailable, .unchecked, .credentialAccessDisabled:
+            return 0
+        }
     }
 }
 

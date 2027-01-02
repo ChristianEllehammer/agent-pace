@@ -65,6 +65,8 @@ enum OffscreenSnapshots {
                              set the menu bar display style for settings/menubar snapshots
       --menubar-accounts <id1,id2,...>
                              select specific account IDs for the pace dots menu bar style
+      --menubar-dot-mode <single|windows|bars>
+                             choose the per-provider indicator inside pace dots mode
       --weekly             start Pacing snapshots on the Weekly window
     """
 
@@ -97,6 +99,7 @@ enum OffscreenSnapshots {
         var publicSignalsFixture: String? = nil
         var menuBarStyleOverride: MenuBarDisplayStyle? = nil
         var menuBarAccountIDsOverride: [String]? = nil
+        var menuBarDotModeOverride: MenuBarPaceDotMode? = nil
         var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
@@ -170,6 +173,15 @@ enum OffscreenSnapshots {
                     .split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
+            case "--menubar-dot-mode":
+                index += 1
+                guard index < options.count else { return fail("--menubar-dot-mode requires a value") }
+                switch options[index].lowercased() {
+                case "single", "dot", "singledot": menuBarDotModeOverride = .singleDot
+                case "windows", "dots", "windowdots": menuBarDotModeOverride = .windowDots
+                case "bars", "minibars", "mini-bars": menuBarDotModeOverride = .miniBars
+                default: return fail("unknown --menubar-dot-mode: \(options[index])")
+                }
             case "--weekly":
                 startPacingWeekly = true
             default:
@@ -239,6 +251,9 @@ enum OffscreenSnapshots {
         }
         if let menuBarAccountIDsOverride {
             model.menuBarPrefs.paceDotAccountIDs = menuBarAccountIDsOverride
+        }
+        if let menuBarDotModeOverride {
+            model.menuBarPrefs.paceDotMode = menuBarDotModeOverride
         }
         guard let surfaceView = makeView(
             for: surface,
@@ -724,7 +739,9 @@ enum OffscreenSnapshots {
             content = AnyView(StudioRootView(model: model))
         case "popover":
             if argument == "list" || argument == "all" {
-                model.menuBarPrefs.style = .appIcon
+                if !model.menuBarPrefs.style.showsAllAccounts {
+                    model.menuBarPrefs.style = .appIcon
+                }
             } else if let argument, argument != "single" {
                 return nil
             }
