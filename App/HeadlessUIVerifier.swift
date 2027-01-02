@@ -231,7 +231,7 @@ enum HeadlessUIVerifier {
 
         try sendShortcut("o", modifiers: .command, keyCode: 31)
         guard openStudioCount == 1 && model.selection == .overview else {
-            throw VerificationFailure(description: "⌘O failed: openStudioCount=\(openStudioCount), selection=\(model.selection)")
+            throw VerificationFailure(description: "⌘O failed: openStudioCount=\(openStudioCount), selection=\(String(describing: model.selection))")
         }
 
         try sendShortcut(",", modifiers: .command, keyCode: 43)
@@ -267,13 +267,72 @@ enum HeadlessUIVerifier {
             size: CGSize(width: 356, height: 760)
         )
         let proListText = proListNodes.map(\.combinedText).joined(separator: "\n")
-        for required in ["Refresh readings", "Settings", "Close menu", "Open", "⌘O", "Quit", "⌘Q", "Weekly · 7d"] {
+        for required in ["Refresh readings", "Settings", "Close menu", "Open", "⌘O", "Quit", "⌘Q", "Weekly · ", "5h · ", "7d · ", "Next reset "] {
             guard proListText.contains(required) else {
                 throw VerificationFailure(description: "Pro Weekly popover list AX tree missing '\(required)'")
             }
         }
+        guard !proListText.contains("Weekly · 7d") else {
+            throw VerificationFailure(description: "Popover list AX tree still contains removed 'Weekly · 7d' pill")
+        }
         guard proListNodes.contains(where: { $0.label.contains("from menu bar") || $0.label.contains("in menu bar") }) else {
             throw VerificationFailure(description: "Popover list AX tree missing Pace Dots pin toggle labels")
+        }
+
+        // Verify summary bar toggle hides the top pace banner cleanly AND no arrow status labels appear in rows.
+        proModel.menuBarPrefs.showPopoverPaceSummary = false
+        let noSummaryNodes = hostAndCollectAX(
+            view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
+            size: CGSize(width: 356, height: 760)
+        )
+        let noSummaryText = noSummaryNodes.map(\.combinedText).joined(separator: "\n")
+        guard !noSummaryText.contains("Next reset ") && !noSummaryText.contains("over pace") else {
+            throw VerificationFailure(description: "Hiding popover pace summary bar left summary banner in live AX tree")
+        }
+        for arrowLabel in ["Over pace", "Reserve", "On pace"] {
+            let hasArrowImage = noSummaryNodes.contains(where: {
+                $0.role == NSAccessibility.Role.image.rawValue && $0.label == arrowLabel
+            })
+            guard !hasArrowImage else {
+                throw VerificationFailure(description: "Removed pointing-arrow pace icon '\(arrowLabel)' still present in popover list AX tree")
+            }
+        }
+        proModel.menuBarPrefs.showPopoverPaceSummary = true
+
+        // Verify configurable subname modes (badge-only hides subname text; always shows Primary on single-account Antigravity).
+        proModel.menuBarPrefs.popoverAccountSubnameMode = .duplicatesBadge
+        let badgeOnlyNodes = hostAndCollectAX(
+            view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
+            size: CGSize(width: 356, height: 760)
+        )
+        let agBadgeRow = badgeOnlyNodes.first(where: { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Antigravity") && !$0.combinedText.contains("menu bar") })
+        guard let agBadgeRow, !agBadgeRow.combinedText.contains("Primary") else {
+            throw VerificationFailure(description: "Badge-only mode should hide 'Primary' subname on Antigravity row")
+        }
+        let claudeBadgeRows = badgeOnlyNodes.filter { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Claude") && !$0.combinedText.contains("menu bar") }
+        guard claudeBadgeRows.count >= 2 && claudeBadgeRows.allSatisfy({ !$0.combinedText.contains("Primary") }) else {
+            throw VerificationFailure(description: "Badge-only mode should hide subname text on duplicate Claude rows too")
+        }
+
+        proModel.menuBarPrefs.popoverAccountSubnameMode = .duplicatesBadgeAndText
+        let dupTextNodes = hostAndCollectAX(
+            view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
+            size: CGSize(width: 356, height: 760)
+        )
+        let agDupRow = dupTextNodes.first(where: { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Antigravity") && !$0.combinedText.contains("menu bar") })
+        let claudePrimaryDupRow = dupTextNodes.first(where: { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Claude") && $0.combinedText.contains("Primary") })
+        guard let agDupRow, !agDupRow.combinedText.contains("Primary"), claudePrimaryDupRow != nil else {
+            throw VerificationFailure(description: "Duplicates mode should hide 'Primary' on single Antigravity while keeping it on duplicate Claude")
+        }
+
+        proModel.menuBarPrefs.popoverAccountSubnameMode = .always
+        let alwaysNodes = hostAndCollectAX(
+            view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
+            size: CGSize(width: 356, height: 760)
+        )
+        let agAlwaysRow = alwaysNodes.first(where: { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Antigravity") && !$0.combinedText.contains("menu bar") })
+        guard let agAlwaysRow, agAlwaysRow.combinedText.contains("Primary") else {
+            throw VerificationFailure(description: "Always mode should show 'Primary' subname on Antigravity row")
         }
 
         let proDetailNodes = hostAndCollectAX(
@@ -306,8 +365,8 @@ enum HeadlessUIVerifier {
             size: CGSize(width: 356, height: 760)
         )
         let goListText = goListNodes.map(\.combinedText).joined(separator: "\n")
-        guard goListText.contains("Monthly · 30d") else {
-            throw VerificationFailure(description: "Go Monthly popover list AX tree missing 'Monthly · 30d'")
+        guard goListText.contains("Monthly · ") && !goListText.contains("Monthly · 30d") else {
+            throw VerificationFailure(description: "Go Monthly popover list AX tree should use inline 'Monthly · <reset>' without pill")
         }
 
         let goDetailNodes = hostAndCollectAX(
@@ -327,7 +386,7 @@ enum HeadlessUIVerifier {
             throw VerificationFailure(description: "Go Monthly detail AX tree should show 'Monthly · 30d' without 'Session · 5h'")
         }
 
-        return "Codex Pro (Weekly · 7d only) and Go (Monthly · 30d only) verified in live list + detail AX trees (\(proListNodes.count) list nodes)"
+        return "Inline timelines (Weekly/Monthly/5h/7d, no pills, no arrows), summary toggle, all 4 subname/badge modes, and Pro/Go detail AX trees verified"
     }
 
     // MARK: - 3. Live Drag-to-Reorder, Pin Toggle & Pace Dots Sync

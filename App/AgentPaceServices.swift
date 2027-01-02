@@ -51,6 +51,27 @@ public enum MenuBarPaceDotMode: String, CaseIterable, Codable, Sendable, Identif
     }
 }
 
+public enum PopoverAccountSubnameMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case duplicatesBadgeAndText = "Badge + name (duplicates)"
+    case duplicatesBadge = "Badge only (duplicates)"
+    case duplicatesText = "Name only (duplicates)"
+    case always = "Always show names"
+
+    public var id: String { rawValue }
+
+    public var showsBadgeForDuplicates: Bool {
+        self == .duplicatesBadge || self == .duplicatesBadgeAndText
+    }
+
+    public func showsSubnameText(isDuplicateProvider: Bool) -> Bool {
+        switch self {
+        case .always: return true
+        case .duplicatesText, .duplicatesBadgeAndText: return isDuplicateProvider
+        case .duplicatesBadge: return false
+        }
+    }
+}
+
 public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable {
     public var enabled: Bool
     public var style: MenuBarDisplayStyle
@@ -67,6 +88,10 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
     public var paceDotModeRaw: String?
     /// Explicit account display order in the menu bar popover list (top to bottom). `nil` uses default account order.
     public var accountOrderIDs: [String]?
+    /// Show the summary banner ("N over pace · Next reset …") at the top of the popover list. `nil` defaults to `true`.
+    public var showPopoverPaceSummaryRaw: Bool?
+    /// Controls subname labels ("Primary", "work") and non-text duplicate account badges in the popover list.
+    public var popoverAccountSubnameModeRaw: String?
 
     public init(
         enabled: Bool = true,
@@ -80,7 +105,9 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         appIconStyleRaw: String? = nil,
         paceDotAccountIDs: [String]? = nil,
         paceDotModeRaw: String? = nil,
-        accountOrderIDs: [String]? = nil
+        accountOrderIDs: [String]? = nil,
+        showPopoverPaceSummaryRaw: Bool? = nil,
+        popoverAccountSubnameModeRaw: String? = nil
     ) {
         self.enabled = enabled
         self.style = style
@@ -94,11 +121,23 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         self.paceDotAccountIDs = paceDotAccountIDs
         self.paceDotModeRaw = paceDotModeRaw
         self.accountOrderIDs = accountOrderIDs
+        self.showPopoverPaceSummaryRaw = showPopoverPaceSummaryRaw
+        self.popoverAccountSubnameModeRaw = popoverAccountSubnameModeRaw
     }
 
     public var paceDotMode: MenuBarPaceDotMode {
         get { paceDotModeRaw.flatMap(MenuBarPaceDotMode.init(rawValue:)) ?? .windowDots }
         set { paceDotModeRaw = newValue.rawValue }
+    }
+
+    public var showPopoverPaceSummary: Bool {
+        get { showPopoverPaceSummaryRaw ?? true }
+        set { showPopoverPaceSummaryRaw = newValue }
+    }
+
+    public var popoverAccountSubnameMode: PopoverAccountSubnameMode {
+        get { popoverAccountSubnameModeRaw.flatMap(PopoverAccountSubnameMode.init(rawValue:)) ?? .duplicatesBadgeAndText }
+        set { popoverAccountSubnameModeRaw = newValue.rawValue }
     }
 
     public func isAccountShownInPaceDots(_ accountID: String, defaultVisibleIDs: [String]) -> Bool {

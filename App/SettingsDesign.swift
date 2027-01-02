@@ -658,6 +658,8 @@ enum SettingsSearchIndex {
         .init(id: "menu-bar-pace-delta", page: .menuBar, targetID: "menu-bar-pace-delta", title: "Show pace delta", keywords: "reserve deficit percentage indicator"),
         .init(id: "menu-bar-color-pace", page: .menuBar, targetID: "menu-bar-color-pace", title: "Color pace indicator", keywords: "green red pace bar"),
         .init(id: "menu-bar-pace-sign", page: .menuBar, targetID: "menu-bar-pace-sign", title: "Pace sign convention", keywords: "reserve positive deficit plus minus"),
+        .init(id: "menu-bar-pace-summary", page: .menuBar, targetID: "menu-bar-pace-summary", title: "Show pace summary bar", keywords: "over pace banner next reset popover header hide"),
+        .init(id: "menu-bar-account-labels", page: .menuBar, targetID: "menu-bar-account-labels", title: "Account subnames", keywords: "primary work duplicate badge icon label popover"),
         .init(id: "menu-bar-refresh", page: .menuBar, targetID: "menu-bar-refresh", title: "Refresh when opened", keywords: "menu bar popover automatic refresh"),
 
         // Alerts

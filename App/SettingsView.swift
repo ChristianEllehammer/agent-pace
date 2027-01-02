@@ -1475,6 +1475,28 @@ struct MenuBarSettingsPage: View {
                 }
                 SettingsDivider()
                 SettingsRow(
+                    title: "Show pace summary bar",
+                    description: "Display the top over-pace count and next reset banner in the popover.",
+                    targetID: "menu-bar-pace-summary"
+                ) {
+                    T3Switch(isOn: $model.menuBarPrefs.showPopoverPaceSummary)
+                }
+                SettingsDivider()
+                SettingsRow(
+                    title: "Account subnames",
+                    description: "Choose whether to show Primary / work labels or differentiate duplicate accounts with icon badges.",
+                    targetID: "menu-bar-account-labels"
+                ) {
+                    T3Select(
+                        options: PopoverAccountSubnameMode.allCases.map {
+                            T3SelectOption(value: $0, label: $0.rawValue)
+                        },
+                        selection: $model.menuBarPrefs.popoverAccountSubnameMode,
+                        width: 214
+                    )
+                }
+                SettingsDivider()
+                SettingsRow(
                     title: "Refresh when opened",
                     description: "Refresh quotas automatically when opening the menu bar popover.",
                     targetID: "menu-bar-refresh"
