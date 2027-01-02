@@ -65,6 +65,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
     public var paceDotAccountIDs: [String]?
     /// Indicator style inside `paceDots` mode (`Single Dot`, `Session + Weekly`, or `Mini Pace Bars`).
     public var paceDotModeRaw: String?
+    /// Explicit account display order in the menu bar popover list (top to bottom). `nil` uses default account order.
+    public var accountOrderIDs: [String]?
 
     public init(
         enabled: Bool = true,
@@ -77,7 +79,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         selectedAccountIDRaw: String? = nil,
         appIconStyleRaw: String? = nil,
         paceDotAccountIDs: [String]? = nil,
-        paceDotModeRaw: String? = nil
+        paceDotModeRaw: String? = nil,
+        accountOrderIDs: [String]? = nil
     ) {
         self.enabled = enabled
         self.style = style
@@ -90,6 +93,7 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         self.appIconStyleRaw = appIconStyleRaw
         self.paceDotAccountIDs = paceDotAccountIDs
         self.paceDotModeRaw = paceDotModeRaw
+        self.accountOrderIDs = accountOrderIDs
     }
 
     public var paceDotMode: MenuBarPaceDotMode {
@@ -124,6 +128,36 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         let item = current.remove(at: index)
         current.insert(item, at: target)
         paceDotAccountIDs = current
+    }
+
+    public mutating func reorderAccount(
+        from sourceID: String,
+        to targetID: String,
+        currentIDs: [String],
+        defaultPaceDotIDs: [String]
+    ) {
+        guard sourceID != targetID else { return }
+        var order = accountOrderIDs ?? currentIDs
+        for id in currentIDs where !order.contains(id) {
+            order.append(id)
+        }
+        guard let fromIdx = order.firstIndex(of: sourceID),
+              let toIdx = order.firstIndex(of: targetID) else { return }
+        let moved = order.remove(at: fromIdx)
+        order.insert(moved, at: toIdx)
+        accountOrderIDs = order
+
+        // Keep explicit Pace Dots left-to-right order aligned with the authoritative dragged order.
+        if let dots = paceDotAccountIDs {
+            let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+            paceDotAccountIDs = dots.enumerated().sorted { lhs, rhs in
+                let lRank = rank[lhs.element] ?? Int.max
+                let rRank = rank[rhs.element] ?? Int.max
+                return lRank != rRank ? lRank < rRank : lhs.offset < rhs.offset
+            }.map(\.element)
+        } else if defaultPaceDotIDs.contains(sourceID) && defaultPaceDotIDs.contains(targetID) {
+            // defaultPaceDotAccountIDs already reads orderedPopoverAccounts automatically.
+        }
     }
 
     public var appIconStyle: MenuBarIconStyle {

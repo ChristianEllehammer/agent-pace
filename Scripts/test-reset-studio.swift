@@ -3395,6 +3395,15 @@ enum ResetStudioTests {
         model.menuBarPrefs.moveAccountInPaceDots(workAccount.id, offset: -1, defaultVisibleIDs: model.defaultPaceDotAccountIDs)
         try check(model.orderedPaceDotAccountIDs == [workAccount.id, switchedPrimary.id],
                   "Moving Work ahead of Personal must update left-to-right order")
+        // Drag Work above Personal in the popover, then drag Personal back above Work.
+        model.reorderPopoverAccount(from: workAccount.id, to: switchedPrimary.id)
+        try check(model.orderedPopoverAccounts.map(\.id) == [workAccount.id, switchedPrimary.id]
+                  && model.orderedPaceDotAccountIDs == [workAccount.id, switchedPrimary.id],
+                  "Dragging Work to top in the popover must sync both popover and Pace Dots order")
+        model.reorderPopoverAccount(from: switchedPrimary.id, to: workAccount.id)
+        try check(model.orderedPopoverAccounts.map(\.id) == [switchedPrimary.id, workAccount.id]
+                  && model.orderedPaceDotAccountIDs == [switchedPrimary.id, workAccount.id],
+                  "Dragging Personal back to top must sync both popover and Pace Dots order")
         model.accounts = [switchedPrimary]
         try check(model.orderedPaceDotAccountIDs == [switchedPrimary.id],
                   "Removing an account must drop it cleanly from Pace Dots without disrupting remaining accounts")

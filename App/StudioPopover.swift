@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 enum PopoverQuotaReading {
     case current(QuotaWindowMetrics)
@@ -29,6 +30,8 @@ struct MenuBarPopoverView: View {
     @State private var single: Bool
     @State private var accountID: String
     @State private var hover: String?
+    @State private var draggingID: String?
+    @State private var dropTargetID: String?
     @AppStorage("studioAppearance") private var theme: WidgetAppearanceMode = .system
 
     init(model: StudioViewModel, close: @escaping () -> Void, onOpenStudio: @escaping () -> Void) {
@@ -39,7 +42,7 @@ struct MenuBarPopoverView: View {
         _accountID = State(initialValue: model.menuBarPrefs.selectedAccountID)
     }
 
-    private var accounts: [ProviderAccount] { model.enabledAccounts }
+    private var accounts: [ProviderAccount] { model.orderedPopoverAccounts }
     private var selected: ProviderAccount? { accounts.first { $0.id == accountID } ?? accounts.first { $0.id == model.menuBarQuota?.id } ?? accounts.first }
 
     var body: some View {
@@ -63,7 +66,7 @@ struct MenuBarPopoverView: View {
                 Text(message).font(.caption).foregroundStyle(StudioTheme.muted).lineLimit(2).padding(.top, 6)
             }
         }
-        .padding(12).frame(width: 340)
+        .padding(12).frame(width: 356)
         .overlay(alignment: .top) {
             if DevBuild.isMarked { DevBuildStripe() }
         }
@@ -127,8 +130,8 @@ struct MenuBarPopoverView: View {
             }
             HStack(spacing: 8) {
                 Text("Account")
-                    .padding(.leading, model.displaySettings.showProviderIcons ? 24 : 0)
-                    .frame(width: 112, alignment: .leading)
+                    .padding(.leading, 16 + (model.displaySettings.showProviderIcons ? 24 : 0))
+                    .frame(width: 128, alignment: .leading)
                 Text(hasMonthly ? "Session / Monthly" : "Session").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Weekly").frame(maxWidth: .infinity, alignment: .leading)
                 if model.menuBarPrefs.style.isMultiAccountPace {
@@ -137,17 +140,37 @@ struct MenuBarPopoverView: View {
             }
             .font(.system(size: 10.5, weight: .medium)).foregroundStyle(StudioTheme.sub)
             .padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 5)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.account.id) { index, row in
-                        let a = row.account
-                        accountRowContainer(a, row.quota)
-                            .onHover { hover = $0 ? a.id : nil }
-                        if index < accounts.count - 1 { StudioRule().padding(.leading, 6) }
-                    }
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.account.id) { index, row in
+                    let a = row.account
+                    accountRowContainer(a, row.quota)
+                        .opacity(draggingID == a.id ? 0.45 : 1.0)
+                        .overlay {
+                            if dropTargetID == a.id && draggingID != nil && draggingID != a.id {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(StudioTheme.accent.opacity(0.75), lineWidth: 1.5)
+                            }
+                        }
+                        .onHover { hover = $0 ? a.id : nil }
+                        .onDrag {
+                            draggingID = a.id
+                            return NSItemProvider(object: a.id as NSString)
+                        }
+                        .onDrop(
+                            of: [.text],
+                            delegate: PopoverAccountDropDelegate(
+                                targetID: a.id,
+                                draggingID: $draggingID,
+                                dropTargetID: $dropTargetID
+                            ) { fromID, toID in
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    model.reorderPopoverAccount(from: fromID, to: toID)
+                                }
+                            }
+                        )
+                    if index < accounts.count - 1 { StudioRule().padding(.leading, 6) }
                 }
             }
-            .frame(height: min(330, CGFloat(accounts.count) * 54)).scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -207,6 +230,13 @@ struct MenuBarPopoverView: View {
         let isPinnedInBar = showPinControl
             && model.menuBarPrefs.isAccountShownInPaceDots(a.id, defaultVisibleIDs: defaultIDs)
         HStack(spacing: 4) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(StudioTheme.muted)
+                .frame(width: 12, height: 24)
+                .opacity(hover == a.id || draggingID == a.id ? 0.85 : 0.28)
+                .help("Drag to reorder")
+                .accessibilityHidden(true)
             Button { accountID = a.id; single = true } label: {
                 accountRow(a, q)
             }
@@ -494,5 +524,34 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(.top, 4)
+    }
+}
+
+private struct PopoverAccountDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    @Binding var dropTargetID: String?
+    let onMove: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        dropTargetID = targetID
+        guard let sourceID = draggingID, sourceID != targetID else { return }
+        onMove(sourceID, targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTargetID == targetID {
+            dropTargetID = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        dropTargetID = nil
+        return true
     }
 }

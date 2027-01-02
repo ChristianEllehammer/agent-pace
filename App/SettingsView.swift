@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Studio Settings Navigation
 
@@ -1172,6 +1173,8 @@ struct MenuBarSettingsPage: View {
     @ObservedObject var model: StudioViewModel
     let focusTarget: SettingsFocusTarget?
     @State private var showPopoverPreview = false
+    @State private var draggingAccountID: String?
+    @State private var dropTargetAccountID: String?
 
     private var pinnedBinding: Binding<String> {
         Binding(
@@ -1349,6 +1352,12 @@ struct MenuBarSettingsPage: View {
                                     let accountQuota = model.studioSnapshot.quota(forAccountID: account.id)
                                     let activePosition = activeIDs.firstIndex(of: account.id)
                                     HStack(spacing: 10) {
+                                        Image(systemName: "line.3.horizontal")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(SettingsTheme.muted.opacity(activePosition != nil ? 0.65 : 0.25))
+                                            .frame(width: 12)
+                                            .help("Drag to reorder")
+                                            .accessibilityHidden(true)
                                         ProviderIconView(provider: account.provider, size: 15)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(account.accountDisplayTitle)
@@ -1377,6 +1386,28 @@ struct MenuBarSettingsPage: View {
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 8)
+                                    .opacity(draggingAccountID == account.id ? 0.45 : 1.0)
+                                    .background(
+                                        dropTargetAccountID == account.id && draggingAccountID != nil && draggingAccountID != account.id
+                                            ? SettingsTheme.primarySoft
+                                            : Color.clear
+                                    )
+                                    .onDrag {
+                                        draggingAccountID = account.id
+                                        return NSItemProvider(object: account.id as NSString)
+                                    }
+                                    .onDrop(
+                                        of: [.text],
+                                        delegate: SettingsAccountDropDelegate(
+                                            targetID: account.id,
+                                            draggingID: $draggingAccountID,
+                                            dropTargetID: $dropTargetAccountID
+                                        ) { fromID, toID in
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                model.reorderPopoverAccount(from: fromID, to: toID)
+                                            }
+                                        }
+                                    )
                                     if index + 1 < selectable.count {
                                         Divider().overlay(SettingsTheme.divider)
                                     }
@@ -1477,6 +1508,35 @@ struct MenuBarSettingsPage: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(SettingsTheme.muted)
         }
+    }
+}
+
+private struct SettingsAccountDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    @Binding var dropTargetID: String?
+    let onMove: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        dropTargetID = targetID
+        guard let sourceID = draggingID, sourceID != targetID else { return }
+        onMove(sourceID, targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTargetID == targetID {
+            dropTargetID = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        dropTargetID = nil
+        return true
     }
 }
 

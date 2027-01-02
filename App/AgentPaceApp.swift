@@ -1030,12 +1030,39 @@ final class StudioViewModel: ObservableObject {
         return (preferences, toolTip, key)
     }
 
+    /// Enabled accounts in the user's preferred top-to-bottom menu bar popover order.
+    var orderedPopoverAccounts: [ProviderAccount] {
+        let base = enabledAccounts
+        guard let custom = menuBarPrefs.accountOrderIDs, !custom.isEmpty else { return base }
+        let rank = Dictionary(uniqueKeysWithValues: custom.enumerated().map { ($1, $0) })
+        return base.enumerated().sorted { lhs, rhs in
+            let lRank = rank[lhs.element.id] ?? Int.max
+            let rRank = rank[rhs.element.id] ?? Int.max
+            if lRank != rRank { return lRank < rRank }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    func reorderPopoverAccount(from sourceID: String, to targetID: String) {
+        let currentIDs = orderedPopoverAccounts.map(\.id)
+        menuBarPrefs.reorderAccount(
+            from: sourceID,
+            to: targetID,
+            currentIDs: currentIDs,
+            defaultPaceDotIDs: defaultPaceDotAccountIDs
+        )
+        saveMenuBarPrefs()
+    }
+
     /// Default account IDs displayed in `paceDots` mode when the user has not customized the list.
     var defaultPaceDotAccountIDs: [String] {
-        let liveIDs = studioSnapshot.orderedProviders.map(\.id)
-        if !liveIDs.isEmpty { return liveIDs }
-        return displayAccounts
-            .filter { displaySettings.isProviderEnabled($0.provider) }
+        let liveSet = Set(studioSnapshot.orderedProviders.map(\.id))
+        if !liveSet.isEmpty {
+            let orderedLive = orderedPopoverAccounts.map(\.id).filter { liveSet.contains($0) }
+            if !orderedLive.isEmpty { return orderedLive }
+            return studioSnapshot.orderedProviders.map(\.id)
+        }
+        return orderedPopoverAccounts
             .prefix(4)
             .map(\.id)
     }
@@ -1637,6 +1664,11 @@ final class StudioViewModel: ObservableObject {
         if var paceIDs = menuBarPrefs.paceDotAccountIDs, paceIDs.contains(id) {
             paceIDs.removeAll { $0 == id }
             menuBarPrefs.paceDotAccountIDs = paceIDs
+            menuBarChanged = true
+        }
+        if var orderIDs = menuBarPrefs.accountOrderIDs, orderIDs.contains(id) {
+            orderIDs.removeAll { $0 == id }
+            menuBarPrefs.accountOrderIDs = orderIDs
             menuBarChanged = true
         }
         if menuBarChanged {
