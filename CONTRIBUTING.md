@@ -72,6 +72,8 @@ The helpers use Xcode and Python 3. Capture commands compare the source and buil
 
 ```bash
 Scripts/dev-headless.sh build
+Scripts/dev-headless.sh verify             # offscreen AppKit NSPopover, shortcuts, no-scroll, AX/VoiceOver checks
+Scripts/dev-headless.sh verify-installed   # non-intrusive check of /Applications/AgentPace.app + widgets + LaunchAgent
 Scripts/dev-headless.sh surfaces
 Scripts/dev-headless.sh snapshot studio build/screenshots/studio-light.png --light
 Scripts/dev-headless.sh snapshot settings:appearance build/screenshots/settings-dark.png --dark --scenario realistic

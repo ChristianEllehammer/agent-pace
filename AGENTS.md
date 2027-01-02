@@ -33,6 +33,7 @@ Privacy: use demo or sample data. Never capture real credentials, tokens, emails
 - **HTML mockups (`mockups/**/index.html`)** — open the file with the Playwright CLI and screenshot the affected panels/states (e.g. open the popover or pacing lab before capturing).
 - **macOS app and widgets** — build and render offscreen with demo data (no visible window, never on the host):
   ```bash
+  Scripts/dev-headless.sh verify
   Scripts/dev-headless.sh surfaces
   Scripts/dev-headless.sh snapshot studio build/screenshots/studio-before-light.png --light
   Scripts/dev-headless.sh snapshot settings:appearance build/screenshots/settings-before-dark.png --dark

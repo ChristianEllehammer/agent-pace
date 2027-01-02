@@ -251,6 +251,26 @@ class BuildFolders(unittest.TestCase):
                         expected_call = "compile\n"
                     self.assertEqual((checkout / "build" / call_log).read_text(), expected_call)
 
+    def test_verifier_rejects_mixed_modes_and_unmarked_apps(self):
+        for command in ("verify", "verify-installed"):
+            result = self.run_helper("dev-headless.sh", command, "--sync-once", expect=1)
+            self.assertIn("verification takes no arguments", result.stderr)
+
+        # Redirect only the disposable script copy. Never probe the real installation.
+        script = self.worktree / "Scripts/dev-headless.sh"
+        app = self.worktree / "Old.app"
+        binary = app / "Contents/MacOS/AgentPace"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\ntouch unexpected-launch\n")
+        binary.chmod(0o755)
+        (app / "Contents/Info.plist").write_text('<plist version="1.0"><dict/></plist>')
+        original = script.read_text()
+        self.assertIn('local installed="/Applications/AgentPace.app"', original)
+        script.write_text(original.replace("/Applications/AgentPace.app", str(app)))
+        result = self.run_helper("dev-headless.sh", "verify-installed", expect=1)
+        self.assertIn("lacks safe offscreen verification support", result.stderr)
+        self.assertFalse((self.worktree / "unexpected-launch").exists())
+
     def test_repeat_and_refresh(self):
         tree = self.worktree / "build"
         source = self.worktree / "App/Example.swift"

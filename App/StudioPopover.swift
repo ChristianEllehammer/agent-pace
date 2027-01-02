@@ -27,6 +27,8 @@ struct MenuBarPopoverView: View {
     @ObservedObject var model: StudioViewModel
     let close: () -> Void
     let onOpenStudio: () -> Void
+    let onRefresh: (@MainActor () -> Void)?
+    let onQuit: (@MainActor () -> Void)?
     @State private var single: Bool
     @State private var accountID: String
     @State private var hover: String?
@@ -34,12 +36,22 @@ struct MenuBarPopoverView: View {
     @State private var dropTargetID: String?
     @AppStorage("studioAppearance") private var theme: WidgetAppearanceMode = .system
 
-    init(model: StudioViewModel, close: @escaping () -> Void, onOpenStudio: @escaping () -> Void) {
+    init(
+        model: StudioViewModel,
+        close: @escaping () -> Void,
+        onOpenStudio: @escaping () -> Void,
+        onRefresh: (@MainActor () -> Void)? = nil,
+        onQuit: (@MainActor () -> Void)? = nil,
+        initialSingle: Bool? = nil,
+        initialAccountID: String? = nil
+    ) {
         self.model = model
         self.close = close
         self.onOpenStudio = onOpenStudio
-        _single = State(initialValue: !model.menuBarPrefs.style.showsAllAccounts)
-        _accountID = State(initialValue: model.menuBarPrefs.selectedAccountID)
+        self.onRefresh = onRefresh
+        self.onQuit = onQuit
+        _single = State(initialValue: initialSingle ?? !model.menuBarPrefs.style.showsAllAccounts)
+        _accountID = State(initialValue: initialAccountID ?? model.menuBarPrefs.selectedAccountID)
     }
 
     private var accounts: [ProviderAccount] { model.orderedPopoverAccounts }
@@ -85,7 +97,7 @@ struct MenuBarPopoverView: View {
             BrandMark(size: 18)
             Text("AgentPace").font(.system(size: 13, weight: .semibold))
             Spacer()
-            StudioRefresh(model: model).keyboardShortcut("r").focusEffectDisabled()
+            StudioRefresh(model: model, onRefresh: onRefresh).keyboardShortcut("r").focusEffectDisabled()
             Button {
                 model.openSettings()
                 onOpenStudio()
@@ -106,10 +118,22 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 4).padding(.bottom, 8)
     }
 
+    // A drag only changes presentation order. Keep colors tied to configured accounts.
+    static func badgeAssignments(for model: StudioViewModel) -> ([TrackedProvider: Int], [String: Int]) {
+        var providerCounts: [TrackedProvider: Int] = [:]
+        var duplicateIndexByID: [String: Int] = [:]
+        for account in model.enabledAccounts {
+            let count = providerCounts[account.provider, default: 0]
+            duplicateIndexByID[account.id] = count
+            providerCounts[account.provider] = count + 1
+        }
+        return (providerCounts, duplicateIndexByID)
+    }
+
     private var list: some View {
         let rows = accounts.map { (account: $0, quota: StudioAccountQuota(account: $0, model: model)) }
-        let hasMonthly = rows.contains { $0.quota?.windows.contains(.monthly) == true && $0.quota?.isSingleWindowPlan != true }
-        let summary = listPaceSummary(rows)
+        let summary = model.menuBarPrefs.showPopoverPaceSummary ? listPaceSummary(rows) : nil
+        let (providerCounts, duplicateIndexByID) = Self.badgeAssignments(for: model)
         return VStack(spacing: 0) {
             if let summary {
                 HStack(spacing: 6) {
@@ -129,24 +153,16 @@ struct MenuBarPopoverView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(StudioTheme.softFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
+            } else {
+                StudioRule().padding(.bottom, 2)
             }
-            HStack(spacing: 8) {
-                Text("Account")
-                    .padding(.leading, 16 + (model.displaySettings.showProviderIcons ? 24 : 0))
-                    .frame(width: 128, alignment: .leading)
-                Text(hasMonthly ? "Session / Monthly" : "Session").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Weekly").frame(maxWidth: .infinity, alignment: .leading)
-                if model.menuBarPrefs.style.isMultiAccountPace {
-                    Spacer().frame(width: 16)
-                }
-            }
-            .font(.system(size: 10.5, weight: .medium)).foregroundStyle(StudioTheme.sub)
-            .padding(.horizontal, 6).padding(.top, 4).padding(.bottom, 5)
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.account.id) { index, row in
                     let a = row.account
-                    accountRowContainer(a, row.quota)
+                    let isDuplicate = (providerCounts[a.provider] ?? 0) > 1
+                    let duplicateIndex = duplicateIndexByID[a.id] ?? 0
+                    accountRowContainer(a, row.quota, isDuplicateProvider: isDuplicate, duplicateIndex: duplicateIndex)
                         .opacity(draggingID == a.id ? 0.45 : 1.0)
                         .overlay {
                             if dropTargetID == a.id && draggingID != nil && draggingID != a.id {
@@ -226,24 +242,70 @@ struct MenuBarPopoverView: View {
         )
     }
 
+    static let duplicateBadgePalette: [Color] = [
+        Color(red: 0.23, green: 0.51, blue: 0.96), // blue
+        Color(red: 0.66, green: 0.33, blue: 0.97), // violet
+        Color(red: 0.96, green: 0.62, blue: 0.04), // amber
+        Color(red: 0.08, green: 0.72, blue: 0.65), // teal
+        Color(red: 0.93, green: 0.28, blue: 0.60), // pink
+        Color(red: 0.13, green: 0.66, blue: 0.27), // green
+        Color(red: 0.89, green: 0.26, blue: 0.16), // red
+        Color(red: 0.34, green: 0.39, blue: 0.47), // slate
+    ]
+
+    private func accountBadge(_ index: Int) -> some View {
+        let color = Self.duplicateBadgePalette[index % Self.duplicateBadgePalette.count]
+        return Text(String(index + 1))
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .foregroundStyle(StudioTheme.ink)
+            .frame(width: 14, height: 14)
+            .background(StudioTheme.bg, in: Circle())
+            .overlay(Circle().strokeBorder(color, lineWidth: 1.5))
+            .accessibilityHidden(true)
+    }
+
+    private func accountIcon(_ a: ProviderAccount, showBadge: Bool, duplicateIndex: Int) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            ProviderIconView(provider: a.provider, size: 18)
+            if showBadge {
+                accountBadge(duplicateIndex).offset(x: 4, y: 4)
+            }
+        }
+        .frame(width: 20, height: 20)
+    }
+
+    private var dragGrip: some View {
+        VStack(spacing: 2) {
+            ForEach(0..<3, id: \.self) { _ in
+                Capsule()
+                    .fill(StudioTheme.muted)
+                    .frame(width: 6, height: 1)
+            }
+        }
+        .frame(width: 8, height: 18)
+    }
+
     @ViewBuilder
-    private func accountRowContainer(_ a: ProviderAccount, _ q: StudioAccountQuota?) -> some View {
+    private func accountRowContainer(
+        _ a: ProviderAccount,
+        _ q: StudioAccountQuota?,
+        isDuplicateProvider: Bool,
+        duplicateIndex: Int
+    ) -> some View {
         let showPinControl = model.menuBarPrefs.style.isMultiAccountPace
         let defaultIDs = model.defaultPaceDotAccountIDs
         let isPinnedInBar = showPinControl
             && model.menuBarPrefs.isAccountShownInPaceDots(a.id, defaultVisibleIDs: defaultIDs)
-        HStack(spacing: 4) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(StudioTheme.muted)
-                .frame(width: 12, height: 24)
-                .opacity(hover == a.id || draggingID == a.id ? 0.85 : 0.28)
+        HStack(alignment: .center, spacing: 6) {
+            dragGrip
+                .opacity(hover == a.id || draggingID == a.id ? 0.80 : 0.24)
                 .help("Drag to reorder")
                 .accessibilityHidden(true)
             Button { accountID = a.id; single = true } label: {
-                accountRow(a, q)
+                accountRow(a, q, isDuplicateProvider: isDuplicateProvider, duplicateIndex: duplicateIndex)
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             if showPinControl {
                 Button {
                     model.menuBarPrefs.setAccountShownInPaceDots(
@@ -256,39 +318,65 @@ struct MenuBarPopoverView: View {
                     Image(systemName: isPinnedInBar ? "menubar.rectangle" : "plus.circle")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(isPinnedInBar ? StudioTheme.accent : StudioTheme.muted)
-                        .frame(width: 20, height: 24)
+                        .frame(width: 18, height: 24)
                         .opacity(hover == a.id || isPinnedInBar ? (hover == a.id ? 1.0 : 0.55) : 0.0)
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .help(isPinnedInBar ? "Hide from menu bar Pace Dots" : "Show in menu bar Pace Dots")
                 .accessibilityLabel(isPinnedInBar ? "Hide \(a.accountDisplayTitle) from menu bar" : "Show \(a.accountDisplayTitle) in menu bar")
             }
         }
         .padding(.horizontal, 6)
-        .frame(height: 54)
-        .background(hover == a.id ? StudioTheme.softFill : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .padding(.vertical, 8)
+        .background(hover == a.id ? StudioTheme.softFill : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .contentShape(Rectangle())
     }
 
-    private func accountRow(_ a: ProviderAccount, _ q: StudioAccountQuota?) -> some View {
+    private func accountRow(
+        _ a: ProviderAccount,
+        _ q: StudioAccountQuota?,
+        isDuplicateProvider: Bool,
+        duplicateIndex: Int
+    ) -> some View {
         let creditCount = model.studioResetEvidence(for: a.id)?.availableResetCreditCount(at: model.clockNow) ?? 0
-        return HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                if model.displaySettings.showProviderIcons { ProviderIconView(provider: a.provider, size: 18) }
+        let subnameMode = model.menuBarPrefs.popoverAccountSubnameMode
+        let showSubname = subnameMode.showsSubnameText(isDuplicateProvider: isDuplicateProvider)
+        let showBadge = isDuplicateProvider && subnameMode.showsBadgeForDuplicates
+        return HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 7) {
+                if model.displaySettings.showProviderIcons {
+                    accountIcon(a, showBadge: showBadge, duplicateIndex: duplicateIndex)
+                } else if showBadge {
+                    accountBadge(duplicateIndex)
+                }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(a.provider.displayName).font(.system(size: 12, weight: .semibold))
-                    HStack(spacing: 4) {
-                        Text(a.shortName)
-                            .font(.system(size: 10.5)).foregroundStyle(StudioTheme.muted)
-                        if creditCount > 0 {
-                            Text("· \(creditCount)r")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(StudioTheme.accent)
-                                .help("\(creditCount) reset credit\(creditCount == 1 ? "" : "s") available")
+                    Text(a.provider.displayName)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(StudioTheme.ink)
+                        // Label just the provider so the button still announces its quota children.
+                        .accessibilityLabel(showBadge && !showSubname
+                            ? "\(a.provider.displayName), \(a.shortName), account \(duplicateIndex + 1)"
+                            : a.provider.displayName)
+                    if showSubname || creditCount > 0 {
+                        HStack(spacing: 4) {
+                            if showSubname {
+                                Text(a.shortName)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(StudioTheme.muted)
+                            }
+                            if creditCount > 0 {
+                                Text(showSubname ? "· \(creditCount)r" : "\(creditCount)r")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(StudioTheme.accent)
+                                    .help("\(creditCount) reset credit\(creditCount == 1 ? "" : "s") available")
+                            }
                         }
                     }
                 }
-            }.frame(width: 112, alignment: .leading)
+            }
+            .frame(width: 112, alignment: .leading)
+            .help(a.accountDisplayTitle)
             if let q {
                 if q.isSingleWindowPlan, let onlyWindow = q.windows.first {
                     singleWindowListReading(q, window: onlyWindow)
@@ -309,9 +397,33 @@ struct MenuBarPopoverView: View {
         .contentShape(Rectangle())
     }
 
+    private func cadenceLabel(for metric: QuotaWindowMetrics, window: ResetWindow, isSingleWindow: Bool) -> String {
+        if isSingleWindow {
+            return window.studioTitle
+        }
+        let customLabel = metric.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !customLabel.isEmpty && customLabel != "Session" && customLabel != "Weekly" {
+            return customLabel
+        }
+        if window == .monthly {
+            return window.studioTitle
+        }
+        return metric.shortWindow.isEmpty ? window.studioTitle : metric.shortWindow
+    }
+
+    private func cadenceResetSubtitle(for metric: QuotaWindowMetrics, window: ResetWindow, isSingleWindow: Bool) -> String {
+        let cadence = cadenceLabel(for: metric, window: window, isSingleWindow: isSingleWindow)
+        let settings = model.displaySettings
+        guard settings.showResetTime else { return cadence }
+        let reset = settings.resetTimeStyle == .clockOnly
+            ? metric.resetClockString(from: model.clockNow, use24Hour: settings.use24HourClock)
+            : metric.countdownString(from: model.clockNow)
+        return reset == "--" ? cadence : "\(cadence) · \(reset)"
+    }
+
     @ViewBuilder
     private func singleWindowListReading(_ quota: StudioAccountQuota, window: ResetWindow) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 3) {
             switch PopoverQuotaReading(quota: quota, window: window, at: model.clockNow) {
             case .current(let metric):
                 let settings = model.displaySettings
@@ -320,37 +432,21 @@ struct MenuBarPopoverView: View {
                 let delta = metric.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: model.clockNow, schedule: settings.paceSchedule)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     RollingNumber(value: metric.displayedRoundedPercent(showUsed: settings.showUsedPercent), suffix: "%",
-                                  font: .system(size: 12, weight: .semibold))
-                    Image(systemName: status.symbol)
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(status.ink)
-                        .accessibilityLabel(status.label)
+                                  font: .system(size: 12.5, weight: .semibold))
                     if prefs.showPaceDelta {
-                        Text(delta).font(.system(size: 10)).foregroundStyle(status.ink)
+                        Text(delta)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(status.ink)
                     }
-                    Spacer(minLength: 4)
-                    Text("\(window.studioTitle) · \(metric.shortWindow)")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(StudioTheme.sub)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(StudioTheme.softFill, in: Capsule())
                 }
                 StudioMeter(metric: metric, settings: settings, now: model.clockNow, height: 4)
-                if settings.showResetTime {
-                    Text(settings.resetTimeStyle == .clockOnly
-                        ? metric.resetClockString(from: model.clockNow, use24Hour: settings.use24HourClock)
-                        : metric.countdownString(from: model.clockNow))
-                        .font(.system(size: 10)).foregroundStyle(StudioTheme.muted)
-                }
+                Text(cadenceResetSubtitle(for: metric, window: window, isSingleWindow: true))
+                    .font(.system(size: 10))
+                    .foregroundStyle(StudioTheme.muted)
             case .saved(let metric, let checkedAt):
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("\(balance(metric))%").font(.system(size: 12, weight: .semibold))
-                    Text("Saved").font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
-                    Spacer(minLength: 4)
-                    Text(window.studioTitle)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(StudioTheme.sub)
+                    Text("\(balance(metric))%").font(.system(size: 12.5, weight: .semibold))
+                    Text("\(window.studioTitle) · Saved").font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
                 }
                 Text(checkedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
                     .font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
@@ -368,58 +464,49 @@ struct MenuBarPopoverView: View {
     private var balanceUnit: String { model.displaySettings.showUsedPercent ? "used" : "left" }
 
     @ViewBuilder private func listReading(_ quota: StudioAccountQuota, window: ResetWindow) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 3) {
             switch PopoverQuotaReading(quota: quota, window: window, at: model.clockNow) {
             case .current(let metric):
-                if window == .monthly {
-                    Text(window.studioTitle).font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
-                }
-                currentRow(metric)
+                currentRow(metric, window: window)
             case .saved(let metric, let checkedAt):
-                let title = window == .monthly ? window.studioTitle : metric.label
-                VStack(alignment: .leading, spacing: 1) {
-                    if window == .monthly {
-                        Text(title).font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
-                    }
+                let title = cadenceLabel(for: metric, window: window, isSingleWindow: false)
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(balance(metric))%").font(.system(size: 12, weight: .semibold))
+                        Text("\(balance(metric))%").font(.system(size: 12.5, weight: .semibold))
                         Text("Saved").font(.system(size: 10)).foregroundStyle(StudioTheme.sub)
                     }
-                    Text(checkedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                    Text("\(title) · \(checkedAt.formatted(.dateTime.day().month(.abbreviated))) \(checkedAt.formatted(.dateTime.hour().minute()))")
                         .font(.system(size: 10)).foregroundStyle(StudioTheme.sub).minimumScaleFactor(0.8)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(title), \(balance(metric)) percent \(balanceUnit), saved, checked \(StudioResetText.date(checkedAt))")
             case .unavailable:
-                Text("—").font(.system(size: 12)).foregroundStyle(StudioTheme.sub)
+                Text("\(window.studioTitle) —").font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                     .accessibilityLabel(window.studioTitle + ", no current reading")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func currentRow(_ metric: QuotaWindowMetrics) -> some View {
+    private func currentRow(_ metric: QuotaWindowMetrics, window: ResetWindow) -> some View {
         let settings = model.displaySettings
         let prefs = model.menuBarPrefs
         let status = metric.status(at: model.clockNow, schedule: settings.paceSchedule)
         let delta = metric.signedPaceDeltaString(reserveIsPositive: prefs.reserveIsPositive, at: model.clockNow, schedule: settings.paceSchedule)
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 RollingNumber(value: metric.displayedRoundedPercent(showUsed: settings.showUsedPercent), suffix: "%",
-                              font: .system(size: 12, weight: .semibold))
-                Image(systemName: status.symbol)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(status.ink)
-                    .accessibilityLabel(status.label)
+                              font: .system(size: 12.5, weight: .semibold))
                 if prefs.showPaceDelta {
-                    Text(delta).font(.system(size: 10)).foregroundStyle(status.ink)
+                    Text(delta)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(status.ink)
                 }
             }
             StudioMeter(metric: metric, settings: settings, now: model.clockNow, height: 4)
-            if settings.showResetTime {
-                Text(settings.resetTimeStyle == .clockOnly ? metric.resetClockString(from: model.clockNow, use24Hour: settings.use24HourClock) : metric.countdownString(from: model.clockNow))
-                    .font(.system(size: 10)).foregroundStyle(StudioTheme.muted)
-            }
+            Text(cadenceResetSubtitle(for: metric, window: window, isSingleWindow: false))
+                .font(.system(size: 10))
+                .foregroundStyle(StudioTheme.muted)
         }
         .help("\(status.label) (\(delta))")
     }
@@ -525,7 +612,11 @@ struct MenuBarPopoverView: View {
                 open(.overview)
             }
             PopoverActionRow(title: "Quit", systemImage: "power", shortcut: "⌘Q", keyShortcut: KeyboardShortcut("q")) {
-                NSApp.terminate(nil)
+                if let onQuit {
+                    onQuit()
+                } else {
+                    NSApp.terminate(nil)
+                }
             }
         }
         .padding(.top, 4)

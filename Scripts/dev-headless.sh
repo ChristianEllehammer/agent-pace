@@ -9,6 +9,8 @@
 #
 # Usage:
 #   Scripts/dev-headless.sh build
+#   Scripts/dev-headless.sh verify
+#   Scripts/dev-headless.sh verify-installed
 #   Scripts/dev-headless.sh snapshot <surface> <output.png> [options]
 #   Scripts/dev-headless.sh surfaces
 #   Scripts/dev-headless.sh showcase <output.png> [--demo] [--dark] [--icon-only]
@@ -186,6 +188,39 @@ cmd_showcase() {
 cmd_surfaces() {
   cmd_build if-needed
   "$EXE" --list-snapshots
+}
+
+cmd_verify() {
+  [[ $# -eq 0 ]] || die "verification takes no arguments"
+  cmd_build if-needed
+  "$EXE" --verify-ui
+}
+
+cmd_verify_installed() {
+  [[ $# -eq 0 ]] || die "verification takes no arguments"
+  local installed="/Applications/AgentPace.app"
+  local installed_exe="$installed/Contents/MacOS/AgentPace"
+  [[ -x "$installed_exe" ]] || die "installed app not found at $installed"
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :AgentPaceSupportsUIVerification' "$installed/Contents/Info.plist" 2>/dev/null)" == true ]] ||
+    die "installed app lacks safe offscreen verification support"
+  local version
+  version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist" 2>/dev/null || echo unknown)"
+  echo "Installed app: $installed ($version)"
+  codesign --verify --deep --strict "$installed"
+  echo "PASS [codesign] $installed signature valid"
+  if pluginkit -m -v -i com.christian.agentpace.widget 2>/dev/null | grep -q "com.christian.agentpace.widget"; then
+    echo "PASS [widgetkit] com.christian.agentpace.widget registered"
+  else
+    die "com.christian.agentpace.widget not registered in pluginkit"
+  fi
+  local uid_num
+  uid_num="$(id -u)"
+  if launchctl print "gui/$uid_num/com.christian.agentpace.sync" >/dev/null 2>&1; then
+    echo "PASS [launchagent] com.christian.agentpace.sync loaded"
+  else
+    die "com.christian.agentpace.sync LaunchAgent not loaded"
+  fi
+  "$installed_exe" --verify-ui
 }
 
 cmd_video() {
@@ -377,17 +412,19 @@ cmd_ios_video() {
 }
 
 usage() {
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 command="${1:-}"
 shift || true
 case "$command" in
-  build|snapshot|showcase|surfaces|video) lock_build_dir "$DERIVED" 9 ;;
+  build|verify|snapshot|showcase|surfaces|video) lock_build_dir "$DERIVED" 9 ;;
   build-ios|ios-screenshot|ios-video) lock_build_dir "$IOS_DERIVED" 9 ;;
 esac
 case "$command" in
   build) cmd_build ;;
+  verify) cmd_verify "$@" ;;
+  verify-installed) cmd_verify_installed "$@" ;;
   snapshot) cmd_snapshot "$@" ;;
   showcase) cmd_showcase "$@" ;;
   surfaces) cmd_surfaces ;;

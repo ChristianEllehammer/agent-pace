@@ -67,6 +67,11 @@ enum OffscreenSnapshots {
                              select specific account IDs for the pace dots menu bar style
       --menubar-dot-mode <single|windows|bars>
                              choose the per-provider indicator inside pace dots mode
+      --hide-provider-icons  hide provider logos in demo snapshots
+      --popover-summary <on|off>
+                             show or hide the top pace summary bar in popover snapshots
+      --popover-subnames <badge+name|badge|duplicates|always>
+                             choose account subname / duplicate badge style in popover snapshots
       --weekly             start Pacing snapshots on the Weekly window
     """
 
@@ -100,6 +105,9 @@ enum OffscreenSnapshots {
         var menuBarStyleOverride: MenuBarDisplayStyle? = nil
         var menuBarAccountIDsOverride: [String]? = nil
         var menuBarDotModeOverride: MenuBarPaceDotMode? = nil
+        var popoverSummaryOverride: Bool? = nil
+        var hideProviderIcons = false
+        var popoverSubnamesOverride: PopoverAccountSubnameMode? = nil
         var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
@@ -182,6 +190,25 @@ enum OffscreenSnapshots {
                 case "bars", "minibars", "mini-bars": menuBarDotModeOverride = .miniBars
                 default: return fail("unknown --menubar-dot-mode: \(options[index])")
                 }
+            case "--popover-summary":
+                index += 1
+                guard index < options.count else { return fail("--popover-summary requires on or off") }
+                switch options[index].lowercased() {
+                case "on", "true", "1", "show": popoverSummaryOverride = true
+                case "off", "false", "0", "hide": popoverSummaryOverride = false
+                default: return fail("unknown --popover-summary: \(options[index])")
+                }
+            case "--hide-provider-icons": hideProviderIcons = true
+            case "--popover-subnames":
+                index += 1
+                guard index < options.count else { return fail("--popover-subnames requires a value") }
+                switch options[index].lowercased() {
+                case "badge+name", "both": popoverSubnamesOverride = .duplicatesBadgeAndText
+                case "badge", "icon": popoverSubnamesOverride = .duplicatesBadge
+                case "duplicates", "text": popoverSubnamesOverride = .duplicatesText
+                case "always", "all": popoverSubnamesOverride = .always
+                default: return fail("unknown --popover-subnames: \(options[index])")
+                }
             case "--weekly":
                 startPacingWeekly = true
             default:
@@ -254,6 +281,13 @@ enum OffscreenSnapshots {
         }
         if let menuBarDotModeOverride {
             model.menuBarPrefs.paceDotMode = menuBarDotModeOverride
+        }
+        if let popoverSummaryOverride {
+            model.menuBarPrefs.showPopoverPaceSummary = popoverSummaryOverride
+        }
+        if hideProviderIcons { model.displaySettings.showProviderIcons = false }
+        if let popoverSubnamesOverride {
+            model.menuBarPrefs.popoverAccountSubnameMode = popoverSubnamesOverride
         }
         guard let surfaceView = makeView(
             for: surface,
