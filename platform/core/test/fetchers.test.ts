@@ -451,7 +451,6 @@ test("Codex classifies Pro 100 Weekly-only, Go Monthly-only, and swapped windows
       providers: { codex: proRes.quotas[0] },
       isLiveData: true,
       settings: defaultSettings(),
-      customProviders: [],
     },
     now,
   );
