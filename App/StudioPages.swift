@@ -72,6 +72,9 @@ struct ProviderDetailPane: View {
                         .buttonStyle(StudioButton())
                         .disabled((quota == nil && model.studioResetEvidence(for: account.id) == nil)
                                   || !model.displaySettings.isProviderEnabled(provider))
+                    if provider == .codex {
+                        CodexPublicResetSignalsCard(model: model)
+                    }
                     if showGuide || quota == nil {
                         ProviderSetupCard(model: model,provider: provider,account: account,result: result) {
                             connectionAccount = account

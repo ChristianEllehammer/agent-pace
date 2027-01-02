@@ -643,6 +643,9 @@ final class StudioViewModel: ObservableObject {
     @Published var generalPrefs: GeneralPreferences = .defaultInstance
     @Published var updateChannel: UpdateChannel = .stable
     @Published var updateState: UpdateCheckState = .idle
+    @Published var codexPublicSignalState: CodexPublicSignalState = .disabled
+    var codexPublicSignalTask: Task<Void, Never>?
+    var lastCodexPublicSignalFetchAt: Date?
     @Published var onboarding: OnboardingProgress = .defaultInstance
     @Published var onboardingPrefs: OnboardingPreferences = .defaultInstance
     @Published var isOnboardingPresented: Bool = false
@@ -655,7 +658,7 @@ final class StudioViewModel: ObservableObject {
     @Published var toastMessage: String?
     @Published var clockNow: Date = Date()
 
-    private let usesLiveData: Bool
+    let usesLiveData: Bool
     private static let partialQuotaFreshFor: TimeInterval = 10 * 60
     private var studioCodexGeneration = UUID()
     private var studioCodexFullDates: [ResetProfileKey: Date] = [:]
@@ -699,6 +702,7 @@ final class StudioViewModel: ObservableObject {
             menuBarPrefs = MenuBarPreferences.loadFromDefaults()
             notificationPrefs = NotificationPreferences.loadFromDefaults()
             generalPrefs = GeneralPreferences.loadFromDefaults()
+            codexPublicSignalState = generalPrefs.codexPublicResetSignalsEnabled ? .idle : .disabled
             updateChannel = AppUpdateChecker.loadSavedChannel()
             onboarding = .loadFromDefaults()
             onboardingPrefs = .loadFromDefaults()
@@ -1855,6 +1859,7 @@ final class StudioViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.clockNow = Date()
                 self?.runScheduledAutomaticUpdateCheckIfNeeded()
+                self?.refreshCodexPublicSignalsIfNeeded()
                 StatusBarBridge.shared.notifyChanged()
             }
         }

@@ -19,6 +19,7 @@
 		AA0100480000000000000001 /* ResetForecast.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100480000000000000001 /* ResetForecast.swift */; };
 		AA0100490000000000000001 /* ResetAdvice.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100490000000000000001 /* ResetAdvice.swift */; };
 		AA0100500000000000000001 /* StudioResets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100500000000000000001 /* StudioResets.swift */; };
+		AA0100510000000000000001 /* CodexPublicSignals.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100510000000000000001 /* CodexPublicSignals.swift */; };
 		AA0100160000000000000001 /* AgentPaceServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100250000000000000001 /* AgentPaceServices.swift */; };
 		AA0100170000000000000001 /* AppUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100270000000000000001 /* AppUpdates.swift */; };
 		AA0100180000000000000001 /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0100280000000000000001 /* Onboarding.swift */; };
@@ -140,6 +141,7 @@
 		BB0100480000000000000001 /* ResetForecast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetForecast.swift; sourceTree = "<group>"; };
 		BB0100490000000000000001 /* ResetAdvice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ResetAdvice.swift; sourceTree = "<group>"; };
 		BB0100500000000000000001 /* StudioResets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/StudioResets.swift; sourceTree = "<group>"; };
+		BB0100510000000000000001 /* CodexPublicSignals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/CodexPublicSignals.swift; sourceTree = "<group>"; };
 		BB0100250000000000000001 /* AgentPaceServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AgentPaceServices.swift; sourceTree = "<group>"; };
 		BB0100270000000000000001 /* AppUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppUpdates.swift; sourceTree = "<group>"; };
 		BB0100280000000000000001 /* Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Onboarding.swift; sourceTree = "<group>"; };
@@ -205,6 +207,7 @@
 				BB0100480000000000000001 /* ResetForecast.swift */,
 				BB0100490000000000000001 /* ResetAdvice.swift */,
 				BB0100500000000000000001 /* StudioResets.swift */,
+				BB0100510000000000000001 /* CodexPublicSignals.swift */,
 				BB0100250000000000000001 /* AgentPaceServices.swift */,
 				BB0100270000000000000001 /* AppUpdates.swift */,
 				BB0100280000000000000001 /* Onboarding.swift */,
@@ -442,6 +445,7 @@
 				AA0100480000000000000001 /* ResetForecast.swift in Sources */,
 				AA0100490000000000000001 /* ResetAdvice.swift in Sources */,
 				AA0100500000000000000001 /* StudioResets.swift in Sources */,
+				AA0100510000000000000001 /* CodexPublicSignals.swift in Sources */,
 				AA0100160000000000000001 /* AgentPaceServices.swift in Sources */,
 				AA0100170000000000000001 /* AppUpdates.swift in Sources */,
 				AA0100180000000000000001 /* Onboarding.swift in Sources */,
