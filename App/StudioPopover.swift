@@ -118,16 +118,22 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 4).padding(.bottom, 8)
     }
 
-    private var list: some View {
-        let rows = accounts.map { (account: $0, quota: StudioAccountQuota(account: $0, model: model)) }
-        let summary = model.menuBarPrefs.showPopoverPaceSummary ? listPaceSummary(rows) : nil
+    // A drag only changes presentation order. Keep colors tied to configured accounts.
+    static func badgeAssignments(for model: StudioViewModel) -> ([TrackedProvider: Int], [String: Int]) {
         var providerCounts: [TrackedProvider: Int] = [:]
         var duplicateIndexByID: [String: Int] = [:]
-        for account in accounts {
+        for account in model.enabledAccounts {
             let count = providerCounts[account.provider, default: 0]
             duplicateIndexByID[account.id] = count
             providerCounts[account.provider] = count + 1
         }
+        return (providerCounts, duplicateIndexByID)
+    }
+
+    private var list: some View {
+        let rows = accounts.map { (account: $0, quota: StudioAccountQuota(account: $0, model: model)) }
+        let summary = model.menuBarPrefs.showPopoverPaceSummary ? listPaceSummary(rows) : nil
+        let (providerCounts, duplicateIndexByID) = Self.badgeAssignments(for: model)
         return VStack(spacing: 0) {
             if let summary {
                 HStack(spacing: 6) {
@@ -236,12 +242,15 @@ struct MenuBarPopoverView: View {
         )
     }
 
-    private static let duplicateBadgePalette: [Color] = [
+    static let duplicateBadgePalette: [Color] = [
         Color(red: 0.23, green: 0.51, blue: 0.96), // blue
         Color(red: 0.66, green: 0.33, blue: 0.97), // violet
         Color(red: 0.96, green: 0.62, blue: 0.04), // amber
         Color(red: 0.08, green: 0.72, blue: 0.65), // teal
         Color(red: 0.93, green: 0.28, blue: 0.60), // pink
+        Color(red: 0.13, green: 0.66, blue: 0.27), // green
+        Color(red: 0.89, green: 0.26, blue: 0.16), // red
+        Color(red: 0.34, green: 0.39, blue: 0.47), // slate
     ]
 
     private func duplicateBadgeSymbol(for label: String) -> String? {
@@ -487,7 +496,7 @@ struct MenuBarPopoverView: View {
                         .font(.system(size: 10)).foregroundStyle(StudioTheme.sub).minimumScaleFactor(0.8)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(window.studioTitle), \(balance(metric)) percent \(balanceUnit), saved, checked \(StudioResetText.date(checkedAt))")
+                .accessibilityLabel("\(title), \(balance(metric)) percent \(balanceUnit), saved, checked \(StudioResetText.date(checkedAt))")
             case .unavailable:
                 Text("\(window.studioTitle) —").font(.system(size: 11)).foregroundStyle(StudioTheme.sub)
                     .accessibilityLabel(window.studioTitle + ", no current reading")

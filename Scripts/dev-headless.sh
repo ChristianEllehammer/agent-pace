@@ -191,14 +191,18 @@ cmd_surfaces() {
 }
 
 cmd_verify() {
+  [[ $# -eq 0 ]] || die "verification takes no arguments"
   cmd_build if-needed
-  "$EXE" --verify-ui "$@"
+  "$EXE" --verify-ui
 }
 
 cmd_verify_installed() {
+  [[ $# -eq 0 ]] || die "verification takes no arguments"
   local installed="/Applications/AgentPace.app"
   local installed_exe="$installed/Contents/MacOS/AgentPace"
   [[ -x "$installed_exe" ]] || die "installed app not found at $installed"
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :AgentPaceSupportsUIVerification' "$installed/Contents/Info.plist" 2>/dev/null)" == true ]] ||
+    die "installed app lacks safe offscreen verification support"
   local version
   version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist" 2>/dev/null || echo unknown)"
   echo "Installed app: $installed ($version)"
@@ -216,7 +220,7 @@ cmd_verify_installed() {
   else
     die "com.christian.agentpace.sync LaunchAgent not loaded"
   fi
-  "$installed_exe" --verify-ui "$@"
+  "$installed_exe" --verify-ui
 }
 
 cmd_video() {

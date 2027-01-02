@@ -325,6 +325,16 @@ enum HeadlessUIVerifier {
             throw VerificationFailure(description: "Duplicates mode should hide 'Primary' on single Antigravity while keeping it on duplicate Claude")
         }
 
+        proModel.menuBarPrefs.popoverAccountSubnameMode = .duplicatesText
+        let names = hostAndCollectAX(
+            view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
+            size: CGSize(width: 356, height: 760)
+        )
+        guard !proModel.menuBarPrefs.popoverAccountSubnameMode.showsBadgeForDuplicates,
+              names.contains(where: { $0.role == NSAccessibility.Role.button.rawValue && $0.combinedText.contains("Claude") && $0.combinedText.contains("Primary") }) else {
+            throw VerificationFailure(description: "Name-only mode lost duplicate Claude names or enabled badges")
+        }
+
         proModel.menuBarPrefs.popoverAccountSubnameMode = .always
         let alwaysNodes = hostAndCollectAX(
             view: MenuBarPopoverView(model: proModel, close: {}, onOpenStudio: {}, onRefresh: {}, onQuit: {}),
@@ -466,6 +476,19 @@ enum HeadlessUIVerifier {
         let isShownNow = model.menuBarPrefs.isAccountShownInPaceDots("antigravity", defaultVisibleIDs: model.defaultPaceDotAccountIDs)
         guard !isShownNow else {
             throw VerificationFailure(description: "Pressing live AX pin button did not hide Antigravity from Pace Dots")
+        }
+
+        let duplicates = model.orderedPopoverAccounts.filter { $0.provider == .claude }.map(\.id)
+        let before = MenuBarPopoverView.badgeAssignments(for: model).1
+        guard duplicates.count >= 2, let first = duplicates.first, let last = duplicates.last,
+              Set(duplicates.compactMap { before[$0] }).count == duplicates.count,
+              Set(MenuBarPopoverView.duplicateBadgePalette).count >= ProviderAccountStore.maxAccountsPerProvider else {
+            throw VerificationFailure(description: "Duplicate accounts need distinct badges up to the account limit")
+        }
+        model.reorderPopoverAccount(from: last, to: first)
+        guard model.orderedPopoverAccounts.first(where: { $0.provider == .claude })?.id == last,
+              MenuBarPopoverView.badgeAssignments(for: model).1 == before else {
+            throw VerificationFailure(description: "Dragging duplicate accounts changed their badge identities")
         }
 
         return "Live popover AX row Y-order swapped (Antigravity -> top), Pace Dots order synced, live AX pin press toggled visibility"
@@ -728,16 +751,6 @@ enum HeadlessUIVerifier {
                     help: help,
                     frame: frame
                 ))
-                if let children = ax.accessibilityChildren() {
-                    for child in children {
-                        walk(child as AnyObject, depth: depth + 1)
-                    }
-                }
-                if let navChildren = ax.accessibilityChildrenInNavigationOrder() {
-                    for child in navChildren {
-                        walk(child as AnyObject, depth: depth + 1)
-                    }
-                }
             } else if let obj = element as? NSObject {
                 let role = (callObjCObject(obj, "accessibilityRole") as? String) ?? ""
                 let label = (callObjCObject(obj, "accessibilityLabel") as? String) ?? ""
@@ -756,13 +769,13 @@ enum HeadlessUIVerifier {
                         frame: frame
                     ))
                 }
-                if let children = callObjCObject(obj, "accessibilityChildren") as? [Any] {
+            }
+            // AppKit can return mixed objects such as NSAccessibilityScrollerPart.
+            // Swift's typed children array traps when it bridges those elements.
+            if let obj = element as? NSObject {
+                for selector in ["accessibilityChildren", "accessibilityChildrenInNavigationOrder"] {
+                    guard let children = callObjCObject(obj, selector) as? NSArray else { continue }
                     for child in children {
-                        walk(child as AnyObject, depth: depth + 1)
-                    }
-                }
-                if let navChildren = callObjCObject(obj, "accessibilityChildrenInNavigationOrder") as? [Any] {
-                    for child in navChildren {
                         walk(child as AnyObject, depth: depth + 1)
                     }
                 }

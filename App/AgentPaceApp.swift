@@ -13,6 +13,16 @@ enum AgentPaceEntryPoint {
     static func main() {
         let args = CommandLine.arguments
 
+        if args.contains("--verify-ui") {
+            guard args.count == 2 else { exit(64) }
+            let _ = NSApplication.shared
+            NSApp.setActivationPolicy(.prohibited)
+            let code = MainActor.assumeIsolated {
+                HeadlessUIVerifier.run(arguments: args)
+            }
+            exit(code)
+        }
+
         if args.contains("--sync-once") {
             let sem = DispatchSemaphore(value: 0)
             var exitCode: Int32 = 1
@@ -115,15 +125,6 @@ enum AgentPaceEntryPoint {
             NSApp.setActivationPolicy(.prohibited)
             let code = MainActor.assumeIsolated {
                 OffscreenSnapshots.run(arguments: args)
-            }
-            exit(code)
-        }
-
-        if args.contains("--verify-ui") {
-            let _ = NSApplication.shared
-            NSApp.setActivationPolicy(.prohibited)
-            let code = MainActor.assumeIsolated {
-                HeadlessUIVerifier.run(arguments: args)
             }
             exit(code)
         }
@@ -1717,6 +1718,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func saveMenuBarPrefs() {
+        guard !SnapshotRendering.isActive else { return }
         menuBarPrefs.saveToDefaults()
         StatusBarBridge.shared.notifyChanged()
     }
