@@ -3236,6 +3236,33 @@ enum ResetStudioTests {
         )
         try check(narrowerImage.size.width < fullImage.size.width,
                   "Fewer selected accounts must produce a narrower menu bar image")
+
+        // 3. Reordering accounts preserves exact left-to-right order in the menu bar and Settings list.
+        model.menuBarPrefs.paceDotAccountIDs = ["codex", "claude", "antigravity"]
+        model.menuBarPrefs.moveAccountInPaceDots("antigravity", offset: -2, defaultVisibleIDs: defaultIDs)
+        try check(model.orderedPaceDotAccountIDs == ["antigravity", "codex", "claude"],
+                  "Moving an account left must preserve its exact left-to-right menu bar order")
+        try check(model.paceDotSelectableAccounts.prefix(3).map(\.id) == ["antigravity", "codex", "claude"],
+                  "Settings account picker must reflect the user's left-to-right menu bar order")
+
+        // 4. All 3 Pace Dots indicator modes (Single Dot, Session + Weekly, Mini Pace Bars) render distinct keys & valid widths.
+        try check(decodedLegacy.paceDotMode == .windowDots, "Legacy preferences without paceDotModeRaw must default to windowDots")
+        model.menuBarPrefs.paceDotMode = .singleDot
+        let singleDotPres = model.menuBarPaceDotsPresentation(isDark: true)
+        let singleDotImg = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+            entries: singleDotPres.entries, prefs: model.menuBarPrefs,
+            displaySettings: model.displaySettings, now: now, forDarkBackground: true
+        )
+        model.menuBarPrefs.paceDotMode = .miniBars
+        let miniBarsPres = model.menuBarPaceDotsPresentation(isDark: true)
+        let miniBarsImg = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+            entries: miniBarsPres.entries, prefs: model.menuBarPrefs,
+            displaySettings: model.displaySettings, now: now, forDarkBackground: true
+        )
+        try check(singleDotPres.renderKey != miniBarsPres.renderKey,
+                  "Switching paceDotMode must invalidate the menu bar render key")
+        try check(miniBarsImg.size.width > singleDotImg.size.width && singleDotImg.size.height == 22 && miniBarsImg.size.height == 22,
+                  "Mini Pace Bars should render wider than Single Dot at 22pt height")
         print("Studio adaptive plan and Pace Dots menu bar regressions passed")
     }
 }

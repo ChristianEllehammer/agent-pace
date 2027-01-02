@@ -35,6 +35,22 @@ public enum MenuBarIconStyle: String, CaseIterable, Codable, Sendable, Identifia
     public var id: String { rawValue }
 }
 
+public enum MenuBarPaceDotMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case singleDot = "Single Dot"
+    case windowDots = "Session + Weekly"
+    case miniBars = "Mini Pace Bars"
+
+    public var id: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .singleDot: return "One dot per account (tightest pace)"
+        case .windowDots: return "Session top, Weekly bottom"
+        case .miniBars: return "Tiny bars with even-pace ticks"
+        }
+    }
+}
+
 public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable {
     public var enabled: Bool
     public var style: MenuBarDisplayStyle
@@ -45,8 +61,10 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
     public var selectedProviderRaw: String
     public var selectedAccountIDRaw: String?
     public var appIconStyleRaw: String?
-    /// Explicit account IDs displayed in `paceDots` style. `nil` defaults to all enabled accounts with readings.
+    /// Explicit account IDs displayed in `paceDots` style (in left-to-right order). `nil` defaults to all enabled accounts with readings.
     public var paceDotAccountIDs: [String]?
+    /// Indicator style inside `paceDots` mode (`Single Dot`, `Session + Weekly`, or `Mini Pace Bars`).
+    public var paceDotModeRaw: String?
 
     public init(
         enabled: Bool = true,
@@ -58,7 +76,8 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         selectedProviderRaw: String = TrackedProvider.codex.rawValue,
         selectedAccountIDRaw: String? = nil,
         appIconStyleRaw: String? = nil,
-        paceDotAccountIDs: [String]? = nil
+        paceDotAccountIDs: [String]? = nil,
+        paceDotModeRaw: String? = nil
     ) {
         self.enabled = enabled
         self.style = style
@@ -70,6 +89,12 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         self.selectedAccountIDRaw = selectedAccountIDRaw
         self.appIconStyleRaw = appIconStyleRaw
         self.paceDotAccountIDs = paceDotAccountIDs
+        self.paceDotModeRaw = paceDotModeRaw
+    }
+
+    public var paceDotMode: MenuBarPaceDotMode {
+        get { paceDotModeRaw.flatMap(MenuBarPaceDotMode.init(rawValue:)) ?? .windowDots }
+        set { paceDotModeRaw = newValue.rawValue }
     }
 
     public func isAccountShownInPaceDots(_ accountID: String, defaultVisibleIDs: [String]) -> Bool {
@@ -88,6 +113,16 @@ public struct MenuBarPreferences: Codable, Sendable, Equatable, DefaultsStorable
         } else {
             current.removeAll { $0 == accountID }
         }
+        paceDotAccountIDs = current
+    }
+
+    public mutating func moveAccountInPaceDots(_ accountID: String, offset: Int, defaultVisibleIDs: [String]) {
+        var current = paceDotAccountIDs ?? defaultVisibleIDs
+        guard let index = current.firstIndex(of: accountID) else { return }
+        let target = max(0, min(current.count - 1, index + offset))
+        guard target != index else { return }
+        let item = current.remove(at: index)
+        current.insert(item, at: target)
         paceDotAccountIDs = current
     }
 
@@ -548,7 +583,7 @@ enum MenuBarLabelRenderer {
         let isStale: Bool
     }
 
-    /// Renders compact per-provider icons with 1 or 2 pace dots for the 22pt macOS menu bar.
+    /// Renders compact per-provider icons with pace dots or mini pace-tick bars for the 22pt macOS menu bar.
     static func renderMultiAccountPaceDots(
         entries: [PaceDotEntry],
         prefs: MenuBarPreferences,
@@ -570,13 +605,22 @@ enum MenuBarLabelRenderer {
         let paceColor = NSColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1)
         let hotColor = NSColor(red: 0.949, green: 0.373, blue: 0.361, alpha: 1)
         let unknownColor = primaryColor.withAlphaComponent(0.32)
+        let trackColor = primaryColor.withAlphaComponent(isDark ? 0.22 : 0.16)
+        let tickColor: NSColor = isDark ? NSColor.white.withAlphaComponent(0.95) : NSColor(white: 0.08, alpha: 0.92)
 
+        let mode = prefs.paceDotMode
         let barHeight: CGFloat = 22
         let iconSize: CGFloat = 14
-        let iconToDotGap: CGFloat = 3.0
-        let dotColumnWidth: CGFloat = 5.5
-        let itemWidth: CGFloat = iconSize + iconToDotGap + dotColumnWidth
-        let itemGap: CGFloat = 8.0
+        let iconToIndicatorGap: CGFloat = 3.5
+        let indicatorWidth: CGFloat = {
+            switch mode {
+            case .singleDot: return 6.0
+            case .windowDots: return 5.5
+            case .miniBars: return 16.0
+            }
+        }()
+        let itemWidth: CGFloat = iconSize + iconToIndicatorGap + indicatorWidth
+        let itemGap: CGFloat = mode == .miniBars ? 9.0 : 8.0
         let horizontalPad: CGFloat = 2.0
         let totalWidth = ceil(
             horizontalPad * 2
@@ -584,6 +628,35 @@ enum MenuBarLabelRenderer {
                 + CGFloat(max(0, entries.count - 1)) * itemGap
         )
         let schedule = displaySettings.paceSchedule
+        let showUsed = displaySettings.showUsedPercent
+        let providerCounts = Dictionary(grouping: entries, by: { $0.account.provider }).mapValues(\.count)
+
+        func fillColor(for status: PaceStatus?) -> NSColor {
+            guard let status else { return unknownColor }
+            guard prefs.colorPaceIndicator else {
+                switch status {
+                case .good: return primaryColor
+                case .pace: return primaryColor.withAlphaComponent(0.68)
+                case .hot: return primaryColor
+                }
+            }
+            switch status {
+            case .good: return goodColor
+            case .pace: return paceColor
+            case .hot: return hotColor
+            }
+        }
+
+        func worstStatus(in quota: ProviderQuota) -> PaceStatus? {
+            let knownStatuses = quota.activeWindows.compactMap { window -> PaceStatus? in
+                guard quota.isKnown(window, at: now) else { return nil }
+                return window.status(at: now, schedule: schedule)
+            }
+            if knownStatuses.contains(.hot) { return .hot }
+            if knownStatuses.contains(.pace) { return .pace }
+            if knownStatuses.contains(.good) { return .good }
+            return nil
+        }
 
         func drawDot(in rect: NSRect, status: PaceStatus?) {
             guard let status else {
@@ -592,11 +665,7 @@ enum MenuBarLabelRenderer {
                 return
             }
             if prefs.colorPaceIndicator {
-                switch status {
-                case .good: goodColor.setFill()
-                case .pace: paceColor.setFill()
-                case .hot: hotColor.setFill()
-                }
+                fillColor(for: status).setFill()
                 NSBezierPath(ovalIn: rect).fill()
             } else {
                 primaryColor.setFill()
@@ -615,37 +684,128 @@ enum MenuBarLabelRenderer {
             }
         }
 
+        func drawMiniBar(in rect: NSRect, quota: ProviderQuota?, metric: QuotaWindowMetrics?, stale: Bool) {
+            let radius = rect.height / 2
+            trackColor.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            guard let quota, let metric, !stale, quota.isKnown(metric, at: now) else { return }
+
+            let pct = max(0, min(100, metric.displayedPercent(showUsed: showUsed))) / 100.0
+            let status = metric.status(at: now, schedule: schedule)
+            if pct > 0 {
+                let fillW = max(2.2, rect.width * CGFloat(pct))
+                let fillRect = NSRect(x: rect.minX, y: rect.minY, width: min(rect.width, fillW), height: rect.height)
+                fillColor(for: status).setFill()
+                NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
+            }
+            let target = max(0, min(100, metric.displayedTargetPercent(showUsed: showUsed, schedule: schedule, now: now))) / 100.0
+            let tickW: CGFloat = 1.2
+            let tickX = rect.minX + max(0, min(rect.width - tickW, rect.width * CGFloat(target) - tickW / 2))
+            let tickRect = NSRect(x: tickX, y: rect.minY - 0.8, width: tickW, height: rect.height + 1.6)
+            tickColor.setFill()
+            NSBezierPath(roundedRect: tickRect, xRadius: 0.5, yRadius: 0.5).fill()
+        }
+
+        func drawInitialBadge(for account: ProviderAccount, iconRect: NSRect) {
+            guard let first = account.shortName.trimmingCharacters(in: .whitespacesAndNewlines).first else { return }
+            let letter = String(first).uppercased() as NSString
+            let badgeSize: CGFloat = 8.0
+            let badgeRect = NSRect(
+                x: iconRect.maxX - badgeSize + 1.8,
+                y: iconRect.minY - 1.2,
+                width: badgeSize,
+                height: badgeSize
+            )
+            let bgColor = isDark ? NSColor(white: 0.14, alpha: 0.96) : NSColor(white: 0.97, alpha: 0.96)
+            let borderColor = isDark ? NSColor.white.withAlphaComponent(0.32) : NSColor.black.withAlphaComponent(0.24)
+            bgColor.setFill()
+            let path = NSBezierPath(roundedRect: badgeRect, xRadius: 2.5, yRadius: 2.5)
+            path.fill()
+            borderColor.setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 5.8, weight: .bold),
+                .foregroundColor: primaryColor,
+            ]
+            let sz = letter.size(withAttributes: attrs)
+            letter.draw(
+                at: NSPoint(x: badgeRect.midX - sz.width / 2, y: badgeRect.midY - sz.height / 2 - 0.2),
+                withAttributes: attrs
+            )
+        }
+
         return makeBitmapImage(size: NSSize(width: totalWidth, height: barHeight)) {
             for (index, entry) in entries.enumerated() {
                 let originX = horizontalPad + CGFloat(index) * (itemWidth + itemGap)
                 let iconRect = NSRect(x: originX, y: (barHeight - iconSize) / 2, width: iconSize, height: iconSize)
-                let iconAlpha: CGFloat = (entry.quota == nil || entry.isStale) ? 0.5 : 1.0
+                let iconAlpha: CGFloat = (entry.quota == nil || entry.isStale) ? 0.48 : 1.0
                 if let iconImg = ProviderIconCache.shared.nsImage(for: entry.account.provider) {
                     iconImg.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: iconAlpha)
                 }
+                if providerCounts[entry.account.provider, default: 0] > 1 {
+                    drawInitialBadge(for: entry.account, iconRect: iconRect)
+                }
 
-                let dotX = originX + iconSize + iconToDotGap
-                if let quota = entry.quota, !entry.isStale {
-                    if quota.isSingleWindow, let only = quota.activeWindows.first {
-                        let status: PaceStatus? = quota.isKnown(only, at: now)
-                            ? only.status(at: now, schedule: schedule) : nil
-                        let d: CGFloat = 5.5
-                        let rect = NSRect(x: dotX, y: (barHeight - d) / 2, width: d, height: d)
-                        drawDot(in: rect, status: status)
+                let indicatorX = originX + iconSize + iconToIndicatorGap
+                switch mode {
+                case .singleDot:
+                    let status: PaceStatus? = if let quota = entry.quota, !entry.isStale {
+                        worstStatus(in: quota)
                     } else {
-                        let d: CGFloat = 4.6
-                        let x = dotX + (dotColumnWidth - d) / 2
-                        let sStatus: PaceStatus? = quota.isKnown(quota.session, at: now)
-                            ? quota.session.status(at: now, schedule: schedule) : nil
-                        let wStatus: PaceStatus? = quota.isKnown(quota.weekly, at: now)
-                            ? quota.weekly.status(at: now, schedule: schedule) : nil
-                        drawDot(in: NSRect(x: x, y: 12.2, width: d, height: d), status: sStatus)
-                        drawDot(in: NSRect(x: x, y: 5.2, width: d, height: d), status: wStatus)
+                        nil
                     }
-                } else {
-                    let d: CGFloat = 5.0
-                    let x = dotX + (dotColumnWidth - d) / 2
-                    drawDot(in: NSRect(x: x, y: (barHeight - d) / 2, width: d, height: d), status: nil)
+                    let d: CGFloat = 6.0
+                    let rect = NSRect(x: indicatorX, y: (barHeight - d) / 2, width: d, height: d)
+                    drawDot(in: rect, status: status)
+
+                case .windowDots:
+                    if let quota = entry.quota, !entry.isStale {
+                        if quota.isSingleWindow, let only = quota.activeWindows.first {
+                            let status: PaceStatus? = quota.isKnown(only, at: now)
+                                ? only.status(at: now, schedule: schedule) : nil
+                            let d: CGFloat = 5.5
+                            let rect = NSRect(x: indicatorX, y: (barHeight - d) / 2, width: d, height: d)
+                            drawDot(in: rect, status: status)
+                        } else {
+                            let d: CGFloat = 4.6
+                            let x = indicatorX + (indicatorWidth - d) / 2
+                            let sStatus: PaceStatus? = quota.isKnown(quota.session, at: now)
+                                ? quota.session.status(at: now, schedule: schedule) : nil
+                            let wStatus: PaceStatus? = quota.isKnown(quota.weekly, at: now)
+                                ? quota.weekly.status(at: now, schedule: schedule) : nil
+                            drawDot(in: NSRect(x: x, y: 12.2, width: d, height: d), status: sStatus)
+                            drawDot(in: NSRect(x: x, y: 5.2, width: d, height: d), status: wStatus)
+                        }
+                    } else {
+                        let d: CGFloat = 5.0
+                        let x = indicatorX + (indicatorWidth - d) / 2
+                        drawDot(in: NSRect(x: x, y: (barHeight - d) / 2, width: d, height: d), status: nil)
+                    }
+
+                case .miniBars:
+                    if let quota = entry.quota, !entry.isStale, quota.isSingleWindow, let only = quota.activeWindows.first {
+                        let h: CGFloat = 4.2
+                        let rect = NSRect(x: indicatorX, y: (barHeight - h) / 2, width: indicatorWidth, height: h)
+                        drawMiniBar(in: rect, quota: quota, metric: only, stale: false)
+                    } else if let quota = entry.quota, !entry.isStale {
+                        let h: CGFloat = 3.2
+                        drawMiniBar(
+                            in: NSRect(x: indicatorX, y: 12.6, width: indicatorWidth, height: h),
+                            quota: quota, metric: quota.session, stale: false
+                        )
+                        drawMiniBar(
+                            in: NSRect(x: indicatorX, y: 6.2, width: indicatorWidth, height: h),
+                            quota: quota, metric: quota.weekly, stale: false
+                        )
+                    } else {
+                        let h: CGFloat = 3.6
+                        drawMiniBar(
+                            in: NSRect(x: indicatorX, y: (barHeight - h) / 2, width: indicatorWidth, height: h),
+                            quota: nil, metric: nil, stale: true
+                        )
+                    }
                 }
             }
         }

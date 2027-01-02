@@ -57,7 +57,7 @@ struct SettingsOverlayView: View {
                 return model.fetchPreferences.effectiveClaudeOAuth
             case "menu-bar-icon":
                 return model.menuBarPrefs.style.usesAppIcon
-            case "menu-bar-pace-accounts":
+            case "menu-bar-pace-indicator-mode", "menu-bar-pace-accounts":
                 return model.menuBarPrefs.style.isMultiAccountPace
             case "menu-bar-pinned-account":
                 return !model.menuBarPrefs.style.showsAllAccounts
@@ -1273,22 +1273,55 @@ struct MenuBarSettingsPage: View {
                     }
                 } else if model.menuBarPrefs.style.isMultiAccountPace {
                     SettingsDivider()
+                    SettingsCustomRow(targetID: "menu-bar-pace-indicator-mode") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Per-provider indicator")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(SettingsTheme.foreground)
+                                Text("Pick how compact or detailed each selected account looks in the menu bar.")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(SettingsTheme.muted)
+                                    .lineSpacing(1.5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            HStack(spacing: 8) {
+                                ForEach(MenuBarPaceDotMode.allCases) { dotMode in
+                                    SettingsPaceDotModeChoice(
+                                        mode: dotMode,
+                                        selected: model.menuBarPrefs.paceDotMode == dotMode,
+                                        model: model
+                                    ) {
+                                        model.menuBarPrefs.paceDotMode = dotMode
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SettingsDivider()
                     SettingsCustomRow(targetID: "menu-bar-pace-accounts") {
                         let selectable = model.paceDotSelectableAccounts
                         let defaultIDs = model.defaultPaceDotAccountIDs
+                        let activeIDs = model.orderedPaceDotAccountIDs
+                        let liveIDs = model.studioSnapshot.orderedProviders.map(\.id)
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("Displayed accounts")
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundStyle(SettingsTheme.foreground)
-                                    Text("Choose which accounts show an icon and pace dot in the menu bar. Dual-window plans show Session on top and Weekly below.")
+                                    Text("Toggle and reorder the accounts shown left-to-right in your menu bar.")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(SettingsTheme.muted)
                                         .lineSpacing(1.5)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer(minLength: 8)
+                                if !liveIDs.isEmpty && activeIDs != liveIDs {
+                                    T3Button(title: "Live only", kind: .link, size: .sm) {
+                                        model.menuBarPrefs.paceDotAccountIDs = liveIDs
+                                    }
+                                }
                                 if model.menuBarPrefs.paceDotAccountIDs != nil {
                                     T3Button(title: "Reset", kind: .link, size: .sm) {
                                         model.menuBarPrefs.paceDotAccountIDs = nil
@@ -1314,6 +1347,7 @@ struct MenuBarSettingsPage: View {
                                         }
                                     )
                                     let accountQuota = model.studioSnapshot.quota(forAccountID: account.id)
+                                    let activePosition = activeIDs.firstIndex(of: account.id)
                                     HStack(spacing: 10) {
                                         ProviderIconView(provider: account.provider, size: 15)
                                         VStack(alignment: .leading, spacing: 1) {
@@ -1327,6 +1361,18 @@ struct MenuBarSettingsPage: View {
                                                 .lineLimit(1)
                                         }
                                         Spacer(minLength: 8)
+                                        if let pos = activePosition, activeIDs.count > 1 {
+                                            HStack(spacing: 2) {
+                                                T3IconButton(systemImage: "chevron.up", label: "Move left in menu bar", size: 22, iconSize: 9.5) {
+                                                    model.menuBarPrefs.moveAccountInPaceDots(account.id, offset: -1, defaultVisibleIDs: defaultIDs)
+                                                }
+                                                .disabled(pos == 0)
+                                                T3IconButton(systemImage: "chevron.down", label: "Move right in menu bar", size: 22, iconSize: 9.5) {
+                                                    model.menuBarPrefs.moveAccountInPaceDots(account.id, offset: 1, defaultVisibleIDs: defaultIDs)
+                                                }
+                                                .disabled(pos + 1 >= activeIDs.count)
+                                            }
+                                        }
                                         T3Switch(isOn: isShown)
                                     }
                                     .padding(.horizontal, 10)
@@ -1344,6 +1390,14 @@ struct MenuBarSettingsPage: View {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(SettingsTheme.border, lineWidth: 1)
                             }
+
+                            HStack(spacing: 12) {
+                                paceLegendItem(color: PaceStatus.good.ink, label: "Under pace")
+                                paceLegendItem(color: PaceStatus.pace.ink, label: "On pace")
+                                paceLegendItem(color: PaceStatus.hot.ink, label: "Over pace")
+                                paceLegendItem(color: SettingsTheme.muted.opacity(0.45), label: "Saved / waiting")
+                            }
+                            .padding(.top, 2)
                         }
                     }
                 } else {
@@ -1414,6 +1468,84 @@ struct MenuBarSettingsPage: View {
             let pct = window.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
             return "\(window.label): \(pct)% · \(window.status(at: model.clockNow, schedule: schedule).label)"
         }.joined(separator: "  ")
+    }
+
+    private func paceLegendItem(color: Color, label: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(SettingsTheme.muted)
+        }
+    }
+}
+
+private struct SettingsPaceDotModeChoice: View {
+    let mode: MenuBarPaceDotMode
+    let selected: Bool
+    @ObservedObject var model: StudioViewModel
+    let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovering = false
+
+    private var previewImage: NSImage {
+        var samplePrefs = model.menuBarPrefs
+        samplePrefs.paceDotMode = mode
+        let presentation = model.menuBarPaceDotsPresentation(isDark: colorScheme == .dark)
+        let sampleEntries = Array(presentation.entries.prefix(2))
+        return MenuBarLabelRenderer.renderMultiAccountPaceDots(
+            entries: sampleEntries,
+            prefs: samplePrefs,
+            displaySettings: model.displaySettings,
+            now: model.clockNow,
+            forDarkBackground: colorScheme == .dark
+        )
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(nsImage: previewImage)
+                        .interpolation(.high)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(colorScheme == .dark ? Color(red: 0.09, green: 0.14, blue: 0.15) : Color(white: 0.93))
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(mode.rawValue)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(SettingsTheme.foreground)
+                        .lineLimit(1)
+                    Text(mode.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(SettingsTheme.muted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? SettingsTheme.primarySoft : (hovering ? SettingsTheme.fieldHover : SettingsTheme.field))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        selected ? SettingsTheme.primary : (hovering ? SettingsTheme.fieldBorder : SettingsTheme.border),
+                        lineWidth: selected ? 1.5 : 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(mode.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

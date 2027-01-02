@@ -2,7 +2,7 @@
   "name": "AgentPace",
   "summary": { "en": "Tracks your AI coding quota in Studio, in the Mac menu bar, and in widgets on Mac and iPhone.", "da": "Viser din AI-kodekvote i Studio, i Mac-menulinjen og i widgets på Mac og iPhone." },
   "stage": "live",
-  "highlight": { "en": "Adapts to single-window plans like ChatGPT Pro Weekly, adds popover pacing icons, and offers a selectable Pace Dots menu bar mode.", "da": "Tilpasser sig planer med ét kvotavindue som ChatGPT Pro Weekly, tilføjer tempoikoner i menuen og giver valgfri Pace Dots i menulinjen." },
+  "highlight": { "en": "Adapts to single-window plans like ChatGPT Pro Weekly, adds popover pacing summaries, and offers reorderable Pace Dots or Mini Bars in the menu bar.", "da": "Tilpasser sig planer med ét vindue som ChatGPT Pro Weekly, tilføjer tempooversigt i menuen og giver valgfrie Pace Dots eller Mini Bars i menulinjen." },
   "updated": "2027-01-02",
   "url": "https://christianellehammer.github.io/agent-pace/",
   "code": "https://github.com/ChristianEllehammer/agent-pace"

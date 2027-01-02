@@ -1040,11 +1040,24 @@ final class StudioViewModel: ObservableObject {
             .map(\.id)
     }
 
+    /// Ordered account IDs currently active in `Pace Dots` mode (preserves explicit left-to-right order).
+    var orderedPaceDotAccountIDs: [String] {
+        let enabledIDs = Set(displayAccounts.filter { displaySettings.isProviderEnabled($0.provider) }.map(\.id))
+        let raw = menuBarPrefs.paceDotAccountIDs ?? defaultPaceDotAccountIDs
+        var seen = Set<String>()
+        return raw.filter { enabledIDs.contains($0) && seen.insert($0).inserted }
+    }
+
     /// Enabled accounts available to toggle in the `Pace Dots` menu bar picker.
+    /// Currently displayed accounts come first in their exact left-to-right menu bar order.
     var paceDotSelectableAccounts: [ProviderAccount] {
         let enabled = displayAccounts.filter { displaySettings.isProviderEnabled($0.provider) }
+        let selectedOrder = Dictionary(uniqueKeysWithValues: orderedPaceDotAccountIDs.enumerated().map { ($1, $0) })
         let liveOrder = Dictionary(uniqueKeysWithValues: studioSnapshot.orderedProviders.enumerated().map { ($1.id, $0) })
         return enabled.sorted { lhs, rhs in
+            let lSel = selectedOrder[lhs.id] ?? Int.max
+            let rSel = selectedOrder[rhs.id] ?? Int.max
+            if lSel != rSel { return lSel < rSel }
             let lIdx = liveOrder[lhs.id] ?? Int.max
             let rIdx = liveOrder[rhs.id] ?? Int.max
             if lIdx != rIdx { return lIdx < rIdx }
@@ -1055,20 +1068,12 @@ final class StudioViewModel: ObservableObject {
     func menuBarPaceDotsPresentation(isDark: Bool)
         -> (entries: [MenuBarLabelRenderer.PaceDotEntry], toolTip: String, renderKey: String) {
         let snapshot = studioSnapshot
-        let defaults = defaultPaceDotAccountIDs
-        let selectedIDs = menuBarPrefs.paceDotAccountIDs ?? defaults
         let enabledByID = Dictionary(
             uniqueKeysWithValues: displayAccounts
                 .filter { displaySettings.isProviderEnabled($0.provider) }
                 .map { ($0.id, $0) }
         )
-        let orderedIDs: [String]
-        if menuBarPrefs.paceDotAccountIDs == nil {
-            orderedIDs = defaults
-        } else {
-            let selectedSet = Set(selectedIDs)
-            orderedIDs = paceDotSelectableAccounts.map(\.id).filter { selectedSet.contains($0) }
-        }
+        let orderedIDs = orderedPaceDotAccountIDs
 
         let entries: [MenuBarLabelRenderer.PaceDotEntry] = orderedIDs.compactMap { id in
             guard let account = enabledByID[id] else { return nil }
@@ -1079,20 +1084,29 @@ final class StudioViewModel: ObservableObject {
 
         let schedule = displaySettings.paceSchedule
         let showUsed = displaySettings.showUsedPercent
+        let dotMode = menuBarPrefs.paceDotMode
         var keyParts: [String] = [
             "paceDots",
+            dotMode.rawValue,
             "\(menuBarPrefs.colorPaceIndicator)",
+            "\(showUsed)",
             "\(menuBarPrefs.appIconStyle.rawValue)",
             "\(isDark)",
         ]
         var tipLines: [String] = []
         for entry in entries {
             if let quota = entry.quota, !entry.isStale {
-                let statuses = quota.activeWindows.map { window -> String in
+                let windowKeys = quota.activeWindows.map { window -> String in
                     guard quota.isKnown(window, at: clockNow) else { return "u" }
-                    return window.status(at: clockNow, schedule: schedule).rawValue
+                    let status = window.status(at: clockNow, schedule: schedule).rawValue
+                    if dotMode == .miniBars {
+                        let pct = window.displayedRoundedPercent(showUsed: showUsed)
+                        let tgt = Int(window.displayedTargetPercent(showUsed: showUsed, schedule: schedule, now: clockNow).rounded())
+                        return "\(status):\(pct)/\(tgt)"
+                    }
+                    return status
                 }
-                keyParts.append("\(entry.account.id):\(quota.planWindowLayout.rawValue):\(statuses.joined(separator: ","))")
+                keyParts.append("\(entry.account.id):\(entry.account.shortName):\(quota.planWindowLayout.rawValue):\(windowKeys.joined(separator: ","))")
                 let summary = quota.activeWindows.map { window -> String in
                     guard quota.isKnown(window, at: clockNow) else { return "\(window.label) —" }
                     let pct = window.displayedRoundedPercent(showUsed: showUsed)
@@ -1101,7 +1115,7 @@ final class StudioViewModel: ObservableObject {
                 }.joined(separator: " · ")
                 tipLines.append("\(entry.account.accountDisplayTitle): \(summary)")
             } else {
-                keyParts.append("\(entry.account.id):\(entry.isStale ? "stale" : "none")")
+                keyParts.append("\(entry.account.id):\(entry.account.shortName):\(entry.isStale ? "stale" : "none")")
                 tipLines.append("\(entry.account.accountDisplayTitle): \(entry.isStale ? "Saved reading" : "No reading")")
             }
         }
