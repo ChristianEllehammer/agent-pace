@@ -61,6 +61,10 @@ enum OffscreenSnapshots {
       --demo-codex-pro-weekly  use the reset fixture with a verified Pro 200 Weekly reading
       --demo-public-signals <off|quiet|signal|outage|error>
                              set the Codex public reset signals card fixture
+      --menubar-style <stacked|single|dots|icon|appIcon>
+                             set the menu bar display style for settings/menubar snapshots
+      --menubar-accounts <id1,id2,...>
+                             select specific account IDs for the pace dots menu bar style
       --weekly             start Pacing snapshots on the Weekly window
     """
 
@@ -91,6 +95,8 @@ enum OffscreenSnapshots {
         var staleResetCredits = false
         var codexFixture: CodexFixture = .standard
         var publicSignalsFixture: String? = nil
+        var menuBarStyleOverride: MenuBarDisplayStyle? = nil
+        var menuBarAccountIDsOverride: [String]? = nil
         var startPacingWeekly = false
 
         let options = Array(rest.dropFirst(2))
@@ -146,6 +152,24 @@ enum OffscreenSnapshots {
                 index += 1
                 guard index < options.count else { return fail("--demo-public-signals requires a value") }
                 publicSignalsFixture = options[index].lowercased()
+            case "--menubar-style":
+                index += 1
+                guard index < options.count else { return fail("--menubar-style requires a value") }
+                switch options[index].lowercased() {
+                case "stacked": menuBarStyleOverride = .stackedTwoLine
+                case "single", "compact": menuBarStyleOverride = .singleLine
+                case "dots", "pacedots", "pace-dots": menuBarStyleOverride = .paceDots
+                case "icon", "icononly": menuBarStyleOverride = .iconOnly
+                case "appicon", "app-icon", "all": menuBarStyleOverride = .appIcon
+                default: return fail("unknown --menubar-style: \(options[index])")
+                }
+            case "--menubar-accounts":
+                index += 1
+                guard index < options.count else { return fail("--menubar-accounts requires a comma-separated list") }
+                menuBarAccountIDsOverride = options[index]
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
             case "--weekly":
                 startPacingWeekly = true
             default:
@@ -209,6 +233,12 @@ enum OffscreenSnapshots {
             default:
                 return fail("unknown --demo-public-signals state: \(publicSignalsFixture)")
             }
+        }
+        if let menuBarStyleOverride {
+            model.menuBarPrefs.style = menuBarStyleOverride
+        }
+        if let menuBarAccountIDsOverride {
+            model.menuBarPrefs.paceDotAccountIDs = menuBarAccountIDsOverride
         }
         guard let surfaceView = makeView(
             for: surface,
@@ -434,7 +464,23 @@ enum OffscreenSnapshots {
                 updatedAt: at(-2)
             )
         }
-        if codexFixture != .standard { quotas.removeValue(forKey: codex.id) }
+        if codexFixture == .partial {
+            quotas.removeValue(forKey: codex.id)
+        } else if codexFixture == .go, let (_, metric) = singleWindow {
+            let unusedWeekly = QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                                                       leftPercent: 100, resetsAt: nil, now: now).markingUnknown()
+            quotas[codex.id] = ProviderQuota(
+                provider: .codex, accountID: codex.id, accountLabel: codex.displayName,
+                session: metric, weekly: unusedWeekly, updatedAt: now, planWindowLayout: .sessionOnly
+            )
+        } else if codexFixture == .proWeekly, let (_, metric) = singleWindow {
+            let unusedSession = QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300,
+                                                        leftPercent: 100, resetsAt: nil, now: now).markingUnknown()
+            quotas[codex.id] = ProviderQuota(
+                provider: .codex, accountID: codex.id, accountLabel: codex.displayName,
+                session: unusedSession, weekly: metric, updatedAt: now, planWindowLayout: .weeklyOnly
+            )
+        }
         model.liveSnapshot = PaceSnapshot(generatedAt: snapshot.generatedAt, providers: quotas,
                                          isLiveData: snapshot.isLiveData, settings: snapshot.settings,
                                          customProviders: snapshot.customProviders).naming(model.accounts)
@@ -717,13 +763,30 @@ enum OffscreenSnapshots {
                     .background(StudioTheme.cardFill)
             )
         case "menubar":
-            guard let quota = model.menuBarQuota else { return nil }
             let dark = scheme == .dark
-            let label = model.menuBarLabelPresentation(for: quota, isDark: dark)
-            var image = MenuBarLabelRenderer.render(
-                quota: quota, prefs: label.preferences, displaySettings: model.displaySettings,
-                now: model.clockNow, forDarkBackground: dark
-            )
+            var image: NSImage
+            if model.menuBarPrefs.style.isMultiAccountPace {
+                let presentation = model.menuBarPaceDotsPresentation(isDark: dark)
+                image = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+                    entries: presentation.entries,
+                    prefs: model.menuBarPrefs,
+                    displaySettings: model.displaySettings,
+                    now: model.clockNow,
+                    forDarkBackground: dark
+                )
+            } else if model.menuBarPrefs.style.usesAppIcon {
+                image = MenuBarLabelRenderer.renderAppIcon(
+                    style: model.menuBarPrefs.appIconStyle,
+                    tint: dark ? .white : NSColor(white: 0.1, alpha: 1)
+                )
+            } else {
+                guard let quota = model.menuBarQuota else { return nil }
+                let label = model.menuBarLabelPresentation(for: quota, isDark: dark)
+                image = MenuBarLabelRenderer.render(
+                    quota: quota, prefs: label.preferences, displaySettings: model.displaySettings,
+                    now: model.clockNow, forDarkBackground: dark
+                )
+            }
             if DevBuild.isMarked { image = MenuBarLabelRenderer.devTagged(image) }
             fullWindow = false
             content = AnyView(

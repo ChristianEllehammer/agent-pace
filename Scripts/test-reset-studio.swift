@@ -54,6 +54,7 @@ enum ResetStudioTests {
             try checkStoredProviderInputs()
             try checkOpenRouterDailyCounts()
             try checkCodexPublicResetSignals()
+            try checkAdaptivePlansAndPaceDotsMenuBar()
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("AgentPace-Studio-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -838,11 +839,14 @@ enum ResetStudioTests {
         for clock in [t(300), t(660)] {
             model.clockNow = clock
             let row = accountQuota(codex, in: model)
+            let projected = model.studioSnapshot.quota(forAccountID: codex.id)
+            let expectedLayout: ProviderQuota.PlanWindowLayout = window == .weekly ? .weeklyOnly : .sessionOnly
             try check(model.labAccountID == codex.id && model.studioPartialQuota(for: codex.id) == nil
                       && row?.windows == [window]
                       && accountQuota(work, in: model)?.currentMetric(for: .weekly, at: clock)?.leftPercent == 68,
                       "\(plan): expiry should preserve the selected account and its supported window alongside Work")
-            try check(model.studioSnapshot.quota(forAccountID: codex.id) == nil
+            try check((projected == nil || (projected?.planWindowLayout == expectedLayout
+                        && projected?.activeWindows.allSatisfy { !(projected?.isKnown($0, at: clock) ?? true) } == true))
                       && row?.currentMetric(for: .session, at: clock) == nil
                       && row?.currentMetric(for: .weekly, at: clock) == nil
                       && row?.currentMetric(for: .monthly, at: clock) == nil,
@@ -855,7 +859,11 @@ enum ResetStudioTests {
         if let duringReload = model.finishStudioQuotaRefresh(snapshot([old]), results: [unavailable], request: waiting, at: t(660)) {
             model.liveSnapshot = duringReload
         }
-        try check(model.studioSnapshot.quota(forAccountID: codex.id) == nil && model.labAccountID == codex.id
+        let reloaded = model.studioSnapshot.quota(forAccountID: codex.id)
+        let expectedLayout: ProviderQuota.PlanWindowLayout = window == .weekly ? .weeklyOnly : .sessionOnly
+        try check((reloaded == nil || (reloaded?.planWindowLayout == expectedLayout
+                    && reloaded?.activeWindows.allSatisfy { !(reloaded?.isKnown($0, at: t(660)) ?? true) } == true))
+                  && model.labAccountID == codex.id
                   && accountQuota(codex, in: model)?.windows == [window],
                   "\(plan): loading evidence must not revive unbound fallback quota or show unsupported windows")
 
@@ -3121,5 +3129,113 @@ enum ResetStudioTests {
         try check(!model.generalPrefs.codexPublicResetSignalsEnabled && model.codexPublicSignalState == .disabled,
                   "Disabling public signals resets state back to disabled")
         print("Studio Codex public reset signals regressions passed")
+    }
+
+    private static func checkAdaptivePlansAndPaceDotsMenuBar() throws {
+        // 1. Legacy MenuBarPreferences JSON without paceDotAccountIDs decodes cleanly.
+        let legacyJSON = Data(#"""
+        {
+          "enabled": true,
+          "style": "Stacked (Session + Weekly)",
+          "showPaceDelta": true,
+          "colorPaceIndicator": true,
+          "reserveIsPositive": true,
+          "refreshWhenMenuOpens": true,
+          "selectedProviderRaw": "codex"
+        }
+        """#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(MenuBarPreferences.self, from: legacyJSON)
+        try check(decodedLegacy.paceDotAccountIDs == nil && decodedLegacy.style == .stackedTwoLine,
+                  "Legacy MenuBarPreferences JSON must decode with nil paceDotAccountIDs")
+
+        // 2. Pace Dots style opens all-accounts popover, supports per-account selection, and renders single + dual windows.
+        let model = StudioViewModel(loadStoredState: false, startBackgroundServices: false)
+        model.clockNow = now
+        let weeklyOnlyCodex = ProviderQuota(
+            provider: .codex,
+            accountID: "codex",
+            session: QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: 100, resetsAt: nil, now: now).markingUnknown(),
+            weekly: QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080, leftPercent: 60, resetsAt: now.addingTimeInterval(6 * 86_400), now: now),
+            updatedAt: now,
+            planWindowLayout: .weeklyOnly
+        )
+        let dualClaude = ProviderQuota(
+            provider: .claude,
+            accountID: "claude",
+            session: QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: 88, resetsAt: now.addingTimeInterval(4 * 3_600), now: now),
+            weekly: QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080, leftPercent: 20, resetsAt: now.addingTimeInterval(2 * 86_400), now: now),
+            updatedAt: now
+        )
+        let dualAgy = ProviderQuota(
+            provider: .antigravity,
+            accountID: "antigravity",
+            session: QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300, leftPercent: 96, resetsAt: now.addingTimeInterval(2 * 3_600), now: now),
+            weekly: QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080, leftPercent: 92, resetsAt: now.addingTimeInterval(5 * 86_400), now: now),
+            updatedAt: now
+        )
+        model.accounts = [
+            ProviderAccount.defaultAccount(for: .codex),
+            ProviderAccount.defaultAccount(for: .claude),
+            ProviderAccount.defaultAccount(for: .antigravity),
+        ]
+        model.liveSnapshot = PaceSnapshot(
+            generatedAt: now,
+            providers: [
+                weeklyOnlyCodex.id: weeklyOnlyCodex,
+                dualClaude.id: dualClaude,
+                dualAgy.id: dualAgy,
+            ],
+            isLiveData: true,
+            settings: model.displaySettings
+        )
+
+        // Single-window menu bar alerts must never fire on the unused session slot.
+        var alertFired: [String] = []
+        let notifPrefs = NotificationPreferences(quotaDepletedAndRestored: true, thresholdWarnings: true, paceWarnings: true, resetNotifications: false, playSound: false)
+        _ = QuotaNotificationManager.evaluateReading(
+            weeklyOnlyCodex,
+            previous: .init(sessionLeft: 50, weeklyLeft: 65, sessionPaceAlerted: false, weeklyPaceAlerted: false),
+            notifPrefs: notifPrefs,
+            displaySettings: model.displaySettings,
+            now: now
+        ) { title, _ in alertFired.append(title) }
+        try check(!alertFired.contains(where: { $0.contains("Session") }),
+                  "Single-window weeklyOnly quota must never emit Session alerts")
+
+        // Pace Dots defaults to all live accounts and respects explicit selection toggles.
+        model.menuBarPrefs.style = .paceDots
+        try check(model.menuBarPrefs.style.showsAllAccounts && model.menuBarPrefs.style.isMultiAccountPace && !model.menuBarPrefs.style.usesAppIcon,
+                  "paceDots must open all-accounts popover without using monochrome app icon mode")
+        let allDots = model.menuBarPaceDotsPresentation(isDark: true)
+        try check(allDots.entries.count == 3, "Pace Dots should default to all 3 live accounts")
+        try check(allDots.toolTip.contains("Codex: Weekly 60%") && !allDots.toolTip.contains("Codex: Session"),
+                  "Pace Dots tooltip must omit unused Session window for weeklyOnly Codex")
+        let fullImage = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+            entries: allDots.entries,
+            prefs: model.menuBarPrefs,
+            displaySettings: model.displaySettings,
+            now: now,
+            forDarkBackground: true
+        )
+        try check(fullImage.size.width > 60 && fullImage.size.height == 22,
+                  "Pace Dots renderer must produce a compact 22pt menu bar image")
+
+        let defaultIDs = model.defaultPaceDotAccountIDs
+        model.menuBarPrefs.setAccountShownInPaceDots("claude", shown: false, defaultVisibleIDs: defaultIDs)
+        let filteredDots = model.menuBarPaceDotsPresentation(isDark: true)
+        try check(filteredDots.entries.map(\.account.id) == ["codex", "antigravity"],
+                  "Deselecting Claude must hide only Claude from Pace Dots")
+        try check(filteredDots.renderKey != allDots.renderKey,
+                  "Changing selected Pace Dots accounts must invalidate the render key")
+        let narrowerImage = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+            entries: filteredDots.entries,
+            prefs: model.menuBarPrefs,
+            displaySettings: model.displaySettings,
+            now: now,
+            forDarkBackground: true
+        )
+        try check(narrowerImage.size.width < fullImage.size.width,
+                  "Fewer selected accounts must produce a narrower menu bar image")
+        print("Studio adaptive plan and Pace Dots menu bar regressions passed")
     }
 }

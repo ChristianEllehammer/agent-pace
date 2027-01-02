@@ -56,7 +56,9 @@ struct SettingsOverlayView: View {
             case "security-authorize-claude":
                 return model.fetchPreferences.effectiveClaudeOAuth
             case "menu-bar-icon":
-                return model.menuBarPrefs.style.showsAllAccounts
+                return model.menuBarPrefs.style.usesAppIcon
+            case "menu-bar-pace-accounts":
+                return model.menuBarPrefs.style.isMultiAccountPace
             case "menu-bar-pinned-account":
                 return !model.menuBarPrefs.style.showsAllAccounts
             case "alerts-provider-overrides":
@@ -1243,7 +1245,7 @@ struct MenuBarSettingsPage: View {
                     )
                 }
 
-                if model.menuBarPrefs.style.showsAllAccounts {
+                if model.menuBarPrefs.style.usesAppIcon {
                     SettingsDivider()
                     SettingsCustomRow(targetID: "menu-bar-icon") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -1269,6 +1271,81 @@ struct MenuBarSettingsPage: View {
                             }
                         }
                     }
+                } else if model.menuBarPrefs.style.isMultiAccountPace {
+                    SettingsDivider()
+                    SettingsCustomRow(targetID: "menu-bar-pace-accounts") {
+                        let selectable = model.paceDotSelectableAccounts
+                        let defaultIDs = model.defaultPaceDotAccountIDs
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Displayed accounts")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(SettingsTheme.foreground)
+                                    Text("Choose which accounts show an icon and pace dot in the menu bar. Dual-window plans show Session on top and Weekly below.")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(SettingsTheme.muted)
+                                        .lineSpacing(1.5)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 8)
+                                if model.menuBarPrefs.paceDotAccountIDs != nil {
+                                    T3Button(title: "Reset", kind: .link, size: .sm) {
+                                        model.menuBarPrefs.paceDotAccountIDs = nil
+                                    }
+                                }
+                            }
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(selectable.enumerated()), id: \.element.id) { index, account in
+                                    let isShown = Binding<Bool>(
+                                        get: {
+                                            model.menuBarPrefs.isAccountShownInPaceDots(
+                                                account.id,
+                                                defaultVisibleIDs: defaultIDs
+                                            )
+                                        },
+                                        set: { newValue in
+                                            model.menuBarPrefs.setAccountShownInPaceDots(
+                                                account.id,
+                                                shown: newValue,
+                                                defaultVisibleIDs: defaultIDs
+                                            )
+                                        }
+                                    )
+                                    let accountQuota = model.studioSnapshot.quota(forAccountID: account.id)
+                                    HStack(spacing: 10) {
+                                        ProviderIconView(provider: account.provider, size: 15)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(account.accountDisplayTitle)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(SettingsTheme.foreground)
+                                                .lineLimit(1)
+                                            Text(paceAccountSubtitle(for: accountQuota))
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(SettingsTheme.muted)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 8)
+                                        T3Switch(isOn: isShown)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    if index + 1 < selectable.count {
+                                        Divider().overlay(SettingsTheme.divider)
+                                    }
+                                }
+                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(SettingsTheme.field)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(SettingsTheme.border, lineWidth: 1)
+                            }
+                        }
+                    }
                 } else {
                     SettingsDivider()
                     SettingsRow(
@@ -1291,7 +1368,7 @@ struct MenuBarSettingsPage: View {
                 SettingsDivider()
                 SettingsRow(
                     title: "Color pace indicator",
-                    description: "Color the pace indicator bar green for reserve and red for deficit.",
+                    description: "Color pace bars and dots green for reserve, blue for on pace, and red for deficit.",
                     targetID: "menu-bar-color-pace"
                 ) {
                     T3Switch(isOn: $model.menuBarPrefs.colorPaceIndicator)
@@ -1325,6 +1402,19 @@ struct MenuBarSettingsPage: View {
             model.saveMenuBarPrefs()
         }
     }
+
+    private func paceAccountSubtitle(for quota: ProviderQuota?) -> String {
+        guard let quota else { return "No live reading yet" }
+        if StudioAccountQuota(quota, model: model).isStale(at: model.clockNow) {
+            return "Saved reading"
+        }
+        let schedule = model.displaySettings.paceSchedule
+        return quota.activeWindows.map { window in
+            guard quota.isKnown(window, at: model.clockNow) else { return "\(window.label): —" }
+            let pct = window.displayedRoundedPercent(showUsed: model.displaySettings.showUsedPercent)
+            return "\(window.label): \(pct)% · \(window.status(at: model.clockNow, schedule: schedule).label)"
+        }.joined(separator: "  ")
+    }
 }
 
 private struct MenuBarPreviewPane: View {
@@ -1357,10 +1447,20 @@ private struct MenuBarPreviewPane: View {
 
     @ViewBuilder
     private var preview: some View {
-        if model.menuBarPrefs.style.showsAllAccounts {
+        if model.menuBarPrefs.style.usesAppIcon {
             Image(nsImage: MenuBarLabelRenderer.renderAppIcon(
                 style: model.menuBarPrefs.appIconStyle,
                 tint: dark ? .white : NSColor(white: 0.1, alpha: 1)
+            ))
+            .interpolation(.high)
+        } else if model.menuBarPrefs.style.isMultiAccountPace {
+            let presentation = model.menuBarPaceDotsPresentation(isDark: dark)
+            Image(nsImage: MenuBarLabelRenderer.renderMultiAccountPaceDots(
+                entries: presentation.entries,
+                prefs: model.menuBarPrefs,
+                displaySettings: model.displaySettings,
+                now: model.clockNow,
+                forDarkBackground: dark
             ))
             .interpolation(.high)
         } else if let quota {

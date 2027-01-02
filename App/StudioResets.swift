@@ -57,7 +57,11 @@ struct StudioAccountQuota: Identifiable {
 
     var observedAt: Date? { partial?.observedAt ?? full?.updatedAt }
 
-    private var primary: QuotaWindowMetrics? { partial == nil ? full?.session : partial?.session }
+    private var primary: QuotaWindowMetrics? {
+        if let partial { return partial.session }
+        guard let full, full.planWindowLayout != .weeklyOnly else { return nil }
+        return full.session
+    }
     private var primaryWindow: ResetWindow {
         guard provider == .codex, let primary, (28 * 1440...31 * 1440).contains(primary.windowMinutes) else {
             return .session
@@ -66,13 +70,24 @@ struct StudioAccountQuota: Identifiable {
     }
 
     func metric(for window: ResetWindow) -> QuotaWindowMetrics? {
-        if window == .weekly { return partial == nil ? full?.weekly : partial?.weekly }
+        if window == .weekly {
+            if let partial { return partial.weekly }
+            guard let full, full.planWindowLayout != .sessionOnly else { return nil }
+            return full.weekly
+        }
         return window == primaryWindow ? primary : nil
     }
 
     var windows: [ResetWindow] {
         let observed = Set(ResetWindow.allCases.filter { metric(for: $0) != nil })
-        let supported = expectedWindows ?? [primaryWindow, .weekly]
+        let supported: Set<ResetWindow>
+        if let expectedWindows {
+            supported = expectedWindows
+        } else if let full, full.isSingleWindow {
+            supported = full.planWindowLayout == .weeklyOnly ? [.weekly] : [primaryWindow]
+        } else {
+            supported = [primaryWindow, .weekly]
+        }
         return [.session, .monthly, .weekly].filter { observed.contains($0) || supported.contains($0) }
     }
 

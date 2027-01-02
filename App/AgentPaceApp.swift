@@ -242,7 +242,7 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         let menuBarAppearance = statusItem?.button?.effectiveAppearance ?? NSApp.effectiveAppearance
         let isDark = menuBarAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 
-        if model.menuBarPrefs.style == .appIcon {
+        if model.menuBarPrefs.style.usesAppIcon {
             let iconStyle = model.menuBarPrefs.appIconStyle
             let key = "appIcon|\(iconStyle.rawValue)|\(DevBuild.isMarked && isDark)"
             guard key != lastRenderKey else { return }
@@ -252,6 +252,23 @@ final class AgentPaceAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             statusItem?.button?.image = DevBuild.isMarked
                 ? MenuBarLabelRenderer.devTagged(MenuBarLabelRenderer.renderAppIcon(style: iconStyle, tint: isDark ? .white : .black))
                 : MenuBarLabelRenderer.renderAppIcon(style: iconStyle)
+            return
+        }
+
+        if model.menuBarPrefs.style.isMultiAccountPace {
+            let presentation = model.menuBarPaceDotsPresentation(isDark: isDark)
+            guard presentation.renderKey != lastRenderKey else { return }
+            lastRenderKey = presentation.renderKey
+            let img = MenuBarLabelRenderer.renderMultiAccountPaceDots(
+                entries: presentation.entries,
+                prefs: model.menuBarPrefs,
+                displaySettings: model.displaySettings,
+                now: model.clockNow,
+                forDarkBackground: isDark
+            )
+            statusItem?.button?.title = ""
+            statusItem?.button?.toolTip = DevBuild.isMarked ? "\(DevBuild.label)\n\(presentation.toolTip)" : presentation.toolTip
+            statusItem?.button?.image = DevBuild.isMarked ? MenuBarLabelRenderer.devTagged(img) : img
             return
         }
 
@@ -945,7 +962,7 @@ final class StudioViewModel: ObservableObject {
         if codexProfilesWithUnreadableHistory.contains(profile),
            !fetchPreferences.credentialUseAllowed
             || codexServerQuotasDuringHistoryFailure[profile].map({ SnapshotStore.sameStoredQuota(quota, $0) }) != true { return true }
-        return codexFullQuotaCutoffs[profile].map { observedAt <= $0 } == true
+        return StandaloneQuotaFetcher.isSupersededByCodexCutoff(quota, cutoff: codexFullQuotaCutoffs[profile])
             || studioCodexReplacements[profile].map { observedAt <= $0.observedAt } == true
     }
 
@@ -992,7 +1009,7 @@ final class StudioViewModel: ObservableObject {
     func menuBarLabelPresentation(for quota: ProviderQuota, isDark: Bool)
         -> (preferences: MenuBarPreferences, toolTip: String, renderKey: String) {
         var preferences = menuBarPrefs
-        let isNumeric = preferences.style != .iconOnly && preferences.style != .appIcon
+        let isNumeric = !preferences.style.showsAllAccounts && preferences.style != .iconOnly
         let savedOnly = isNumeric && StudioAccountQuota(quota, model: self).isStale(at: clockNow)
         var toolTip = quota.displayTitle
         if savedOnly {
@@ -1001,16 +1018,97 @@ final class StudioViewModel: ObservableObject {
             toolTip += " · Saved reading"
             if let checked = quota.updatedAt { toolTip += " · \(checked.formatted(date: .abbreviated, time: .shortened))" }
         }
-        let windows = [quota.session, quota.weekly]
+        let windows = quota.activeWindows
         let known = windows.map { quota.isKnown($0, at: clockNow) }
         let amounts = windows.map { $0.displayedRoundedPercent(showUsed: displaySettings.showUsedPercent) }
         let deltas = preferences.showPaceDelta ? zip(windows, known).map { window, isKnown in
             isKnown ? window.signedPaceDeltaString(reserveIsPositive: preferences.reserveIsPositive, at: clockNow,
                                                    schedule: displaySettings.paceSchedule) : ""
         } : []
-        let key = "\(quota.id)|\(toolTip)|\(preferences.style.rawValue)|\(preferences.showPaceDelta)|"
+        let key = "\(quota.id)|\(quota.planWindowLayout.rawValue)|\(toolTip)|\(preferences.style.rawValue)|\(preferences.showPaceDelta)|"
             + "\(preferences.colorPaceIndicator)|\(amounts)|\(known)|\(deltas)|\(savedOnly)|\(isDark)"
         return (preferences, toolTip, key)
+    }
+
+    /// Default account IDs displayed in `paceDots` mode when the user has not customized the list.
+    var defaultPaceDotAccountIDs: [String] {
+        let liveIDs = studioSnapshot.orderedProviders.map(\.id)
+        if !liveIDs.isEmpty { return liveIDs }
+        return displayAccounts
+            .filter { displaySettings.isProviderEnabled($0.provider) }
+            .prefix(4)
+            .map(\.id)
+    }
+
+    /// Enabled accounts available to toggle in the `Pace Dots` menu bar picker.
+    var paceDotSelectableAccounts: [ProviderAccount] {
+        let enabled = displayAccounts.filter { displaySettings.isProviderEnabled($0.provider) }
+        let liveOrder = Dictionary(uniqueKeysWithValues: studioSnapshot.orderedProviders.enumerated().map { ($1.id, $0) })
+        return enabled.sorted { lhs, rhs in
+            let lIdx = liveOrder[lhs.id] ?? Int.max
+            let rIdx = liveOrder[rhs.id] ?? Int.max
+            if lIdx != rIdx { return lIdx < rIdx }
+            return lhs.accountDisplayTitle.localizedCaseInsensitiveCompare(rhs.accountDisplayTitle) == .orderedAscending
+        }
+    }
+
+    func menuBarPaceDotsPresentation(isDark: Bool)
+        -> (entries: [MenuBarLabelRenderer.PaceDotEntry], toolTip: String, renderKey: String) {
+        let snapshot = studioSnapshot
+        let defaults = defaultPaceDotAccountIDs
+        let selectedIDs = menuBarPrefs.paceDotAccountIDs ?? defaults
+        let enabledByID = Dictionary(
+            uniqueKeysWithValues: displayAccounts
+                .filter { displaySettings.isProviderEnabled($0.provider) }
+                .map { ($0.id, $0) }
+        )
+        let orderedIDs: [String]
+        if menuBarPrefs.paceDotAccountIDs == nil {
+            orderedIDs = defaults
+        } else {
+            let selectedSet = Set(selectedIDs)
+            orderedIDs = paceDotSelectableAccounts.map(\.id).filter { selectedSet.contains($0) }
+        }
+
+        let entries: [MenuBarLabelRenderer.PaceDotEntry] = orderedIDs.compactMap { id in
+            guard let account = enabledByID[id] else { return nil }
+            let quota = snapshot.quota(forAccountID: id)
+            let stale = quota.map { StudioAccountQuota($0, model: self).isStale(at: clockNow) } ?? false
+            return MenuBarLabelRenderer.PaceDotEntry(account: account, quota: quota, isStale: stale)
+        }
+
+        let schedule = displaySettings.paceSchedule
+        let showUsed = displaySettings.showUsedPercent
+        var keyParts: [String] = [
+            "paceDots",
+            "\(menuBarPrefs.colorPaceIndicator)",
+            "\(menuBarPrefs.appIconStyle.rawValue)",
+            "\(isDark)",
+        ]
+        var tipLines: [String] = []
+        for entry in entries {
+            if let quota = entry.quota, !entry.isStale {
+                let statuses = quota.activeWindows.map { window -> String in
+                    guard quota.isKnown(window, at: clockNow) else { return "u" }
+                    return window.status(at: clockNow, schedule: schedule).rawValue
+                }
+                keyParts.append("\(entry.account.id):\(quota.planWindowLayout.rawValue):\(statuses.joined(separator: ","))")
+                let summary = quota.activeWindows.map { window -> String in
+                    guard quota.isKnown(window, at: clockNow) else { return "\(window.label) —" }
+                    let pct = window.displayedRoundedPercent(showUsed: showUsed)
+                    let label = window.status(at: clockNow, schedule: schedule).label
+                    return "\(window.label) \(pct)% (\(label))"
+                }.joined(separator: " · ")
+                tipLines.append("\(entry.account.accountDisplayTitle): \(summary)")
+            } else {
+                keyParts.append("\(entry.account.id):\(entry.isStale ? "stale" : "none")")
+                tipLines.append("\(entry.account.accountDisplayTitle): \(entry.isStale ? "Saved reading" : "No reading")")
+            }
+        }
+        let toolTip = tipLines.isEmpty
+            ? "\(AppVariant.displayName): All Accounts"
+            : tipLines.joined(separator: "\n")
+        return (entries, toolTip, keyParts.joined(separator: "|"))
     }
 
     var allProviders: [TrackedProvider] {
@@ -1517,8 +1615,17 @@ final class StudioViewModel: ObservableObject {
         accounts = ProviderAccountStore.removeAccount(id: id, from: accounts)
         ProviderAccountStore.saveToDefaults(accounts)
         if usesLiveData { forgetQuota(accountID: id) }
+        var menuBarChanged = false
         if menuBarPrefs.selectedAccountID == id {
             menuBarPrefs.selectedAccountID = target.provider.rawValue
+            menuBarChanged = true
+        }
+        if var paceIDs = menuBarPrefs.paceDotAccountIDs, paceIDs.contains(id) {
+            paceIDs.removeAll { $0 == id }
+            menuBarPrefs.paceDotAccountIDs = paceIDs
+            menuBarChanged = true
+        }
+        if menuBarChanged {
             saveMenuBarPrefs()
         }
         showToast("Removed account")

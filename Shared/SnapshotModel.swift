@@ -1299,6 +1299,12 @@ public struct QuotaWindowMetrics: Sendable, Equatable {
 }
 
 public struct ProviderQuota: Sendable, Equatable, Identifiable {
+    public enum PlanWindowLayout: String, Codable, Sendable, Equatable {
+        case dual
+        case sessionOnly
+        case weeklyOnly
+    }
+
     public var id: String { accountID }
     public let provider: TrackedProvider
     public let accountID: String
@@ -1306,6 +1312,7 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
     public let session: QuotaWindowMetrics
     public let weekly: QuotaWindowMetrics
     public let updatedAt: Date?
+    public let planWindowLayout: PlanWindowLayout
 
     public init(
         provider: TrackedProvider,
@@ -1313,20 +1320,33 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
         accountLabel: String? = nil,
         session: QuotaWindowMetrics,
         weekly: QuotaWindowMetrics,
-        updatedAt: Date?
+        updatedAt: Date?,
+        planWindowLayout: PlanWindowLayout = .dual
     ) {
         self.provider = provider
         self.accountID = accountID ?? provider.rawValue
         let trimmedLabel = accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.accountLabel = (trimmedLabel?.isEmpty ?? true) ? nil : trimmedLabel
+        self.planWindowLayout = planWindowLayout
         // Live Antigravity uses the same undated 100% placeholder as saved snapshots.
-        func normalized(_ window: QuotaWindowMetrics) -> QuotaWindowMetrics {
+        func normalized(_ window: QuotaWindowMetrics, unused: Bool) -> QuotaWindowMetrics {
+            if unused { return window.markingUnknown() }
             guard provider == .antigravity, window.leftPercent == 100, window.resetsAt == nil else { return window }
             return window.markingUnknown()
         }
-        self.session = normalized(session)
-        self.weekly = normalized(weekly)
+        self.session = normalized(session, unused: planWindowLayout == .weeklyOnly)
+        self.weekly = normalized(weekly, unused: planWindowLayout == .sessionOnly)
         self.updatedAt = updatedAt
+    }
+
+    public var isSingleWindow: Bool { planWindowLayout != .dual }
+
+    public var activeWindows: [QuotaWindowMetrics] {
+        switch planWindowLayout {
+        case .dual: [session, weekly]
+        case .sessionOnly: [session]
+        case .weeklyOnly: [weekly]
+        }
     }
 
     public var isDefaultAccount: Bool { accountID == provider.rawValue }
@@ -1350,7 +1370,8 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
             accountLabel: account.isDefault ? account.customName : account.displayName,
             session: session,
             weekly: weekly,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            planWindowLayout: planWindowLayout
         )
     }
 
@@ -1374,7 +1395,7 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
     }
 
     func hasValidTiming(at now: Date) -> Bool {
-        [session, weekly].allSatisfy { window in
+        activeWindows.allSatisfy { window in
             QuotaWindowMetrics.hasValidTiming(
                 windowMinutes: window.windowMinutes,
                 resetEpoch: window.resetsAt?.timeIntervalSince1970,
@@ -1390,7 +1411,8 @@ public struct ProviderQuota: Sendable, Equatable, Identifiable {
             accountLabel: accountLabel,
             session: session.projected(at: date),
             weekly: weekly.projected(at: date),
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            planWindowLayout: planWindowLayout
         )
     }
 }

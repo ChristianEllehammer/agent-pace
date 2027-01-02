@@ -600,6 +600,25 @@ public struct NormalizedSnapshotDTO: Codable, Sendable {
         public let session: WindowDTO
         public let weekly: WindowDTO
         public let updatedAtEpoch: Double?
+        public let planWindowLayout: ProviderQuota.PlanWindowLayout?
+
+        public init(
+            provider: String,
+            accountId: String?,
+            accountLabel: String?,
+            session: WindowDTO,
+            weekly: WindowDTO,
+            updatedAtEpoch: Double?,
+            planWindowLayout: ProviderQuota.PlanWindowLayout? = nil
+        ) {
+            self.provider = provider
+            self.accountId = accountId
+            self.accountLabel = accountLabel
+            self.session = session
+            self.weekly = weekly
+            self.updatedAtEpoch = updatedAtEpoch
+            self.planWindowLayout = planWindowLayout
+        }
     }
 
     public struct WindowDTO: Codable, Sendable {
@@ -731,7 +750,8 @@ public enum SnapshotStore {
                         resetsAtEpoch: q.weekly.resetsAt?.timeIntervalSince1970,
                         windowMinutes: q.weekly.windowMinutes
                     ),
-                    updatedAtEpoch: q.updatedAt?.timeIntervalSince1970
+                    updatedAtEpoch: q.updatedAt?.timeIntervalSince1970,
+                    planWindowLayout: q.planWindowLayout == .dual ? nil : q.planWindowLayout
                 )
             },
             customProviders: customDefinitions.isEmpty ? nil : customDefinitions
@@ -786,9 +806,14 @@ public enum SnapshotStore {
                 continue
             }
             let updatedAtEpoch = item.updatedAtEpoch ?? dto.generatedAtEpoch
+            let layout = item.planWindowLayout ?? .dual
+            let sessionIsMonthly = layout == .sessionOnly && (28 * 1440...31 * 1440).contains(item.session.windowMinutes)
+            let sessionLabel = sessionIsMonthly ? "Monthly" : "Session"
+            let sessionShort = Self.formattedShortWindow(item.session.windowMinutes, fallback: "5h")
+            let weeklyShort = Self.formattedShortWindow(item.weekly.windowMinutes, fallback: "7d")
             guard QuotaWindowMetrics.isValidEpoch(updatedAtEpoch, at: now),
-                  let session = makeWindow(label: "Session", shortWindow: "5h", dto: item.session, now: now),
-                  let weekly = makeWindow(label: "Weekly", shortWindow: "7d", dto: item.weekly, now: now) else {
+                  let session = makeWindow(label: sessionLabel, shortWindow: sessionShort, dto: item.session, now: now),
+                  let weekly = makeWindow(label: "Weekly", shortWindow: weeklyShort, dto: item.weekly, now: now) else {
                 logger.warning("Skipping invalid quota timing for \(prov.rawValue, privacy: .public).")
                 continue
             }
@@ -809,7 +834,8 @@ public enum SnapshotStore {
                 accountLabel: accountLabel,
                 session: session,
                 weekly: weekly,
-                updatedAt: updatedAt
+                updatedAt: updatedAt,
+                planWindowLayout: layout
             )
         }
         guard !map.isEmpty else { return nil }
@@ -1159,6 +1185,13 @@ public enum SnapshotStore {
 
     private static func readBoundedRegularFile(at url: URL) -> Data? {
         SecureFile.read(at: url, maxBytes: SnapshotPaths.maxSnapshotBytes)?.data
+    }
+
+    private static func formattedShortWindow(_ minutes: Int, fallback: String) -> String {
+        guard minutes > 0 else { return fallback }
+        if minutes.isMultiple(of: 1440) { return "\(minutes / 1440)d" }
+        if minutes.isMultiple(of: 60) { return "\(minutes / 60)h" }
+        return "\(minutes)m"
     }
 
     private static func makeWindow(

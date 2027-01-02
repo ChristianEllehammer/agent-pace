@@ -7,6 +7,8 @@ import {
   loadAccounts,
   defaultSettings,
   makeWindow,
+  encodeNormalized,
+  decodeNormalized,
   type HostAdapter,
   type FileReadResult,
 } from "../src/index.ts";
@@ -406,4 +408,112 @@ test("transient failures reuse previous quota for 15 minutes", async () => {
     previous: [{ ...previous, updatedAt: now - 20 * 60_000 }],
   });
   assert.equal(stale.quotas.length, 0);
+});
+
+test("Codex classifies Pro 100 Weekly-only, Go Monthly-only, and swapped windows by duration", async () => {
+  const now = 1_700_000_000_000;
+  const weeklyResetSec = Math.floor((now + 6 * DAY) / 1000);
+  const monthlyResetSec = Math.floor((now + 20 * DAY) / 1000);
+  const sessionResetSec = Math.floor((now + 3 * HOUR) / 1000);
+
+  // 1. Pro 100 Weekly-only (primary window is 7d = 10080 mins, no secondary)
+  const proHost = makeHost(
+    {
+      commands: {
+        codex: (args, opts) =>
+          args[0] === "app-server" && opts?.stdin?.includes("rateLimits")
+            ? {
+                stdout: `{"id":1}\n${JSON.stringify({
+                  id: 2,
+                  result: {
+                    rateLimits: {
+                      primary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: weeklyResetSec },
+                    },
+                  },
+                })}\n`,
+              }
+            : null,
+      },
+    },
+    now,
+  );
+  const proRes = await fetchAllAccounts({ accounts: [defaultAccount("codex")], host: proHost, nowMs: now });
+  assert.equal(proRes.quotas.length, 1);
+  assert.equal(proRes.quotas[0].planWindowLayout, "weeklyOnly");
+  assert.equal(proRes.quotas[0].weekly.leftPercent, 60);
+  assert.equal(proRes.quotas[0].weekly.windowMinutes, 10080);
+  assert.equal(proRes.quotas[0].session.resetsAt, null);
+
+  // Round-trip through normalized snapshot schema v1
+  const encoded = encodeNormalized(
+    {
+      generatedAt: now,
+      providers: { codex: proRes.quotas[0] },
+      isLiveData: true,
+      settings: defaultSettings(),
+    },
+    now,
+  );
+  const decoded = decodeNormalized(JSON.stringify(encoded), now);
+  assert.ok(decoded);
+  assert.equal(decoded!.providers.codex.planWindowLayout, "weeklyOnly");
+  assert.equal(decoded!.providers.codex.weekly.leftPercent, 60);
+  assert.equal(decoded!.providers.codex.session.resetsAt, null);
+
+  // 2. Go Monthly-only (primary window is 30d = 43200 mins)
+  const goHost = makeHost(
+    {
+      commands: {
+        codex: (args, opts) =>
+          args[0] === "app-server" && opts?.stdin?.includes("rateLimits")
+            ? {
+                stdout: `{"id":1}\n${JSON.stringify({
+                  id: 2,
+                  result: {
+                    rateLimits: {
+                      primary: { usedPercent: 25, windowDurationMins: 43200, resetsAt: monthlyResetSec },
+                    },
+                  },
+                })}\n`,
+              }
+            : null,
+      },
+    },
+    now,
+  );
+  const goRes = await fetchAllAccounts({ accounts: [defaultAccount("codex")], host: goHost, nowMs: now });
+  assert.equal(goRes.quotas[0].planWindowLayout, "sessionOnly");
+  assert.equal(goRes.quotas[0].session.label, "Monthly");
+  assert.equal(goRes.quotas[0].session.shortWindow, "30d");
+  assert.equal(goRes.quotas[0].session.leftPercent, 75);
+  assert.equal(goRes.quotas[0].weekly.resetsAt, null);
+
+  // 3. Swapped dual-window order (7d primary, 5h secondary)
+  const swappedHost = makeHost(
+    {
+      commands: {
+        codex: (args, opts) =>
+          args[0] === "app-server" && opts?.stdin?.includes("rateLimits")
+            ? {
+                stdout: `{"id":1}\n${JSON.stringify({
+                  id: 2,
+                  result: {
+                    rateLimits: {
+                      primary: { usedPercent: 35, windowDurationMins: 10080, resetsAt: weeklyResetSec },
+                      secondary: { usedPercent: 10, windowDurationMins: 300, resetsAt: sessionResetSec },
+                    },
+                  },
+                })}\n`,
+              }
+            : null,
+      },
+    },
+    now,
+  );
+  const swappedRes = await fetchAllAccounts({ accounts: [defaultAccount("codex")], host: swappedHost, nowMs: now });
+  assert.equal(swappedRes.quotas[0].planWindowLayout, undefined);
+  assert.equal(swappedRes.quotas[0].session.windowMinutes, 300);
+  assert.equal(swappedRes.quotas[0].session.leftPercent, 90);
+  assert.equal(swappedRes.quotas[0].weekly.windowMinutes, 10080);
+  assert.equal(swappedRes.quotas[0].weekly.leftPercent, 65);
 });

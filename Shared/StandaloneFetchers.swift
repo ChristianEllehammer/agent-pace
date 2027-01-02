@@ -527,6 +527,14 @@ public enum StandaloneQuotaFetcher {
     /// (often multi-second) CLI/network fetch would return effectively the same numbers.
     private static let freshReuseWindow: TimeInterval = 60
 
+    static func isSupersededByCodexCutoff(_ quota: ProviderQuota, cutoff: Date?) -> Bool {
+        guard let cutoff else { return false }
+        let observedAt = quota.updatedAt ?? .distantPast
+        // A verified single-window Codex reading sets the cutoff at its own timestamp;
+        // it supersedes older or same-timestamp dual-window readings, never itself.
+        return quota.isSingleWindow ? observedAt < cutoff : observedAt <= cutoff
+    }
+
     private static func applyingCodexHistory(_ history: CodexQuotaHistoryCheck, to raw: ProviderFetchResult) -> ProviderFetchResult {
         guard raw.provider == .codex else { return raw }
         let failed = history.readFailed || raw.codexHistoryReadFailed
@@ -540,7 +548,7 @@ public enum StandaloneQuotaFetcher {
         }
         let expiredFull = raw.quota.map { quota in
             (failed && (raw.source != .codexAppServer || raw.verifiedCodexServerProfile == nil))
-                || cutoff.map { (quota.updatedAt ?? .distantPast) <= $0 } == true
+                || isSupersededByCodexCutoff(quota, cutoff: cutoff)
         } ?? false
         let expiredPartial = raw.codexPartialQuota != nil && partial == nil && raw.quota == nil
         if expiredFull || expiredPartial {
@@ -589,7 +597,7 @@ public enum StandaloneQuotaFetcher {
             guard result.provider == .codex, !hasQuota || snapshot.providers[result.accountID] == nil else { return nil }
             if result.codexHistoryReadFailed { return result.accountID }
             guard let cutoff = result.codexFullQuotaCutoff,
-                  let prior = priorRows[result.accountID], (prior.updatedAt ?? .distantPast) <= cutoff else { return nil }
+                  let prior = priorRows[result.accountID], isSupersededByCodexCutoff(prior, cutoff: cutoff) else { return nil }
             return result.accountID
         })
         guard hasQuota || (!targets.isEmpty && previous != nil) else { return (false, false, .unavailable) }
@@ -705,9 +713,9 @@ public enum StandaloneQuotaFetcher {
     ) async -> ProviderFetchResult {
         if let unavailable = missingCodexConfig(for: account) { return unavailable }
         let cachedQuota = previous?.providers[account.id]
-        let superseded = account.provider == .codex && codexFullQuotaCutoff.map { cutoff in
-            (cachedQuota?.updatedAt ?? .distantPast) <= cutoff
-        } == true
+        let superseded = account.provider == .codex && cachedQuota.map {
+            isSupersededByCodexCutoff($0, cutoff: codexFullQuotaCutoff)
+        } ?? false
         if recentlyAttempted && !excludesCachedQuota && !superseded && !codexHistoryReadFailed {
             if let quota = cachedQuota {
                 let stamp = quota.updatedAt ?? previous?.generatedAt
@@ -1073,7 +1081,7 @@ public enum StandaloneQuotaFetcher {
         }, uniquingKeysWith: max)
         let eligiblePrevious = previous?.providers.filter { id, quota in
             !excludingCachedAccountIDs.contains(id) && !historyFailures.contains(id)
-                && (codexFullQuotaCutoffs[id].map { (quota.updatedAt ?? .distantPast) > $0 } ?? true)
+                && !isSupersededByCodexCutoff(quota, cutoff: codexFullQuotaCutoffs[id])
                 && (claudePartials[id].map { (quota.updatedAt ?? .distantPast) > $0 } ?? true)
         } ?? [:]
         var map: [String: ProviderQuota] = [:]
@@ -1082,7 +1090,7 @@ public enum StandaloneQuotaFetcher {
             if let quota = result.quota,
                !historyFailures.contains(result.accountID)
                     || (result.source == .codexAppServer && result.verifiedCodexServerProfile != nil && quota.updatedAt == now),
-               codexFullQuotaCutoffs[result.accountID].map({ (quota.updatedAt ?? .distantPast) > $0 }) ?? true {
+               !isSupersededByCodexCutoff(quota, cutoff: codexFullQuotaCutoffs[result.accountID]) {
                 map[result.accountID] = newerReading(quota, eligiblePrevious[result.accountID])
             }
         }
@@ -1853,17 +1861,25 @@ public enum StandaloneQuotaFetcher {
                 if reading.scope.providerAccountKey != nil, quotaReading.observedAt == now {
                     verifiedServerProfile = profile
                 }
-                if let quota = quotaReading.completeQuota(for: account) {
-                    if history.cutoff.map({ quotaReading.observedAt > $0 }) ?? true {
+                let expected = ResetAdvice.expectedWindows(for: reading.scope)
+                let observedWindows = Set(reading.quotaReadings.map(\.window))
+                let singleReportedWindow = observedWindows.count == 1
+                    && ((limits.primary != nil) != (limits.secondary != nil))
+                let verifiedSingleWindow = reading.scope.providerAccountKey != nil
+                    && observedWindows.count == 1 && expected == observedWindows
+                let publishSingleWindow = verifiedSingleWindow || (expected == nil && singleReportedWindow)
+                if verifiedSingleWindow {
+                    history.cutoff = max(history.cutoff ?? reading.credits.checkedAt, reading.credits.checkedAt)
+                }
+                let passesCutoff = verifiedSingleWindow
+                    ? (history.cutoff.map { quotaReading.observedAt >= $0 } ?? true)
+                    : (history.cutoff.map { quotaReading.observedAt > $0 } ?? true)
+                if let quota = quotaReading.completeQuota(for: account, verifiedSingleWindow: publishSingleWindow) {
+                    if passesCutoff {
                         return result(quota: quota, source: .codexAppServer)
                     }
                 } else {
                     partial = quotaReading.partialQuota(profile: profile, source: .codexAppServer)
-                    let windows = Set(reading.quotaReadings.map(\.window))
-                    if reading.scope.providerAccountKey != nil, windows.count == 1,
-                       ResetAdvice.expectedWindows(for: reading.scope) == windows {
-                        history.cutoff = max(history.cutoff ?? reading.credits.checkedAt, reading.credits.checkedAt)
-                    }
                 }
             }
 
@@ -1895,10 +1911,25 @@ public enum StandaloneQuotaFetcher {
         let weekly: QuotaWindowMetrics?
         let observedAt: Date
 
-        func completeQuota(for account: ProviderAccount) -> ProviderQuota? {
-            guard let session, session.windowMinutes == 300, let weekly else { return nil }
-            return ProviderQuota(provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
-                                 session: session, weekly: weekly, updatedAt: observedAt)
+        func completeQuota(for account: ProviderAccount, verifiedSingleWindow: Bool = false) -> ProviderQuota? {
+            if let session, session.windowMinutes == 300, let weekly {
+                return ProviderQuota(provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
+                                     session: session, weekly: weekly, updatedAt: observedAt, planWindowLayout: .dual)
+            }
+            guard verifiedSingleWindow else { return nil }
+            if let weekly, session == nil {
+                let unusedSession = QuotaWindowMetrics.make(label: "Session", shortWindow: "5h", windowMinutes: 300,
+                                                            leftPercent: 100, resetsAt: nil, now: observedAt).markingUnknown()
+                return ProviderQuota(provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
+                                     session: unusedSession, weekly: weekly, updatedAt: observedAt, planWindowLayout: .weeklyOnly)
+            }
+            if let session, weekly == nil {
+                let unusedWeekly = QuotaWindowMetrics.make(label: "Weekly", shortWindow: "7d", windowMinutes: 10_080,
+                                                           leftPercent: 100, resetsAt: nil, now: observedAt).markingUnknown()
+                return ProviderQuota(provider: account.provider, accountID: account.id, accountLabel: account.isDefault ? nil : account.displayName,
+                                     session: session, weekly: unusedWeekly, updatedAt: observedAt, planWindowLayout: .sessionOnly)
+            }
+            return nil
         }
 
         func partialQuota(profile: ResetProfileKey, source: ProviderDataSource) -> ProviderPartialQuota {

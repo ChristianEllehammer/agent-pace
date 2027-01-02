@@ -4,6 +4,7 @@ import {
   defaultSettings,
   emptySnapshot,
   type PaceSnapshot,
+  type PlanWindowLayout,
   type ProviderAccount,
   type ProviderQuota,
   type QuotaWindowMetrics,
@@ -29,6 +30,7 @@ export interface ProviderDTO {
   session: WindowDTO;
   weekly: WindowDTO;
   updatedAtEpoch?: number | null;
+  planWindowLayout?: PlanWindowLayout | null;
 }
 
 export interface NormalizedSnapshotDTO {
@@ -53,7 +55,7 @@ export function encodeNormalized(snapshot: PaceSnapshot, nowMs: number): Normali
       hasValidTiming(q.weekly.windowMinutes, q.weekly.resetsAt, nowMs) &&
       (q.updatedAt == null || isValidEpoch(q.updatedAt / 1000, nowMs));
     if (!valid) continue;
-    providers.push({
+    const dtoEntry: ProviderDTO = {
       provider: q.provider,
       accountId: q.accountID,
       accountLabel: q.accountID === q.provider ? null : q.accountLabel ?? "Account",
@@ -68,7 +70,11 @@ export function encodeNormalized(snapshot: PaceSnapshot, nowMs: number): Normali
         windowMinutes: q.weekly.windowMinutes,
       },
       updatedAtEpoch: q.updatedAt != null ? q.updatedAt / 1000 : null,
-    });
+    };
+    if (q.planWindowLayout && q.planWindowLayout !== "dual") {
+      dtoEntry.planWindowLayout = q.planWindowLayout;
+    }
+    providers.push(dtoEntry);
   }
   if (providers.length === 0) throw new Error("No valid quota data to export.");
   return {
@@ -77,6 +83,14 @@ export function encodeNormalized(snapshot: PaceSnapshot, nowMs: number): Normali
     settings: snapshot.settings,
     providers,
   };
+}
+
+function formatShortWindow(minutes: number, fallback: string): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return fallback;
+  const rounded = Math.round(minutes);
+  if (rounded % 1440 === 0) return `${rounded / 1440}d`;
+  if (rounded % 60 === 0) return `${rounded / 60}h`;
+  return `${rounded}m`;
 }
 
 function decodeWindow(dto: unknown, label: string, shortWindow: string, nowMs: number): QuotaWindowMetrics | null {
@@ -132,11 +146,26 @@ export function decodeNormalized(input: string | Uint8Array, nowMs: number): Pac
       const updatedEpochRaw = item.updatedAtEpoch ?? raw.generatedAtEpoch;
       if (typeof updatedEpochRaw !== "number" || !Number.isFinite(updatedEpochRaw)) continue;
       if (!isValidEpoch(updatedEpochRaw, nowMs)) continue;
-      const session = decodeWindow(item.session, "Session", "5h", nowMs);
-      const weekly = decodeWindow(item.weekly, "Weekly", "7d", nowMs);
+      const layoutRaw = item.planWindowLayout;
+      const planWindowLayout: PlanWindowLayout | undefined =
+        layoutRaw === "sessionOnly" || layoutRaw === "weeklyOnly" || layoutRaw === "dual" ? layoutRaw : undefined;
+      const rawSessionMins =
+        item.session && typeof item.session === "object" && typeof (item.session as Record<string, unknown>).windowMinutes === "number"
+          ? ((item.session as Record<string, unknown>).windowMinutes as number)
+          : 300;
+      const sessionIsMonthly = planWindowLayout === "sessionOnly" && rawSessionMins >= 28 * 1440 && rawSessionMins <= 31 * 1440;
+      const sessionLabel = sessionIsMonthly ? "Monthly" : "Session";
+      const sessionShort = formatShortWindow(rawSessionMins, "5h");
+      const rawWeeklyMins =
+        item.weekly && typeof item.weekly === "object" && typeof (item.weekly as Record<string, unknown>).windowMinutes === "number"
+          ? ((item.weekly as Record<string, unknown>).windowMinutes as number)
+          : 10080;
+      const weeklyShort = formatShortWindow(rawWeeklyMins, "7d");
+      const session = decodeWindow(item.session, sessionLabel, sessionShort, nowMs);
+      const weekly = decodeWindow(item.weekly, "Weekly", weeklyShort, nowMs);
       if (!session || !weekly) continue;
       const accountLabel = accountID !== provider ? sanitizeAccountLabel(item.accountLabel) : null;
-      map[accountID] = {
+      const decodedQuota: ProviderQuota = {
         provider,
         accountID,
         accountLabel,
@@ -144,6 +173,10 @@ export function decodeNormalized(input: string | Uint8Array, nowMs: number): Pac
         weekly,
         updatedAt: updatedEpochRaw * 1000,
       };
+      if (planWindowLayout && planWindowLayout !== "dual") {
+        decodedQuota.planWindowLayout = planWindowLayout;
+      }
+      map[accountID] = decodedQuota;
     }
     if (Object.keys(map).length === 0) return null;
     return {

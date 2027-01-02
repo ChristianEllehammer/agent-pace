@@ -1494,7 +1494,7 @@ private struct OnboardingMenuBarStep: View {
 
     @ViewBuilder
     private var previewImage: some View {
-        if onboardingMenuBarShowsAllAccounts(model.menuBarPrefs.style) {
+        if model.menuBarPrefs.style.usesAppIcon {
             if let icon = studioAppIcon() {
                 Image(nsImage: icon)
                     .resizable()
@@ -1505,6 +1505,18 @@ private struct OnboardingMenuBarStep: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
             }
+        } else if model.menuBarPrefs.style.isMultiAccountPace {
+            let presentation = model.menuBarPaceDotsPresentation(isDark: true)
+            Image(
+                nsImage: MenuBarLabelRenderer.renderMultiAccountPaceDots(
+                    entries: presentation.entries,
+                    prefs: model.menuBarPrefs,
+                    displaySettings: model.displaySettings,
+                    now: model.clockNow,
+                    forDarkBackground: true
+                )
+            )
+            .interpolation(.high)
         } else if let quota = model.menuBarQuota {
             let label = model.menuBarLabelPresentation(for: quota, isDark: true)
             Image(
@@ -1841,6 +1853,7 @@ private func onboardingMenuBarStyleTitle(_ style: MenuBarDisplayStyle) -> String
     switch style.rawValue {
     case MenuBarDisplayStyle.stackedTwoLine.rawValue: return "Stacked"
     case MenuBarDisplayStyle.singleLine.rawValue: return "Compact"
+    case MenuBarDisplayStyle.paceDots.rawValue: return "Pace Dots"
     case MenuBarDisplayStyle.iconOnly.rawValue: return "Icon"
     default: return "All accounts"
     }
@@ -1850,6 +1863,7 @@ private func onboardingMenuBarStyleDetail(_ style: MenuBarDisplayStyle) -> Strin
     switch style.rawValue {
     case MenuBarDisplayStyle.stackedTwoLine.rawValue: return "Session + weekly, two lines"
     case MenuBarDisplayStyle.singleLine.rawValue: return "Both windows, one line"
+    case MenuBarDisplayStyle.paceDots.rawValue: return "Icons + dots, per provider"
     case MenuBarDisplayStyle.iconOnly.rawValue: return "Glyph only, click for details"
     default: return "App icon, all accounts"
     }
@@ -1859,6 +1873,7 @@ private func onboardingMenuBarStyleSummary(_ style: MenuBarDisplayStyle) -> Stri
     switch style.rawValue {
     case MenuBarDisplayStyle.stackedTwoLine.rawValue: return "Session and weekly quotas on two lines."
     case MenuBarDisplayStyle.singleLine.rawValue: return "Both windows on one line."
+    case MenuBarDisplayStyle.paceDots.rawValue: return "Provider icons with compact pace dots."
     case MenuBarDisplayStyle.iconOnly.rawValue: return "AgentPace glyph only. Click for details."
     default: return "App icon that opens the all-accounts list."
     }
@@ -1868,6 +1883,7 @@ private func onboardingMenuBarStyleSymbol(_ style: MenuBarDisplayStyle) -> Strin
     switch style.rawValue {
     case MenuBarDisplayStyle.stackedTwoLine.rawValue: return "rectangle.split.2x1"
     case MenuBarDisplayStyle.singleLine.rawValue: return "rectangle.compress.vertical"
+    case MenuBarDisplayStyle.paceDots.rawValue: return "circle.grid.2x1.fill"
     case MenuBarDisplayStyle.iconOnly.rawValue: return "menubar.rectangle"
     default: return "square.stack.3d.up.fill"
     }

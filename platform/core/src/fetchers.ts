@@ -259,14 +259,70 @@ function makeCodexWindow(
   });
 }
 
+function formatCodexShortWindow(mins: number): string {
+  if (mins % 1440 === 0) return `${mins / 1440}d`;
+  if (mins % 60 === 0) return `${mins / 60}h`;
+  return `${mins}m`;
+}
+
+function isCodexWeeklyMinutes(mins: number): boolean {
+  return mins >= 6 * 1440 && mins <= 8 * 1440;
+}
+
+function isCodexMonthlyMinutes(mins: number): boolean {
+  return mins >= 28 * 1440 && mins <= 31 * 1440;
+}
+
 function quotaFromCodexLimits(
   account: ProviderAccount,
   limits: { primary?: CodexWindow; secondary?: CodexWindow },
   updatedAt: number,
   nowMs: number,
 ): ProviderQuota | null {
-  const session = makeCodexWindow("Session", "5h", 300, limits.primary, nowMs);
-  const weekly = makeCodexWindow("Weekly", "7d", 10080, limits.secondary, nowMs);
+  const present = [limits.primary, limits.secondary].filter((w): w is CodexWindow => w != null);
+  if (present.length === 0) return null;
+
+  if (present.length === 1) {
+    const only = present[0];
+    const mins = only.window_minutes ?? only.windowDurationMins ?? 300;
+    if (isCodexWeeklyMinutes(mins)) {
+      const weekly = makeCodexWindow("Weekly", formatCodexShortWindow(mins), mins, only, nowMs);
+      if (!weekly) return null;
+      const unusedSession = makeWindow({
+        label: "Session",
+        shortWindow: "5h",
+        windowMinutes: 300,
+        leftPercent: 100,
+        resetsAt: null,
+        nowMs,
+      });
+      return { ...quotaFor(account, unusedSession, weekly, updatedAt), planWindowLayout: "weeklyOnly" };
+    }
+    const label = isCodexMonthlyMinutes(mins) ? "Monthly" : "Session";
+    const session = makeCodexWindow(label, formatCodexShortWindow(mins), mins, only, nowMs);
+    if (!session) return null;
+    const unusedWeekly = makeWindow({
+      label: "Weekly",
+      shortWindow: "7d",
+      windowMinutes: 10080,
+      leftPercent: 100,
+      resetsAt: null,
+      nowMs,
+    });
+    return { ...quotaFor(account, session, unusedWeekly, updatedAt), planWindowLayout: "sessionOnly" };
+  }
+
+  const first = present[0];
+  const second = present[1];
+  const firstMins = first.window_minutes ?? first.windowDurationMins ?? 300;
+  const secondMins = second.window_minutes ?? second.windowDurationMins ?? 10080;
+  const [sessionRaw, weeklyRaw] =
+    isCodexWeeklyMinutes(firstMins) && !isCodexWeeklyMinutes(secondMins) ? [second, first] : [first, second];
+  const sMins = sessionRaw.window_minutes ?? sessionRaw.windowDurationMins ?? 300;
+  const wMins = weeklyRaw.window_minutes ?? weeklyRaw.windowDurationMins ?? 10080;
+  const sLabel = isCodexMonthlyMinutes(sMins) ? "Monthly" : "Session";
+  const session = makeCodexWindow(sLabel, formatCodexShortWindow(sMins), sMins, sessionRaw, nowMs);
+  const weekly = makeCodexWindow("Weekly", formatCodexShortWindow(wMins), wMins, weeklyRaw, nowMs);
   if (!session || !weekly) return null;
   return quotaFor(account, session, weekly, updatedAt);
 }
